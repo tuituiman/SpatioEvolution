@@ -41,8 +41,8 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
   ]
 
   // Prevent menu from going off-screen
-  const safeX = Math.min(x, window.innerWidth - 250)
-  const safeY = Math.min(y, window.innerHeight - 300)
+  const safeX = Math.max(8, Math.min(x, window.innerWidth - 264))
+  const safeY = Math.max(8, Math.min(y, window.innerHeight - 300))
 
   return (
     <div

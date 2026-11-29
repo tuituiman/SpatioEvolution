@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react'
 import { flushSync } from 'react-dom'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
 import { ZoomIn, ZoomOut, Maximize2, Trash2 } from 'lucide-react'
@@ -10,7 +11,7 @@ import { useTranslation } from '../hooks/useTranslation'
 import { clsx } from 'clsx'
 
 const MONTHS_FULL_TH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม']
-const MONTHS_SHORT_TH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ด.ค.']
+const MONTHS_SHORT_TH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.']
 const MONTHS_FULL_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const MONTHS_SHORT_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -24,12 +25,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const showGrid = config?.showGrid ?? true
   const showMaxMarker = config?.showMaxMarker ?? true
   const showNowMarker = config?.showNowMarker ?? true
-
-  const defaultYAxisLabel = language === 'th' ? 'จำนวนราย' : 'Cases'
-  const yAxisLabel = config?.yAxisLabel ?? defaultYAxisLabel
-  const xAxisLabel = config?.xAxisLabel ?? ''
-  const chartType = config?.chartType ?? 'bar'
-  const axisFontSize = config?.fontSize ?? 9
 
   const {
     periods,
@@ -47,11 +42,46 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     adminLevel,
     canvasSettings,
     isCumulative,
+    epiCurveMode,
+    setEpiCurveMode,
     timelineStartKey,
     timelineEndKey,
     cropChartToRange,
     setCropChartToRange
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    periods: s.periods,
+    dictionary: s.dictionary,
+    groupingMode: s.groupingMode,
+    selectedPeriods: s.selectedPeriods,
+    togglePeriodSelection: s.togglePeriodSelection,
+    clearPeriodSelection: s.clearPeriodSelection,
+    setSelectedPeriods: s.setSelectedPeriods,
+    scope: s.scope,
+    geoMode: s.geoMode,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    currentStep: s.currentStep,
+    adminLevel: s.adminLevel,
+    canvasSettings: s.canvasSettings,
+    isCumulative: s.isCumulative,
+    epiCurveMode: s.epiCurveMode,
+    setEpiCurveMode: s.setEpiCurveMode,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    cropChartToRange: s.cropChartToRange,
+    setCropChartToRange: s.setCropChartToRange,
+  })))
+
+  const effectiveEpiCurveMode = config?.cumulativeMode ?? epiCurveMode
+  const defaultYAxisLabel = language === 'th'
+    ? (isCumulative && effectiveEpiCurveMode === 'cumulative' ? 'จำนวนสะสม' : 'จำนวนราย')
+    : (isCumulative && effectiveEpiCurveMode === 'cumulative' ? 'Cumulative Cases' : 'Cases')
+  const yAxisLabel = config?.yAxisLabel ?? defaultYAxisLabel
+  const xAxisLabel = config?.xAxisLabel ?? ''
+  const chartType = config?.chartType ?? 'bar'
+  const axisFontSize = config?.fontSize ?? 9
+
+
 
   const startIdx = useMemo(() => {
     const idx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
@@ -89,6 +119,21 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const justDragged = useRef(false)
 
   const scrollWrapperRef = useRef<HTMLDivElement>(null)
+  const hasPeriods = periods.length > 0
+
+  const paddingLeftConfig = config?.paddingLeft ?? 60
+  const paddingBottomConfig = config?.paddingBottom ?? 80
+  const paddingTopConfig = config?.paddingTop ?? 35
+
+  const paddingLeft = isExportPreview ? Math.max(40, paddingLeftConfig - 10) : paddingLeftConfig
+  const paddingBottom = isExportPreview ? Math.max(50, paddingBottomConfig - 15) : paddingBottomConfig
+  const paddingTop = isExportPreview ? Math.max(25, paddingTopConfig - 10) : paddingTopConfig
+  const paddingRight = isExportPreview ? 20 : 30
+
+  const paddingLeftRef = useRef(paddingLeft)
+  useEffect(() => {
+    paddingLeftRef.current = paddingLeft
+  }, [paddingLeft])
 
   // Ref to track current zoom value inside wheel listener
   const zoomRef = useRef(zoom)
@@ -115,7 +160,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return () => {
       observer.disconnect()
     }
-  }, [])
+  }, [hasPeriods])
 
   // 1. Zoom Anchor calculation in Wheel Event (Fully Synchronous using flushSync)
   useEffect(() => {
@@ -145,10 +190,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         })
 
         // Calculate the expanded target coordinate of the point under the mouse
-        const paddingLeft = 50
-        const oldChartX = mouseXInContent - paddingLeft
+        const curPaddingLeft = paddingLeftRef.current
+        const oldChartX = mouseXInContent - curPaddingLeft
         const newChartX = oldChartX * (newZoom / oldZoom)
-        const newContentX = newChartX + paddingLeft
+        const newContentX = newChartX + curPaddingLeft
 
         // Adjust scroll position synchronously to freeze the point under the mouse
         const scrollDiff = newContentX - mouseXInContent
@@ -161,7 +206,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return () => {
       el.removeEventListener('wheel', onWheel)
     }
-  }, [])
+  }, [hasPeriods])
 
   // 1.5 Pre-compute scope membership per row (once per scope/dataset/lat/lng change)
   const rowInScope = useMemo(() => {
@@ -221,7 +266,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       })
     } else {
       // ── โหมดพื้นที่ปกติ: ใช้ Dictionary-based Approach ──
-      const { scopePCodes, scopeACode } = getScopeFilters(scope)
+      const { scopePCodes, scopeACode, scopeTCode } = getScopeFilters(scope)
 
       periods.forEach(p => {
         labels.push(p.label)
@@ -264,10 +309,13 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               // ทั้งจังหวัด/เขตสุขภาพ
               periodTotal += sumProvince(provData)
             } else {
-              // เจาะจงอำเภอ (scope ระดับอำเภอ)
+              // เจาะจงอำเภอ/ตำบล (scope ระดับอำเภอหรือตำบล)
               const distData = provData.districts?.[scopeACode]
               if (distData) {
-                if (adminLevel === 'subdistrict') {
+                if (scopeTCode) {
+                  const subVal = distData.subdistricts?.[scopeTCode]
+                  periodTotal += typeof subVal === 'number' ? subVal : 0
+                } else if (adminLevel === 'subdistrict') {
                   periodTotal += Object.values(distData.subdistricts ?? {}).reduce(
                     (s: number, v: any) => s + (typeof v === 'number' ? v : 0), 0
                   )
@@ -284,7 +332,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       })
     }
 
-    const finalValues = isCumulative
+    const shouldAccumulate = isCumulative && effectiveEpiCurveMode === 'cumulative'
+    const finalValues = shouldAccumulate
       ? values.reduce<number[]>((acc, val, idx) => {
           const prev = idx > 0 ? acc[idx - 1] : 0
           acc.push(prev + val)
@@ -309,7 +358,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
 
     const maxVal = Math.max(1, ...valuesToUse)
     return { labels: labelsToUse, values: valuesToUse, keys: keysToUse, maxVal }
-  }, [periods, dictionary, scope, geoMode, rawRows, dataKeys, groupingMode, rowInScope, adminLevel, isCumulative, cropChartToRange, timelineStartKey, timelineEndKey])
+  }, [periods, dictionary, scope, geoMode, rawRows, dataKeys, groupingMode, rowInScope, adminLevel, isCumulative, effectiveEpiCurveMode, cropChartToRange, timelineStartKey, timelineEndKey])
 
   if (periods.length === 0) {
     return (
@@ -322,24 +371,14 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   // Width and height settings
   const activeZoom = isExportPreview ? 1.0 : zoom
 
-  // Use configured padding from widget settings, with defaults if undefined
-  const paddingLeftConfig = config?.paddingLeft ?? 60
-  const paddingBottomConfig = config?.paddingBottom ?? 80
-  const paddingTopConfig = config?.paddingTop ?? 35
-
-  const paddingLeft = isExportPreview ? Math.max(40, paddingLeftConfig - 10) : paddingLeftConfig
-  const paddingBottom = isExportPreview ? Math.max(50, paddingBottomConfig - 15) : paddingBottomConfig
-  const paddingTop = isExportPreview ? Math.max(25, paddingTopConfig - 10) : paddingTopConfig
-  const paddingRight = isExportPreview ? 20 : 30
-
-  const chartW = Math.max(containerWidth, 100) * activeZoom - paddingLeft - paddingRight
-  const height = Math.max(containerHeight, 100)
-  const chartH = height - paddingTop - paddingBottom
+  const chartW = Math.max(40, Math.max(containerWidth, 100) * activeZoom - paddingLeft - paddingRight)
+  const chartH = Math.max(40, Math.max(containerHeight, 100) - paddingTop - paddingBottom)
   const width = chartW + paddingLeft + paddingRight
+  const height = chartH + paddingTop + paddingBottom
 
   const barWidth = (chartW / Math.max(chartData.labels.length, 1)) * 0.8
   const barGap = (chartW / Math.max(chartData.labels.length, 1)) * 0.2
-  const barSpace = barWidth + barGap
+  const barSpace = Math.max(1, barWidth + barGap)
 
   // Adaptive labels
   const labelStep = Math.max(1, Math.ceil(80 / barSpace))
@@ -366,7 +405,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             setZoom(newZoom)
           })
 
-          const paddingLeft = 50
           const oldChartX = mouseXInContent - paddingLeft
           const newChartX = oldChartX * (newZoom / oldZoom)
           const newContentX = newChartX + paddingLeft
@@ -461,7 +499,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       let addedAny = false
 
       chartData.keys.forEach((key, idx) => {
-        const paddingLeft = 45
         const x_bar = paddingLeft + idx * barSpace
         const x_bar_end = x_bar + barWidth
         // Check if the bar overlaps with the horizontal drag interval [minX, maxX]
@@ -517,6 +554,34 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             </span>
           </div>
           <div className="flex items-center gap-1.5 bg-spatio-surface p-1 rounded-lg border border-spatio-border z-10 font-sans">
+            {isCumulative && (
+              <div className="flex items-center rounded-md bg-spatio-surface-alt p-0.5 border border-spatio-border mr-1 text-[9.5px] font-bold">
+                <button
+                  onClick={() => setEpiCurveMode('cumulative')}
+                  className={clsx(
+                    "px-2 py-0.5 rounded transition-all cursor-pointer flex items-center gap-1",
+                    effectiveEpiCurveMode === 'cumulative'
+                      ? "bg-spatio-primary text-white shadow-sm font-bold"
+                      : "text-spatio-muted hover:text-spatio-text"
+                  )}
+                  title={language === 'th' ? 'กราฟสะสม (ค่อยๆ สูงขึ้นเรื่อยๆ)' : 'Cumulative curve (gradually increasing)'}
+                >
+                  <span>∑ {language === 'th' ? 'กราฟสะสม' : 'Cum.'}</span>
+                </button>
+                <button
+                  onClick={() => setEpiCurveMode('interval')}
+                  className={clsx(
+                    "px-2 py-0.5 rounded transition-all cursor-pointer flex items-center gap-1",
+                    effectiveEpiCurveMode === 'interval'
+                      ? "bg-spatio-primary text-white shadow-sm font-bold"
+                      : "text-spatio-muted hover:text-spatio-text"
+                  )}
+                  title={language === 'th' ? 'กราฟรายช่วงเวลา (ค่าเฉพาะของแต่ละช่วงเวลา)' : 'Per-period curve (interval values)'}
+                >
+                  <span>{language === 'th' ? 'รายช่วงเวลา' : 'Interval'}</span>
+                </button>
+              </div>
+            )}
             {(timelineStartKey || timelineEndKey) && (
               <button
                 onClick={() => setCropChartToRange(!cropChartToRange)}
@@ -673,7 +738,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             )}
 
             {/* Render Line / Area if selected */}
-            {(chartType === 'line' || chartType === 'area') && (
+            {chartData.values.length > 0 && (chartType === 'line' || chartType === 'area') && (
               <path
                 d={chartData.values.map((v, i) => {
                   const x = paddingLeft + i * barSpace + barWidth / 2
@@ -687,7 +752,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               />
             )}
 
-            {chartType === 'area' && (
+            {chartData.values.length > 0 && chartType === 'area' && (
               <path
                 d={chartData.values.map((v, i) => {
                   const x = paddingLeft + i * barSpace + barWidth / 2
@@ -717,11 +782,11 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 ? (origIdx >= startIdx && origIdx <= endIdx)
                 : false
 
-              let fill = "url(#blueGradient)"
+              let fill = config?.barColor ?? "url(#blueGradient)"
               if (isCurrent && showNowMarker) {
-                fill = "url(#yellowGradient)"
+                fill = config?.barActiveColor ?? "url(#yellowGradient)"
               } else if (isMax && showMaxMarker) {
-                fill = "url(#redGradient)"
+                fill = config?.peakColor ?? "url(#redGradient)"
               } else if (isInRange) {
                 fill = "url(#greenGradient)"
               }
@@ -773,6 +838,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                       className="transition-all duration-200 cursor-pointer hover:brightness-125"
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (justDragged.current) {
+                          justDragged.current = false
+                          return
+                        }
                         togglePeriodSelection(key, e.shiftKey)
                       }}
                       onMouseEnter={() => {
@@ -793,6 +862,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                       className="transition-all duration-200 cursor-pointer hover:r-5 hover:brightness-125"
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (justDragged.current) {
+                          justDragged.current = false
+                          return
+                        }
                         togglePeriodSelection(key, e.shiftKey)
                       }}
                       onMouseEnter={() => {

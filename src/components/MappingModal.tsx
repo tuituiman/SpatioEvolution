@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type DataKeys, type IngestionMode } from '../store/useAppStore'
 import { locationResolver } from '../data/locationResolver'
 import { parseDate, toDateKey, getPeriodLabel, type DateMode } from '../data/dateParser'
@@ -39,7 +40,35 @@ export const MappingModal: React.FC = () => {
     geoMode, setGeoMode,
     datasets, loadDatasetById, deleteDatasetById, storageUsageBytes, refreshStorageUsage,
     activeDatasetId, clearAllDatasets
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    isMappingOpen: s.isMappingOpen,
+    setIsMappingOpen: s.setIsMappingOpen,
+    rawRows: s.rawRows,
+    setRawRows: s.setRawRows,
+    dataKeys: s.dataKeys,
+    setDataKeys: s.setDataKeys,
+    setDictionary: s.setDictionary,
+    setPeriods: s.setPeriods,
+    groupingMode: s.groupingMode,
+    setGroupingMode: s.setGroupingMode,
+    colorMode: s.colorMode,
+    setColorMode: s.setColorMode,
+    mappingModalTab: s.mappingModalTab,
+    setMappingModalTab: s.setMappingModalTab,
+    ingestionMode: s.ingestionMode,
+    setIngestionMode: s.setIngestionMode,
+    setLoading: s.setLoading,
+    notify: s.notify,
+    geoMode: s.geoMode,
+    setGeoMode: s.setGeoMode,
+    datasets: s.datasets,
+    loadDatasetById: s.loadDatasetById,
+    deleteDatasetById: s.deleteDatasetById,
+    storageUsageBytes: s.storageUsageBytes,
+    refreshStorageUsage: s.refreshStorageUsage,
+    activeDatasetId: s.activeDatasetId,
+    clearAllDatasets: s.clearAllDatasets,
+  })))
 
   // Local navigation & layout flow states
   const [activeFlow, setActiveFlow] = useState<FlowType>('static')
@@ -59,6 +88,7 @@ export const MappingModal: React.FC = () => {
   const [sheetNames, setSheetNames] = useState<string[]>([])
   const [selectedSheet, setSelectedSheet] = useState<string>('')
   const workbookRef = React.useRef<any | null>(null)
+  const workbookDatasetIdRef = React.useRef<string | null>(null)
   const pendingFlowRef = React.useRef<FlowType>('static')
   const fileBytesRef = React.useRef<Uint8Array | null>(null)
 
@@ -77,10 +107,14 @@ export const MappingModal: React.FC = () => {
   const [exportAdminFormat, setExportAdminFormat] = useState<'thai' | 'code'>('thai')
   const [exportLayoutFormat, setExportLayoutFormat] = useState<'wide' | 'long'>('wide')
   const [isExporting, setIsExporting] = useState(false)
+  const [deletingDatasetId, setDeletingDatasetId] = useState<string | null>(null)
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false)
 
   // Auto-fill state if store already has a dataset loaded
   useEffect(() => {
     if (isMappingOpen) {
+      setDeletingDatasetId(null)
+      setConfirmDeleteAll(false)
       refreshStorageUsage().catch(console.warn)
       
       if (rawRows.length > 0 && datasets.length > 0) {
@@ -116,6 +150,13 @@ export const MappingModal: React.FC = () => {
         }
         pendingFlowRef.current = flow
 
+        // Clear stale workbook if active dataset changed
+        const currentMetaId = meta?.id ?? null
+        if (workbookDatasetIdRef.current !== currentMetaId) {
+          workbookRef.current = null
+          workbookDatasetIdRef.current = currentMetaId
+        }
+
         // Restore sheet metadata & bytes if present
         if (meta && 'sheetNames' in meta && Array.isArray((meta as any).sheetNames) && (meta as any).sheetNames.length > 1) {
           setSheetNames((meta as any).sheetNames)
@@ -130,6 +171,7 @@ export const MappingModal: React.FC = () => {
           fileBytesRef.current = (meta as any).fileBytes
           if (!workbookRef.current) {
             loadXlsx().then(XLSX => {
+              if (workbookDatasetIdRef.current !== currentMetaId) return
               try {
                 workbookRef.current = XLSX.read((meta as any).fileBytes, { type: 'array', cellDates: true })
               } catch (e) {
@@ -152,6 +194,7 @@ export const MappingModal: React.FC = () => {
         setSheetNames([])
         setSelectedSheet('')
         workbookRef.current = null
+        workbookDatasetIdRef.current = null
         fileBytesRef.current = null
       }
     }
@@ -212,6 +255,7 @@ export const MappingModal: React.FC = () => {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, flow: FlowType) => {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (file) loadFile(file, flow)
   }
 
@@ -255,6 +299,7 @@ export const MappingModal: React.FC = () => {
     setSheetNames([])
     setSelectedSheet('')
     workbookRef.current = null
+    workbookDatasetIdRef.current = null
 
     const flowLabel = flow === 'static'
       ? 'Static Map'
@@ -263,6 +308,13 @@ export const MappingModal: React.FC = () => {
         : 'Line Listing'
     setLoading(true, t('dm_reading_flow', { flow: flowLabel }))
     const reader = new FileReader()
+    reader.onerror = () => {
+      setLoading(false)
+      notify('error', t('hub_read_failed', { msg: reader.error?.message || 'File read error' }))
+    }
+    reader.onabort = () => {
+      setLoading(false)
+    }
     reader.onload = (e) => {
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer)
@@ -276,14 +328,13 @@ export const MappingModal: React.FC = () => {
 
         setFileName(file.name)
 
-        // If the workbook has multiple sheets, prompt user to select one
+        // If the workbook has multiple sheets, load sheet 1 immediately and let user switch sheets
         if (workbook.SheetNames.length > 1) {
           workbookRef.current = workbook
           pendingFlowRef.current = flow
           setSheetNames(workbook.SheetNames)
           setSelectedSheet(workbook.SheetNames[0])
-          // Don't auto-advance to mapping tab yet — wait for user to confirm sheet
-          setMappingModalTab('mapping')
+          processSheet(workbook, workbook.SheetNames[0], flow)
         } else {
           // Single sheet — process immediately
           workbookRef.current = null
@@ -311,26 +362,12 @@ export const MappingModal: React.FC = () => {
     if (localRows.length === 0) return
     setLoading(true, t('hub_plotting_msg'))
     try {
-      // 0. รีเซ็ตสถานะเก่าใน Store ทั้งหมดเพื่อเริ่มต้นใหม่างสะอาด (Pristine state reset)
-      useAppStore.setState({
-        rawRows: [],
-        dictionary: {},
-        periods: [],
-        currentStep: 0,
-        selectedPeriods: new Set<string>(),
-        lastClickedPeriod: null,
-        isCumulative: false,
-        isPlaying: false,
-        globalStats: null,
-        globalBreaks: []
-      })
-
       const mergedKeys: DataKeys = {
         date: activeFlow === 'static' ? '' : (activeFlow === 'dynamic' && dynamicLayout === 'wide' ? '' : mapping.date),
         province: mapping.province,
         district: geoMode === 'coordinate' ? '' : (useDist ? mapping.district : ''),
         subdistrict: geoMode === 'coordinate' ? '' : (useSub ? mapping.subdistrict : ''),
-        value: (activeFlow === 'static' || activeFlow === 'linelist') ? (useVal ? mapping.value : '') : (dynamicLayout === 'long' ? mapping.value : ''),
+        value: (activeFlow === 'static' || activeFlow === 'linelist') ? (useVal ? mapping.value : '') : (dynamicLayout === 'long' ? (useVal ? mapping.value : '') : ''),
         color: activeFlow === 'static' && useColor ? mapping.color : '',
         lat: geoMode === 'coordinate' ? mapping.lat : '',
         lng: geoMode === 'coordinate' ? mapping.lng : ''
@@ -340,22 +377,9 @@ export const MappingModal: React.FC = () => {
         ? (geoMode === 'coordinate' ? 'coord_static' : 'admin_static')
         : (geoMode === 'coordinate' ? 'coord_dynamic' : 'admin_dynamic')
 
-      // Save keys and raw data to store
-      setDataKeys(mergedKeys)
-      setRawRows(localRows, {
-        id: activeId || undefined,
-        fileName,
-        rowCount: localRows.length,
-        keys: mergedKeys,
-        loadedAt: new Date(),
-        ingestionMode: calculatedMode,
-        fileBytes: fileBytesRef.current || undefined,
-        sheetNames: sheetNames.length > 0 ? sheetNames : undefined,
-        selectedSheet: selectedSheet || undefined,
-      })
-
       clearCumulativeCache()
 
+      // Build dictionary first before mutating store or persisting to DB
       let result
       if (activeFlow === 'static') {
         result = await buildStaticDictionary(localRows, mergedKeys)
@@ -369,6 +393,30 @@ export const MappingModal: React.FC = () => {
       } else {
         result = await buildDictionary(localRows, mergedKeys, groupingMode)
       }
+
+      // Reset playback/selection states cleanly, then commit new dataset
+      useAppStore.setState({
+        currentStep: 0,
+        selectedPeriods: new Set<string>(),
+        lastClickedPeriod: null,
+        isCumulative: false,
+        isPlaying: false,
+        globalStats: null,
+        globalBreaks: []
+      })
+
+      setDataKeys(mergedKeys)
+      setRawRows(localRows, {
+        id: activeId || undefined,
+        fileName,
+        rowCount: localRows.length,
+        keys: mergedKeys,
+        loadedAt: new Date(),
+        ingestionMode: calculatedMode,
+        fileBytes: fileBytesRef.current || undefined,
+        sheetNames: sheetNames.length > 0 ? sheetNames : undefined,
+        selectedSheet: selectedSheet || undefined,
+      })
 
       setDictionary(result.dictionary)
       setPeriods(result.periods)
@@ -642,22 +690,35 @@ export const MappingModal: React.FC = () => {
                       {t('hub_storage_usage', { size: (storageUsageBytes / (1024 * 1024)).toFixed(2) })}
                     </span>
                     {datasets.length > 0 && (
-                      <button
-                        onClick={async () => {
-                          const confirmMsg = language === 'th'
-                            ? 'คุณแน่ใจหรือไม่ว่าต้องการลบชุดข้อมูลทั้งหมดออกจากคลังข้อมูลในเครื่อง? การดำเนินการนี้ไม่สามารถย้อนกลับได้'
-                            : 'Are you sure you want to delete all datasets from local storage? This action cannot be undone.'
-                          if (confirm(confirmMsg)) {
-                            setLoading(true, language === 'th' ? 'กำลังลบข้อมูลทั้งหมด...' : 'Deleting all datasets...')
-                            await clearAllDatasets()
-                            setLoading(false)
-                          }
-                        }}
-                        className="px-2.5 py-1 text-[10px] font-bold rounded bg-rose-500/10 hover:bg-rose-500 text-rose-600 hover:text-white border border-rose-500/20 transition-all active:scale-95 cursor-pointer flex items-center gap-1"
-                      >
-                        <Trash2 size={11} />
-                        <span>{language === 'th' ? 'ลบทั้งหมด' : 'Delete All'}</span>
-                      </button>
+                      confirmDeleteAll ? (
+                        <div className="flex items-center gap-1.5 animate-fade-in">
+                          <button
+                            onClick={async () => {
+                              setConfirmDeleteAll(false)
+                              setLoading(true, language === 'th' ? 'กำลังลบข้อมูลทั้งหมด...' : 'Deleting all datasets...')
+                              await clearAllDatasets()
+                              setLoading(false)
+                            }}
+                            className="px-2.5 py-1 text-[10px] font-bold rounded bg-rose-600 hover:bg-rose-500 text-white transition-all active:scale-95 cursor-pointer"
+                          >
+                            {language === 'th' ? 'ยืนยันลบทั้งหมด' : 'Confirm Delete All'}
+                          </button>
+                          <button
+                            onClick={() => setConfirmDeleteAll(false)}
+                            className="px-2 py-1 text-[10px] font-medium rounded bg-spatio-surface text-spatio-muted border border-spatio-border hover:bg-spatio-surface-hover transition-all active:scale-95 cursor-pointer"
+                          >
+                            {language === 'th' ? 'ยกเลิก' : 'Cancel'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteAll(true)}
+                          className="px-2.5 py-1 text-[10px] font-bold rounded bg-rose-500/10 hover:bg-rose-500 text-rose-600 hover:text-white border border-rose-500/20 transition-all active:scale-95 cursor-pointer flex items-center gap-1"
+                        >
+                          <Trash2 size={11} />
+                          <span>{language === 'th' ? 'ลบทั้งหมด' : 'Delete All'}</span>
+                        </button>
+                      )
                     )}
                   </div>
                 )}
@@ -826,26 +887,47 @@ export const MappingModal: React.FC = () => {
                             <div className="flex items-center gap-2 shrink-0">
                               <button
                                 onClick={async () => {
+                                  workbookRef.current = null
+                                  workbookDatasetIdRef.current = null
                                   setLoading(true, language === 'th' ? 'กำลังโหลดข้อมูลจากคลังส่วนตัว...' : 'Loading dataset from local storage...')
-                                  await loadDatasetById(ds.id)
-                                  setLoading(false)
-                                  setIsMappingOpen(false)
+                                  try {
+                                    await loadDatasetById(ds.id)
+                                    setIsMappingOpen(false)
+                                  } finally {
+                                    setLoading(false)
+                                  }
                                 }}
                                 className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all active:scale-95 cursor-pointer"
                               >
                                 {t('hub_load_dataset_btn')}
                               </button>
-                              <button
-                                onClick={async () => {
-                                  if (confirm(t('hub_delete_confirm'))) {
-                                    await deleteDatasetById(ds.id)
-                                  }
-                                }}
-                                className="p-2 rounded-lg bg-spatio-surface hover:bg-rose-500/10 text-spatio-muted hover:text-rose-600 border border-spatio-border hover:border-rose-500 transition-all active:scale-95 cursor-pointer"
-                                title={t('hub_delete_title')}
-                              >
-                                <Trash2 size={13} />
-                              </button>
+                              {deletingDatasetId === ds.id ? (
+                                <div className="flex items-center gap-1.5 animate-fade-in">
+                                  <button
+                                    onClick={async () => {
+                                      setDeletingDatasetId(null)
+                                      await deleteDatasetById(ds.id)
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-sm"
+                                  >
+                                    {language === 'th' ? 'ยืนยันลบ' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    onClick={() => setDeletingDatasetId(null)}
+                                    className="px-2 py-1.5 rounded-lg bg-spatio-surface hover:bg-spatio-surface-hover text-spatio-muted text-xs border border-spatio-border transition-all active:scale-95 cursor-pointer"
+                                  >
+                                    {language === 'th' ? 'ยกเลิก' : 'Cancel'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={() => setDeletingDatasetId(ds.id)}
+                                  className="p-2 rounded-lg bg-spatio-surface hover:bg-rose-500/10 text-spatio-muted hover:text-rose-600 border border-spatio-border hover:border-rose-500 transition-all active:scale-95 cursor-pointer"
+                                  title={t('hub_delete_title')}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
                             </div>
                           </div>
                         )

@@ -128,7 +128,7 @@ export function calcThaiEpiWeek(date: Date, yearFormat: 'be' | 'ce' = 'be'): Tha
   else if (d >= startNext) { targetYear = year + 1; targetStart = startNext; }
   else { targetYear = year; targetStart = startThis; }
 
-  const weekNum = Math.floor((d.getTime() - targetStart.getTime()) / 604800000) + 1;
+  const weekNum = Math.floor(Math.round((d.getTime() - targetStart.getTime()) / 86400000) / 7) + 1;
   const displayYear = yearFormat === 'be' ? targetYear + 543 : targetYear;
   return {
     label: `${displayYear}-W${String(weekNum).padStart(2, '0')}`,
@@ -220,7 +220,8 @@ export function getWeekRange(date: Date, type: 'iso' | 'epi'): string {
     const day = start.getDay();
     start.setDate(start.getDate() - day + (day === 0 ? -6 : 1));
   }
-  const end = new Date(start.getTime() + 6 * 86400000);
+  const end = new Date(start);
+  end.setDate(start.getDate() + 6);
   const fmt = (d: Date) => `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
   return `${fmt(start)} - ${fmt(end)}`;
 }
@@ -361,17 +362,27 @@ function _tryISO(s: string): Date | null {
   const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
   if (!m) return null;
   let y = parseInt(m[1]);
+  const mo = parseInt(m[2]);
+  const day = parseInt(m[3]);
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return null;
   if (y > 2400) y -= 543;
-  return _validateDate(createDateCE(y, parseInt(m[2]) - 1, parseInt(m[3])));
+  const dt = createDateCE(y, mo - 1, day);
+  if (getFullYearCE(dt) !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== day) return null;
+  return _validateDate(dt);
 }
 
 function _tryThai(s: string): Date | null {
   const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
   if (!m) return null;
+  const day = parseInt(m[1]);
+  const mo = parseInt(m[2]);
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return null;
   let y = parseInt(m[3]);
   if (y < 100) y += 2000;
   if (y > 2400) y -= 543;
-  return _validateDate(createDateCE(y, parseInt(m[2]) - 1, parseInt(m[1])));
+  const dt = createDateCE(y, mo - 1, day);
+  if (getFullYearCE(dt) !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== day) return null;
+  return _validateDate(dt);
 }
 
 function _tryNative(s: string): Date | null {
@@ -383,8 +394,10 @@ function _tryMonthStr(s: string): Date | null {
   const m = s.match(/^(\d{4})[-/](\d{1,2})$/);
   if (!m) return null;
   let y = parseInt(m[1]);
+  const mo = parseInt(m[2]);
+  if (mo < 1 || mo > 12) return null;
   if (y > 2400) y -= 543;
-  return _validateDate(createDateCE(y, parseInt(m[2]) - 1, 1));
+  return _validateDate(createDateCE(y, mo - 1, 1));
 }
 
 function _tryWeekStr(s: string): Date | null {
@@ -399,7 +412,7 @@ function _tryWeekStr(s: string): Date | null {
     w = parseInt(m[1]);
   }
   if (y > 2400) y -= 543;
-  const d = createDateCE(y, 0, 1 + (w - 1) * 7);
+  const d = createDateCE(y, 0, 4 + (w - 1) * 7);
   return _validateDate(d);
 }
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { WidgetInspectorPanel } from '../components/inspector/WidgetInspectorPanel'
@@ -18,8 +19,6 @@ import {
 } from 'lucide-react'
 
 export function ExportStudio() {
-  const store = useAppStore()
-  const { t, language } = useTranslation()
   const {
     isWidgetInspectorOpen,
     setIsWidgetInspectorOpen,
@@ -27,10 +26,23 @@ export function ExportStudio() {
     periods,
     notify,
     selectedWidgetId,
-    setSelectedWidgetId,
-    canvasWidgets,
-    loadCanvasTemplate
-  } = store
+    loadCanvasTemplate,
+    mapReady,
+    currentStep,
+    adminLevel,
+  } = useAppStore(useShallow(s => ({
+    isWidgetInspectorOpen: s.isWidgetInspectorOpen,
+    setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
+    showBaseMap: s.showBaseMap,
+    periods: s.periods,
+    notify: s.notify,
+    selectedWidgetId: s.selectedWidgetId,
+    loadCanvasTemplate: s.loadCanvasTemplate,
+    mapReady: s.mapReady,
+    currentStep: s.currentStep,
+    adminLevel: s.adminLevel,
+  })))
+  const { t, language } = useTranslation()
 
   // Image export resolution
   const [imgScale, setImgScale] = useState<number>(2) // Default 2x for HD
@@ -53,13 +65,20 @@ export function ExportStudio() {
   // Export Settings Panel State
   const [isExportPanelOpen, setIsExportPanelOpen] = useState(false)
   const [exportTab, setExportTab] = useState<'image' | 'video'>('image')
+  const isAnyExporting = isExportingImage || isExportingTransparent || isCopyingTransparent || isRecordingVideo
+
+  // Sync start/end step indices when periods change
+  useEffect(() => {
+    setStartStepIndex(0)
+    setEndStepIndex(periods.length > 0 ? periods.length - 1 : 0)
+  }, [periods])
 
   // Map visibility effect
   useEffect(() => {
-    if (store.mapReady) {
+    if (mapReady) {
       updateBaseMapVisibility(showBaseMap)
     }
-  }, [store.mapReady, showBaseMap])
+  }, [mapReady, showBaseMap])
 
   // Default to empty canvas, user can click presets to load templates
 
@@ -83,11 +102,11 @@ export function ExportStudio() {
     setIsExportingImage(true)
     setImageExportSuccess(false)
     try {
-      const activePeriod = periods.length > 0 ? periods[store.currentStep] : null
+      const activePeriod = periods.length > 0 ? periods[currentStep] : null
       const dataUrl = await exportMapAsImage('spatio-capture-area', imgScale)
 
       const link = document.createElement('a')
-      link.download = `SpatioMap_${activePeriod ? activePeriod.label.replace(/\s+/g, '_') : 'Capture'}_${store.adminLevel}_${imgScale}x.png`
+      link.download = `SpatioMap_${activePeriod ? activePeriod.label.replace(/\s+/g, '_') : 'Capture'}_${adminLevel}_${imgScale}x.png`
       link.href = dataUrl
       link.click()
 
@@ -106,11 +125,11 @@ export function ExportStudio() {
     setIsExportingTransparent(true)
     setTransparentExportSuccess(false)
     try {
-      const activePeriod = periods.length > 0 ? periods[store.currentStep] : null
+      const activePeriod = periods.length > 0 ? periods[currentStep] : null
       const dataUrl = await exportOnlyMapAsImage(imgScale)
 
       const link = document.createElement('a')
-      link.download = `SpatioMap_Only_${activePeriod ? activePeriod.label.replace(/\s+/g, '_') : 'Capture'}_${store.adminLevel}_${imgScale}x.png`
+      link.download = `SpatioMap_Only_${activePeriod ? activePeriod.label.replace(/\s+/g, '_') : 'Capture'}_${adminLevel}_${imgScale}x.png`
       link.href = dataUrl
       link.click()
 
@@ -314,7 +333,7 @@ export function ExportStudio() {
 
                 <button
                   onClick={handleExportImage}
-                  disabled={isExportingImage}
+                  disabled={isAnyExporting}
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 text-white font-bold rounded-lg text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isExportingImage ? <Loader2 size={16} className="animate-spin" /> : <ImageIcon size={16} />}
@@ -334,7 +353,7 @@ export function ExportStudio() {
                   <div className="flex gap-2">
                     <button
                       onClick={handleExportTransparentImage}
-                      disabled={isExportingTransparent || isCopyingTransparent}
+                      disabled={isAnyExporting}
                       className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 disabled:bg-slate-700 border border-slate-700 text-slate-200 font-bold rounded-lg text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                       title="ดาวน์โหลดเฉพาะรูปแผนที่ที่มีความโปร่งใสเป็นไฟล์ PNG"
                     >
@@ -343,7 +362,7 @@ export function ExportStudio() {
                     </button>
                     <button
                       onClick={handleCopyTransparentImage}
-                      disabled={isExportingTransparent || isCopyingTransparent}
+                      disabled={isAnyExporting}
                       className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 disabled:bg-slate-700 border border-slate-700 text-slate-200 font-bold rounded-lg text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                       title="คัดลอกรูปแผนที่โปร่งใสไปยัง Clipboard เพื่อกดวางในโปรแกรมอื่นได้ทันที"
                     >
@@ -443,7 +462,7 @@ export function ExportStudio() {
 
                 <button
                   onClick={handleExportVideo}
-                  disabled={isExportingImage || isRecordingVideo || periods.length === 0}
+                  disabled={isAnyExporting || periods.length === 0}
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 text-white font-bold rounded-lg text-sm transition-colors flex items-center justify-center gap-2"
                 >
                   <VideoIcon size={16} />

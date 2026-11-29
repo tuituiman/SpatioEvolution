@@ -13,47 +13,56 @@ let _districtBorder: L.GeoJSON | null = null
 let _subdistrictBorder: L.GeoJSON | null = null
 let _currentScopeProvinces: Set<string> | null = null
 
-/** Mount เส้นขอบจังหวัด อำเภอ ตำบล */
-export function mountBorders(): void {
+/** Mount เส้นขอบจังหวัด อำเภอ ตำบล (เฉพาะระดับที่ใช้งานจริง เพื่อลด DOM/Canvas paths) */
+export function mountBorders(level: AppState['adminLevel'] = 'province'): void {
   const map = getMap()
   if (!map) return
 
   // 1. เส้นขอบจังหวัด
   if (!_provinceBorder) {
     const provFeatures = registry.getFeatures('province')
-    _provinceBorder = L.geoJSON({ type: 'FeatureCollection', features: provFeatures } as any, {
-      pane: PANES.BORDER.name,
-      style: { fill: false, color: '#475569', weight: 1.2, opacity: 0.6, interactive: false }
-    })
+    if (provFeatures.length > 0) {
+      _provinceBorder = L.geoJSON({ type: 'FeatureCollection', features: provFeatures } as any, {
+        pane: PANES.BORDER.name,
+        style: { fill: false, color: '#475569', weight: 1.2, opacity: 0.6, interactive: false }
+      })
+    }
   }
-  if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
+  if (_provinceBorder && !map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
 
-  // 2. เส้นขอบอำเภอ
-  if (!_districtBorder) {
-    const distFeatures = registry.getFeatures('district')
-    _districtBorder = L.geoJSON({ type: 'FeatureCollection', features: distFeatures } as any, {
-      pane: PANES.BORDER.name,
-      style: { fill: false, color: '#94a3b8', weight: 0.5, opacity: 0.4, interactive: false }
-    })
+  // 2. เส้นขอบอำเภอ (สร้างเฉพาะเมื่อระดับอำเภอหรือตำบล)
+  if (level === 'district' || level === 'subdistrict') {
+    if (!_districtBorder) {
+      const distFeatures = registry.getFeatures('district')
+      if (distFeatures.length > 0) {
+        _districtBorder = L.geoJSON({ type: 'FeatureCollection', features: distFeatures } as any, {
+          pane: PANES.BORDER.name,
+          style: { fill: false, color: '#94a3b8', weight: 0.5, opacity: 0.4, interactive: false }
+        })
+      }
+    }
+    if (_districtBorder && !map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
   }
-  if (!map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
 
-  // 3. เส้นขอบตำบล
-  if (!_subdistrictBorder) {
-    const subFeatures = registry.getFeatures('subdistrict')
-    _subdistrictBorder = L.geoJSON({ type: 'FeatureCollection', features: subFeatures } as any, {
-      pane: PANES.BORDER.name,
-      style: { fill: false, color: '#cbd5e1', weight: 0.3, opacity: 0, interactive: false }
-    })
+  // 3. เส้นขอบตำบล (สร้างเฉพาะเมื่อระดับตำบล)
+  if (level === 'subdistrict') {
+    if (!_subdistrictBorder) {
+      const subFeatures = registry.getFeatures('subdistrict')
+      if (subFeatures.length > 0) {
+        _subdistrictBorder = L.geoJSON({ type: 'FeatureCollection', features: subFeatures } as any, {
+          pane: PANES.BORDER.name,
+          style: { fill: false, color: '#cbd5e1', weight: 0.3, opacity: 0, interactive: false }
+        })
+      }
+    }
+    if (_subdistrictBorder && !map.hasLayer(_subdistrictBorder)) _subdistrictBorder.addTo(map)
   }
-  if (!map.hasLayer(_subdistrictBorder)) _subdistrictBorder.addTo(map)
-
-  console.log('[BorderLayer] Borders mounted')
 }
 
 /** อัปเดตการแสดงผลตาม Admin Level (และรักษาสถานะ Scope) */
 export function updateBorderVisibility(level: AppState['adminLevel']): void {
-  if (!_provinceBorder || !_districtBorder) return
+  mountBorders(level)
+  if (!_provinceBorder) return
 
   const baseMapStyle = useAppStore.getState().baseMapStyle
   const showBaseMap = useAppStore.getState().showBaseMap
@@ -93,14 +102,14 @@ export function updateBorderVisibility(level: AppState['adminLevel']): void {
   if (level === 'province') {
     // แสดงเฉพาะเส้นขอบจังหวัด
     if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (map.hasLayer(_districtBorder)) map.removeLayer(_districtBorder)
+    if (_districtBorder && map.hasLayer(_districtBorder)) map.removeLayer(_districtBorder)
     if (_subdistrictBorder && map.hasLayer(_subdistrictBorder)) map.removeLayer(_subdistrictBorder)
 
     applyStyle(_provinceBorder, { opacity: 0.85, weight: 1.5, color: provColor })
   } else if (level === 'district') {
     // แสดงขอบจังหวัด + ขอบอำเภอ
     if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (!map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
+    if (_districtBorder && !map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
     if (_subdistrictBorder && map.hasLayer(_subdistrictBorder)) map.removeLayer(_subdistrictBorder)
 
     applyStyle(_provinceBorder, { opacity: 1.0, weight: 1.8, color: provColor })
@@ -108,7 +117,7 @@ export function updateBorderVisibility(level: AppState['adminLevel']): void {
   } else {
     // แสดงขอบจังหวัด + ขอบอำเภอ + ขอบตำบล
     if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (!map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
+    if (_districtBorder && !map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
     if (_subdistrictBorder && !map.hasLayer(_subdistrictBorder)) _subdistrictBorder.addTo(map)
 
     applyStyle(_provinceBorder, { opacity: 1.0, weight: 2.0, color: provColor })
@@ -138,6 +147,7 @@ export function destroyBorders(): void {
   _provinceBorder = null
   _districtBorder = null
   _subdistrictBorder = null
+  _currentScopeProvinces = null
 }
 
 /**

@@ -68,7 +68,7 @@ export async function loadAllDatasets(): Promise<PersistedDataset[]> {
     const expired: string[] = []
 
     for (const ds of all) {
-      if (ds.retentionDays === null) {
+      if (ds.retentionDays == null) {
         valid.push(ds)
       } else {
         const ageMs = now - new Date(ds.loadedAt).getTime()
@@ -94,12 +94,20 @@ export async function loadAllDatasets(): Promise<PersistedDataset[]> {
   }
 }
 
-/** ลบ dataset ออกจาก IndexedDB */
+/** ลบ dataset ออกจาก IndexedDB — throw ถ้าลบไม่สำเร็จ (ไม่ซ่อน error เพื่อไม่ให้ UI แจ้งสำเร็จหลอก) */
 export async function deleteDataset(id: string): Promise<void> {
   try {
     await db.datasets.delete(id)
   } catch (err) {
     logger.warn('[Persistence] deleteDataset failed:', err)
+    throw err
+  }
+  // ตรวจซ้ำว่า record หายจริง
+  const stillThere = await db.datasets.get(id)
+  if (stillThere) {
+    const err = new Error(`[Persistence] deleteDataset: record ${id} still exists after delete`)
+    logger.warn(err.message)
+    throw err
   }
 }
 
@@ -109,6 +117,7 @@ export async function clearAllDatasets(): Promise<void> {
     await db.datasets.clear()
   } catch (err) {
     logger.warn('[Persistence] clearAllDatasets failed:', err)
+    throw err
   }
 }
 

@@ -2,6 +2,7 @@
  * MapInfoPanel.tsx — Legend + Stats panel (bottom-right)
  * แสดง: ตำนานสี (Legend) + สถิติ (Max, Min, Mean, Median, P25, P75)
  */
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
 import { useTranslation } from '../hooks/useTranslation'
@@ -20,9 +21,16 @@ function fmt(v: number) {
 // ──────────────────────────────────────────
 function LegendPanel({ breaks, palette }: { breaks: number[]; palette: string }) {
   const { t } = useTranslation()
-  const { breaksStart, showLegendZeroRow, showZeroAreas } = useAppStore()
+  const { breaksStart, showLegendZeroRow, showZeroAreas, customColors } = useAppStore(useShallow(s => ({
+    breaksStart: s.breaksStart,
+    showLegendZeroRow: s.showLegendZeroRow,
+    showZeroAreas: s.showZeroAreas,
+    customColors: s.customColors,
+  })))
   if (breaks.length === 0) return null
-  const colors = COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd
+  const colors = (palette === 'Custom' && customColors?.length > 0)
+    ? customColors
+    : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
 
   const allValues: number[] = [breaksStart]
   breaks.forEach((b, i) => {
@@ -110,7 +118,10 @@ function handlePeakLocationClick(locationStr: string) {
 // Stats Panel
 // ──────────────────────────────────────────
 function StatsPanel() {
-  const { isCumulative, globalStats } = useAppStore()
+  const { isCumulative, globalStats } = useAppStore(useShallow(s => ({
+    isCumulative: s.isCumulative,
+    globalStats: s.globalStats,
+  })))
   const { t, language } = useTranslation()
 
   if (!globalStats) return null
@@ -174,7 +185,13 @@ export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
   periodsReady: boolean
   isColorOnly?: boolean
 }) {
-  const { palette, colorMode, globalBreaks, displayMode, geoMode } = useAppStore()
+  const { palette, colorMode, globalBreaks, displayMode, geoMode } = useAppStore(useShallow(s => ({
+    palette: s.palette,
+    colorMode: s.colorMode,
+    globalBreaks: s.globalBreaks,
+    displayMode: s.displayMode,
+    geoMode: s.geoMode,
+  })))
   const { t } = useTranslation()
   const breaks = globalBreaks
 

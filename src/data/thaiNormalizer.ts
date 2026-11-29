@@ -41,22 +41,22 @@ export function repairMojibake(text: string): string {
 // ──────────────────────────────────────────
 // Prefix Stripping
 // ──────────────────────────────────────────
-const THAI_ADMIN_PREFIXES = /จังหวัด|อำเภอ|ตำบล|เขต|แขวง|จ\.|อ\.|ต\./g;
+const THAI_ADMIN_PREFIXES = /^(?:จังหวัด|อำเภอ|ตำบล|เขต|แขวง|จ\.|อ\.|ต\.)\s*/;
 
-const ENG_ADMIN_PREFIXES = /CHANGWAT|AMPHOE|AMPHUR|TAMBON|DISTRICT|SUBDISTRICT/gi;
+const ENG_ADMIN_PREFIXES = /^(?:CHANGWAT|AMPHOE|AMPHUR|TAMBON|DISTRICT|SUBDISTRICT)\s*/i;
 const GARBAGE_CHARS = /[\uFFFD\u0000-\u001F]/g;
 
 /** ทำความสะอาดชื่อสถานที่ — NFC + repair + ตัด prefix */
 export function cleanName(raw: string | null | undefined): string {
   if (!raw) return '';
   let s = raw.toString().normalize('NFC');
-  s = repairMojibake(s);
-  return s
-    .replace(THAI_ADMIN_PREFIXES, '')
-    .replace(ENG_ADMIN_PREFIXES, '')
-    .replace(GARBAGE_CHARS, '')
-    .replace(/^(จังหวัด|อำเภอ|เขต|ตำบล|แขวง)/, '')
-    .trim()
+  s = repairMojibake(s).replace(GARBAGE_CHARS, '').trim();
+  let prev: string;
+  do {
+    prev = s;
+    s = s.replace(THAI_ADMIN_PREFIXES, '').replace(ENG_ADMIN_PREFIXES, '').trim();
+  } while (s !== prev);
+  return s;
 }
 
 /** รายชื่อ 77 จังหวัดมาตรฐาน (Cleaned) */

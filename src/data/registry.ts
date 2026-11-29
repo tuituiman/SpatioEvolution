@@ -23,18 +23,21 @@ export interface GeoJSON {
 // ──────────────────────────────────────────
 function extractCode(props: Record<string, unknown>, level: AdminLevel): string {
   if (level === 'subdistrict') {
-    const c = String(props.Admin_code ?? props.T_code ?? '')
-    return c.replace(/\D/g, '').padStart(6, '0')
+    const digits = String(props.Admin_code ?? props.T_code ?? '').replace(/\D/g, '')
+    return digits ? digits.padStart(6, '0') : ''
   }
   if (level === 'district') {
-    const adminCode = String(props.Admin_code ?? props.A_code_full ?? '')
-    if (adminCode) return adminCode.replace(/\D/g, '').padStart(4, '0')
-    const p = String(props.P_code ?? '').replace(/\D/g, '').padStart(2, '0')
-    const a = String(props.A_code ?? '').replace(/\D/g, '').padStart(2, '0')
+    const adminDigits = String(props.Admin_code ?? props.A_code_full ?? '').replace(/\D/g, '')
+    if (adminDigits) return adminDigits.padStart(4, '0')
+    const pDigits = String(props.P_code ?? '').replace(/\D/g, '')
+    const aDigits = String(props.A_code ?? '').replace(/\D/g, '')
+    const p = pDigits ? pDigits.padStart(2, '0') : ''
+    const a = aDigits ? aDigits.padStart(2, '0') : ''
     return p && a ? p + a : ''
   }
   // province
-  return String(props.P_code ?? '').replace(/\D/g, '').padStart(2, '0')
+  const pDigits = String(props.P_code ?? '').replace(/\D/g, '')
+  return pDigits ? pDigits.padStart(2, '0') : ''
 }
 
 function extractNameKeys(props: Record<string, unknown>, level: AdminLevel): string[] {

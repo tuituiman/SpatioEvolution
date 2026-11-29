@@ -20,18 +20,22 @@ export function getLocKeys(props: any, level: 'province' | 'district' | 'subdist
 
   let code = ''
   if (level === 'subdistrict') {
-    code = String(props.Admin_code ?? props.T_code_full ?? props.t_code_full ?? props.T_code ?? props.t_code ?? '').replace(/\D/g, '').padStart(6, '0')
+    const rawSub = String(props.Admin_code ?? props.T_code_full ?? props.t_code_full ?? props.T_code ?? props.t_code ?? '').replace(/\D/g, '')
+    code = rawSub ? rawSub.padStart(6, '0') : ''
   } else if (level === 'district') {
     const full = String(props.A_code_full ?? props.PA_Code ?? props.pa_code ?? '').replace(/\D/g, '')
     if (full.length === 4) {
       code = full
     } else {
-      const p = String(props.P_code ?? props.PV_CODE ?? props.CHANGWAT_CODE ?? props.p_code ?? '').replace(/\D/g, '').padStart(2, '0')
-      const a = String(props.A_code ?? props.AM_CODE ?? props.AMPHOE_CODE ?? props.a_code ?? '').replace(/\D/g, '').padStart(2, '0')
+      const rawP = String(props.P_code ?? props.PV_CODE ?? props.CHANGWAT_CODE ?? props.p_code ?? '').replace(/\D/g, '')
+      const rawA = String(props.A_code ?? props.AM_CODE ?? props.AMPHOE_CODE ?? props.a_code ?? '').replace(/\D/g, '')
+      const p = rawP ? rawP.padStart(2, '0') : ''
+      const a = rawA ? rawA.padStart(2, '0') : ''
       code = (p && a) ? p + a : ''
     }
   } else {
-    code = String(props.P_code ?? props.PV_CODE ?? props.CHANGWAT_CODE ?? props.p_code ?? '').replace(/\D/g, '').padStart(2, '0')
+    const rawP = String(props.P_code ?? props.PV_CODE ?? props.CHANGWAT_CODE ?? props.p_code ?? '').replace(/\D/g, '')
+    code = rawP ? rawP.padStart(2, '0') : ''
   }
 
   const resolved = locationResolver.getByCode(code)
@@ -98,6 +102,14 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
 
   // ต้องรอให้ Resolver พร้อมใช้งาน
   await locationResolver.init()
+  if (keys.lat && keys.lng) {
+    const { ensureGeoLevelLoaded } = await import('../map/mapController')
+    await Promise.all([
+      ensureGeoLevelLoaded('province'),
+      ensureGeoLevelLoaded('district'),
+      ensureGeoLevelLoaded('subdistrict'),
+    ])
+  }
 
   rows.forEach(row => {
     const dateVal = row[keys.date]
@@ -179,6 +191,12 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
         dict[key][pKey].color = colorVal
         if (aKey && dict[key][pKey].districts[aKey]) {
           dict[key][pKey].districts[aKey].color = colorVal
+          if (tKey) {
+            if (!dict[key][pKey].districts[aKey].subdistrictColors) {
+              dict[key][pKey].districts[aKey].subdistrictColors = {}
+            }
+            dict[key][pKey].districts[aKey].subdistrictColors![tKey] = colorVal
+          }
         }
       }
     }
@@ -202,6 +220,14 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
   const periodsMap = new Map<string, PeriodBucket>()
 
   await locationResolver.init()
+  if (keys.lat && keys.lng) {
+    const { ensureGeoLevelLoaded } = await import('../map/mapController')
+    await Promise.all([
+      ensureGeoLevelLoaded('province'),
+      ensureGeoLevelLoaded('district'),
+      ensureGeoLevelLoaded('subdistrict'),
+    ])
+  }
 
   // Parse time headers first
   timeCols.forEach(col => {
@@ -227,7 +253,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
         }
       }
       if (y > 2400) y -= 543
-      const date = createDateCE(y, 0, 1 + (w - 1) * 7)
+      const date = createDateCE(y, 0, 4 + (w - 1) * 7)
       periodsMap.set(col, { key: col, label: col, date })
     }
   })
@@ -301,6 +327,14 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
 export async function buildStaticDictionary(rows: any[], keys: any) {
   const dict: DateDictionary = { [STATIC_KEY]: {} }
   await locationResolver.init()
+  if (keys.lat && keys.lng) {
+    const { ensureGeoLevelLoaded } = await import('../map/mapController')
+    await Promise.all([
+      ensureGeoLevelLoaded('province'),
+      ensureGeoLevelLoaded('district'),
+      ensureGeoLevelLoaded('subdistrict'),
+    ])
+  }
 
   rows.forEach(row => {
     const rawP = String(row[keys.province] || '')
@@ -365,6 +399,12 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
         dict[STATIC_KEY][pKey].color = colorVal
         if (aKey && dict[STATIC_KEY][pKey].districts[aKey]) {
           dict[STATIC_KEY][pKey].districts[aKey].color = colorVal
+          if (tKey) {
+            if (!dict[STATIC_KEY][pKey].districts[aKey].subdistrictColors) {
+              dict[STATIC_KEY][pKey].districts[aKey].subdistrictColors = {}
+            }
+            dict[STATIC_KEY][pKey].districts[aKey].subdistrictColors![tKey] = colorVal
+          }
         }
       }
     }
@@ -431,6 +471,15 @@ export function getDictColor(
 }
 
 
+function escapeHtmlInline(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 /** สร้างเนื้อหา Tooltip มาตรฐาน */
 export function makeTooltip(p: string, a: string, t: string, val: number, level: string): string {
   const language = useAppStore.getState().language
@@ -451,7 +500,7 @@ export function makeTooltip(p: string, a: string, t: string, val: number, level:
 
   return `
     <div class="flex flex-col gap-1 font-sans">
-      <div class="font-bold text-spatio-text border-b border-spatio-border/50 pb-1 mb-1">${title}</div>
+      <div class="font-bold text-spatio-text border-b border-spatio-border/50 pb-1 mb-1">${escapeHtmlInline(title)}</div>
       <div class="flex items-center justify-between gap-4">
         <span class="text-spatio-muted">Value:</span>
         <span class="font-mono font-bold text-spatio-text">${val.toLocaleString()}</span>
@@ -474,27 +523,40 @@ function getWeekNumber(d: Date, type: 'iso' | 'epi'): number {
   }
 }
 
-// ระบบ Memoization สำหรับข้อมูลสะสม
-let _cumulativeCache = new Map<string, any>()
-export function clearCumulativeCache() { _cumulativeCache = new Map<string, any>() }
+// ระบบ Memoization สำหรับข้อมูลสะสม (WeakMap แยกตาม instance ของ dict เพื่อไม่ให้ปนกันข้าม dataset)
+let _cumulativeCache = new WeakMap<DateDictionary, Map<string, any>>()
+export function clearCumulativeCache() { _cumulativeCache = new WeakMap<DateDictionary, Map<string, any>>() }
 
 /** 4. Accumulate data (พร้อมระบบ Memoization เพื่อความเร็วสูง) */
 export function buildCumulativeSlice(dict: DateDictionary, periods: PeriodBucket[], stepIndex: number) {
-  // สร้าง Unique Key สำหรับการ Cache (อ้างอิงจากรหัสเวลาและจำนวน Period)
-  const cacheKey = `${periods[stepIndex].key}_${periods.length}_${Object.keys(dict).length}`
-  if (_cumulativeCache.has(cacheKey)) return _cumulativeCache.get(cacheKey)
+  if (stepIndex < 0 || !periods[stepIndex]) {
+    return { '__cumulative__': {} }
+  }
+
+  // สร้าง Unique Key สำหรับการ Cache (อ้างอิงจากรหัสเวลาเริ่มต้น-ปัจจุบัน และจำนวน Period)
+  const cacheKey = `${periods[0]?.key ?? ''}_${periods[stepIndex].key}_${periods.length}`
+  let dictCache = _cumulativeCache.get(dict)
+  if (dictCache?.has(cacheKey)) return dictCache.get(cacheKey)
 
   const merged: any = {}
   for (let i = 0; i <= stepIndex; i++) {
     const p = periods[i]
     const slice = dict[p.key] || {}
     for (const [pk, pData] of Object.entries(slice)) {
+      const pd = pData as any
       if (!merged[pk]) merged[pk] = { _total: 0, districts: {} }
-      merged[pk]._total += (pData as any)._total
-      for (const [ak, aData] of Object.entries((pData as any).districts)) {
+      merged[pk]._total += pd._total
+      if (pd.color) merged[pk].color = pd.color
+      for (const [ak, aData] of Object.entries(pd.districts)) {
+        const ad = aData as any
         if (!merged[pk].districts[ak]) merged[pk].districts[ak] = { _total: 0, subdistricts: {} }
-        merged[pk].districts[ak]._total += (aData as any)._total
-        for (const [tk, tVal] of Object.entries((aData as any).subdistricts)) {
+        merged[pk].districts[ak]._total += ad._total
+        if (ad.color) merged[pk].districts[ak].color = ad.color
+        if (ad.subdistrictColors) {
+          if (!merged[pk].districts[ak].subdistrictColors) merged[pk].districts[ak].subdistrictColors = {}
+          Object.assign(merged[pk].districts[ak].subdistrictColors, ad.subdistrictColors)
+        }
+        for (const [tk, tVal] of Object.entries(ad.subdistricts)) {
           merged[pk].districts[ak].subdistricts[tk] = (merged[pk].districts[ak].subdistricts[tk] ?? 0) + (tVal as number)
         }
       }
@@ -502,7 +564,11 @@ export function buildCumulativeSlice(dict: DateDictionary, periods: PeriodBucket
   }
 
   const result = { '__cumulative__': merged }
-  _cumulativeCache.set(cacheKey, result)
+  if (!dictCache) {
+    dictCache = new Map<string, any>()
+    _cumulativeCache.set(dict, dictCache)
+  }
+  dictCache.set(cacheKey, result)
   return result
 }
 
@@ -514,14 +580,22 @@ export function buildSelectionSlice(dict: DateDictionary, periods: PeriodBucket[
     if (!selectedPeriods.has(p.key)) return
     const slice = dict[p.key] || {}
     for (const [pk, pData] of Object.entries(slice)) {
+      const pd = pData as any
       if (!merged[pk]) merged[pk] = { _total: 0, districts: {} }
-      merged[pk]._total += (pData as any)._total
+      merged[pk]._total += pd._total
+      if (pd.color) merged[pk].color = pd.color
       
-      for (const [ak, aData] of Object.entries((pData as any).districts)) {
+      for (const [ak, aData] of Object.entries(pd.districts)) {
+        const ad = aData as any
         if (!merged[pk].districts[ak]) merged[pk].districts[ak] = { _total: 0, subdistricts: {} }
-        merged[pk].districts[ak]._total += (aData as any)._total
+        merged[pk].districts[ak]._total += ad._total
+        if (ad.color) merged[pk].districts[ak].color = ad.color
+        if (ad.subdistrictColors) {
+          if (!merged[pk].districts[ak].subdistrictColors) merged[pk].districts[ak].subdistrictColors = {}
+          Object.assign(merged[pk].districts[ak].subdistrictColors, ad.subdistrictColors)
+        }
         
-        for (const [tk, tVal] of Object.entries((aData as any).subdistricts)) {
+        for (const [tk, tVal] of Object.entries(ad.subdistricts)) {
           merged[pk].districts[ak].subdistricts[tk] = (merged[pk].districts[ak].subdistricts[tk] ?? 0) + (tVal as number)
         }
       }
@@ -558,6 +632,7 @@ export function calculateGlobalStats(
     nameToCode.set(cleanName(name), code)
   })
 
+  let scopeUnresolved = false
   if (scope.province !== 'all') {
     const cleanedProv = cleanName(scope.province)
     const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(scope.province, '', '')?.pCode
@@ -565,10 +640,15 @@ export function calculateGlobalStats(
       scopePCodes = new Set([pCode])
       if (scope.district !== 'all') {
         scopeACode = locationResolver.resolve(scope.province, scope.district, '')?.aCode || null
-        if (scope.subdistrict && scope.subdistrict !== 'all') {
+        if (!scopeACode) {
+          scopeUnresolved = true
+        } else if (scope.subdistrict && scope.subdistrict !== 'all') {
           scopeTCode = locationResolver.resolve(scope.province, scope.district, scope.subdistrict)?.tCode || null
+          if (!scopeTCode) scopeUnresolved = true
         }
       }
+    } else {
+      scopeUnresolved = true
     }
   } else if (scope.region !== 'all') {
     const list = getProvincesInZone(Number(scope.region))
@@ -577,6 +657,13 @@ export function calculateGlobalStats(
       return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
     }).filter(Boolean) as string[]
     scopePCodes = new Set(codes)
+  }
+
+  if (scopeUnresolved) {
+    return {
+      allValues: [], max: 0, peak: { value: 0, location: '—', date: '—' }, count: 0,
+      min: 0, mean: 0, median: 0, p25: 0, p75: 0, sum: 0
+    }
   }
 
   const language = useAppStore.getState().language
@@ -648,9 +735,11 @@ export function calculateGlobalStats(
   }
 
   if (isCumulative) {
-    const finalStep = periods.length - 1
-    const finalDict = buildCumulativeSlice(dictionary, periods, finalStep)
-    processSlice(finalDict['__cumulative__'], periods[finalStep].label)
+    if (periods.length > 0) {
+      const finalStep = periods.length - 1
+      const finalDict = buildCumulativeSlice(dictionary, periods, finalStep)
+      processSlice(finalDict['__cumulative__'], periods[finalStep].label)
+    }
   } else {
     for (const p of periods) {
       processSlice(dictionary[p.key], p.label)

@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useRef, useEffect } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
@@ -22,12 +22,20 @@ export function ExportOverlays() {
     adminLevel,
     isCumulative,
     palette,
+    customColors,
     colorMode,
     setAnnotations,
     setArrows,
     canvasWidgets,
     widgetConfigs,
   } = store
+
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
 
   // Get the chart widget's config (first chart widget found)
   const chartWidget = canvasWidgets.find(w => w.type === 'chart')
@@ -61,8 +69,12 @@ export function ExportOverlays() {
     if (!captureArea) return
 
     const rect = captureArea.getBoundingClientRect()
-    const originalAnn = annotations.find(a => a.id === id)
-    const originalArrow = arrows.find(a => a.id === id)
+    if (!rect.width || !rect.height) return
+
+    dragCleanupRef.current?.()
+    const currentState = useAppStore.getState()
+    const originalAnn = currentState.annotations.find(a => a.id === id)
+    const originalArrow = currentState.arrows.find(a => a.id === id)
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const dx = moveEvent.clientX - startX
@@ -70,9 +82,10 @@ export function ExportOverlays() {
 
       const dxPercent = (dx / rect.width) * 100
       const dyPercent = (dy / rect.height) * 100
+      const latest = useAppStore.getState()
 
       if (type === 'text' && originalAnn) {
-        const newAnnotations = annotations.map(a =>
+        const newAnnotations = latest.annotations.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -81,9 +94,9 @@ export function ExportOverlays() {
               }
             : a
         )
-        setAnnotations(newAnnotations)
+        latest.setAnnotations(newAnnotations)
       } else if (type === 'arrow-tail' && originalArrow) {
-        const newArrows = arrows.map(a =>
+        const newArrows = latest.arrows.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -92,9 +105,9 @@ export function ExportOverlays() {
               }
             : a
         )
-        setArrows(newArrows)
+        latest.setArrows(newArrows)
       } else if (type === 'arrow-head' && originalArrow) {
-        const newArrows = arrows.map(a =>
+        const newArrows = latest.arrows.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -103,17 +116,19 @@ export function ExportOverlays() {
               }
             : a
         )
-        setArrows(newArrows)
+        latest.setArrows(newArrows)
       }
     }
 
-    const handleMouseUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
+      window.removeEventListener('mouseup', cleanup)
+      dragCleanupRef.current = null
     }
 
+    dragCleanupRef.current = cleanup
     window.addEventListener('mousemove', handleMouseMove)
-    window.addEventListener('mouseup', handleMouseUp)
+    window.addEventListener('mouseup', cleanup)
   }
 
   // Delete handlers
@@ -126,7 +141,9 @@ export function ExportOverlays() {
   }
 
   // Pre-calculate colors for Legend
-  const colors = COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd
+  const colors = (palette === 'Custom' && customColors?.length > 0)
+    ? customColors
+    : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
   const breaksStart = store.breaksStart
   const allValues: number[] = [breaksStart]
   breaks.forEach((b, i) => {

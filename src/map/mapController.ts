@@ -169,39 +169,66 @@ export function initMap(containerId: string, isExportMode: boolean = false): L.M
   return map
 }
 
-/** โหลด GeoJSON จาก JSON files (ดีกว่า global vars) */
+const LEVEL_FILES: Record<AdminLevel, string> = {
+  province: 'provinces.json',
+  district: 'districts.json',
+  subdistrict: 'subdistricts.json',
+}
+const _levelLoadPromises: Partial<Record<AdminLevel, Promise<void>>> = {}
+let _geoLoadPromise: Promise<void> | null = null
+
+/** โหลด GeoJSON เฉพาะระดับชั้นที่ต้องการ (Lazy-load ตามการใช้งานจริง) */
+export async function ensureGeoLevelLoaded(level: AdminLevel, basePath?: string): Promise<void> {
+  if (registry.getFeatures(level).length > 0) return
+
+  const existing = _levelLoadPromises[level]
+  if (existing) return existing
+
+  let base = import.meta.env.BASE_URL || '/'
+  if (!base.endsWith('/')) base += '/'
+  const finalBasePath = basePath ?? `${base}geodata`
+  const url = `${finalBasePath}/${LEVEL_FILES[level]}`
+
+  const p = (async () => {
+    try {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      registry.load(data, level)
+      console.log(`[MapController] Loaded ${level}`)
+    } catch (e) {
+      console.warn(`[MapController] Failed to load ${level}: ${e}`)
+    } finally {
+      delete _levelLoadPromises[level]
+    }
+  })()
+
+  _levelLoadPromises[level] = p
+  return p
+}
+
+/** โหลดข้อมูลเริ่มต้น (เฉพาะจังหวัด + Resolver เพื่อลดเวลาโหลดและ RAM แรกเข้า) */
 export async function loadGeoDataFromJSON(basePath?: string): Promise<void> {
   if (registry.isReady) {
     console.log('[MapController] Registry already loaded. Skipping GeoJSON load.')
     return
   }
 
-  // Ensure LocationResolver is initialized first
-  await locationResolver.init()
+  if (_geoLoadPromise) return _geoLoadPromise
 
-  let base = import.meta.env.BASE_URL || '/'
-  if (!base.endsWith('/')) base += '/'
-  const finalBasePath = basePath ?? `${base}geodata`
-  const tasks: Array<{ url: string; level: AdminLevel; name: string }> = [
-    { url: `${finalBasePath}/provinces.json`, level: 'province', name: 'provinces' },
-    { url: `${finalBasePath}/districts.json`, level: 'district', name: 'districts' },
-    { url: `${finalBasePath}/subdistricts.json`, level: 'subdistrict', name: 'subdistricts' },
-  ]
+  _geoLoadPromise = (async () => {
+    // Ensure LocationResolver is initialized first
+    await locationResolver.init()
+    await ensureGeoLevelLoaded('province', basePath)
+    registry.markReady()
+    console.log('[MapController] Registry ready (province-first) ✓')
+  })()
 
-  await Promise.all(tasks.map(async ({ url, level, name }) => {
-    try {
-      const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      registry.load(data, level)
-      console.log(`[MapController] Loaded ${name}`)
-    } catch (e) {
-      console.warn(`[MapController] Failed to load ${name}: ${e}`)
-    }
-  }))
-
-  registry.markReady()
-  console.log('[MapController] Registry ready ✓')
+  try {
+    await _geoLoadPromise
+  } finally {
+    _geoLoadPromise = null
+  }
 }
 
 // loadGeoDataFromGlobals ถูกลบออก — ใช้ loadGeoDataFromJSON แทนทุกกรณี
@@ -219,6 +246,7 @@ export function fitToScope(
   // 1. Zoom to subdistrict
   if (province !== 'all' && district !== 'all' && subdistrict && subdistrict !== 'all') {
     import('../data/healthZones').then(({ computeSubdistrictBounds }) => {
+      if (map !== _map) return
       const bounds = computeSubdistrictBounds(province, district, subdistrict)
       if (bounds) {
         map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
@@ -230,6 +258,7 @@ export function fitToScope(
   // 2. Zoom to district
   if (province !== 'all' && district !== 'all') {
     import('../data/healthZones').then(({ computeDistrictBounds }) => {
+      if (map !== _map) return
       const bounds = computeDistrictBounds(province, district)
       if (bounds) {
         map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
@@ -241,6 +270,7 @@ export function fitToScope(
   // 3. Zoom to province
   if (province !== 'all') {
     import('../data/healthZones').then(({ computeProvinceBounds }) => {
+      if (map !== _map) return
       const bounds = computeProvinceBounds(province)
       if (bounds) {
         map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
@@ -252,6 +282,7 @@ export function fitToScope(
   // 4. Zoom to health zone (region)
   if (region !== 'all') {
     import('../data/healthZones').then(({ HEALTH_ZONES }) => {
+      if (map !== _map) return
       const zone = HEALTH_ZONES.find(z => z.id === Number(region))
       if (zone && zone.bounds) {
         map.flyToBounds(zone.bounds as L.LatLngBoundsExpression, { padding: [40, 40], duration: 1.0 })

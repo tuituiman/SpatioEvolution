@@ -6,7 +6,9 @@
 import L from 'leaflet'
 import { useAppStore } from '../store/useAppStore'
 import { parseDate, toDateKey } from '../data/dateParser'
+import { STATIC_KEY } from '../data/aggregator'
 import { PANES, COLOR_PALETTES, getMap, getColor } from './mapController'
+import { escapeHtml } from './layerUtils'
 import { isPointInScope } from '../data/healthZones'
 
 // Module-level layer groups to keep track of Leaflet point overlays
@@ -24,8 +26,11 @@ export interface PointRecord {
 /** เคลียร์เลเยอร์จุดพิกัดทั้งหมดออกจากแผนที่ */
 export function destroyPointLayer(): void {
   const map = getMap()
-  if (map && _pointLayerGroup) {
-    map.removeLayer(_pointLayerGroup)
+  if (_pointLayerGroup) {
+    if (map) {
+      try { map.removeLayer(_pointLayerGroup) } catch { /* ignore */ }
+    }
+    _pointLayerGroup.clearLayers()
     _pointLayerGroup = null
   }
 }
@@ -69,8 +74,10 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
     const stationsMap = new Map<string, { lat: number; lng: number; label: string; vals: Record<string, number>; color?: string }>()
     
     // ค้นหาคอลัมน์มิติเวลาในกรณี Wide format (คอลัมน์อื่นๆ ที่ไม่ใช่ lat, lng, value...)
-    const geoCols = [dataKeys.lat, dataKeys.lng, dataKeys.province, dataKeys.district, dataKeys.subdistrict, dataKeys.color].filter(Boolean) as string[]
-    const timeCols = Object.keys(rawRows[0] || {}).filter(c => !geoCols.includes(c))
+    const geoCols = [dataKeys.lat, dataKeys.lng, dataKeys.province, dataKeys.district, dataKeys.subdistrict, dataKeys.color, dataKeys.value].filter(Boolean) as string[]
+    const rawTimeCols = Object.keys(rawRows[0] || {}).filter(c => !geoCols.includes(c))
+    const isStaticMode = ingestionMode === 'admin_static' || (periods.length === 1 && periods[0]?.key === STATIC_KEY) || rawTimeCols.length === 0
+    const timeCols = isStaticMode ? [] : rawTimeCols
 
     rawRows.forEach((row: any) => {
       const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
@@ -231,7 +238,7 @@ export function mountPointLayer(): void {
       // ติดตั้ง Tooltip สวยงาม
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${pt.label ?? 'จุดพิกัด'}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'จุดพิกัด')}</div>
           <div>ค่าตัวเลขสถิติ: <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>
           <div class="text-[10px] text-slate-400 mt-0.5">พิกัด: ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
         </div>
@@ -278,7 +285,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${pt.label ?? 'จุดพิกัดระบาด'}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'จุดพิกัดระบาด')}</div>
           <div>ความหนาแน่นเคส: <span class="text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
         </div>
       `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
@@ -288,6 +295,7 @@ export function mountPointLayer(): void {
 
     // ใส่พิกัดจุดเล็กตรงกลางไว้ชี้ตำแหน่งจริงด้วย
     sliceData.forEach(pt => {
+      if (pt.value <= 0) return
       const marker = L.circleMarker([pt.lat, pt.lng], {
         pane: PANES.BUBBLE.name,
         radius: 3,
@@ -317,7 +325,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${pt.label ?? 'ตำแหน่งผู้ป่วย'}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'ตำแหน่งผู้ป่วย')}</div>
           <div>จำนวนเคสในจุดนี้: <span class="text-blue-400 font-bold">${pt.value.toLocaleString()} เคส</span></div>
           <div class="text-[10px] text-slate-400 mt-0.5">พิกัดจริง: ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
         </div>
@@ -372,7 +380,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${t.label}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(t.label)}</div>
           <div class="text-cyan-400 font-bold">จุดศูนย์กลางการระบาด (Weighted Centroid)</div>
           <div class="text-[9px] text-slate-400 mt-0.5">พิกัด: ${t.centroid[0].toFixed(4)}, ${t.centroid[1].toFixed(4)}</div>
         </div>

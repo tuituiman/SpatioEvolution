@@ -57,13 +57,15 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     e.stopPropagation()
     onSelect()
 
-    const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
-
     const captureArea = document.getElementById('spatio-capture-area')
     if (!captureArea) return
 
     const rect = captureArea.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+
+    const target = e.currentTarget
+    target.setPointerCapture(e.pointerId)
+
     const startX = e.clientX
     const startY = e.clientY
     const originalX = widget.x
@@ -80,17 +82,24 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       useAppStore.getState().updateWidgetGeometry(widget.id, newX, newY, widget.w, widget.h)
     }
 
-    const handlePointerUp = (upEvent: PointerEvent) => {
-      target.releasePointerCapture(upEvent.pointerId)
-      target.removeEventListener('pointermove', handlePointerMove)
-      target.removeEventListener('pointerup', handlePointerUp)
+    const cleanup = (upEvent: PointerEvent) => {
+      try {
+        if (target.hasPointerCapture(upEvent.pointerId)) {
+          target.releasePointerCapture(upEvent.pointerId)
+        }
+      } finally {
+        target.removeEventListener('pointermove', handlePointerMove)
+        target.removeEventListener('pointerup', cleanup)
+        target.removeEventListener('pointercancel', cleanup)
+      }
       if (widget.type === 'map') {
         setTimeout(() => getMap()?.invalidateSize(), 50)
       }
     }
 
     target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', handlePointerUp)
+    target.addEventListener('pointerup', cleanup)
+    target.addEventListener('pointercancel', cleanup)
   }
 
   // 2. Resizing via Pointer Capture
@@ -99,13 +108,15 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     e.preventDefault()
     e.stopPropagation()
 
-    const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
-
     const captureArea = document.getElementById('spatio-capture-area')
     if (!captureArea) return
 
     const rect = captureArea.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+
+    const target = e.currentTarget
+    target.setPointerCapture(e.pointerId)
+
     const startX = e.clientX
     const startY = e.clientY
     const originalX = widget.x
@@ -124,26 +135,65 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       let newW = originalW
       let newH = originalH
 
-      // Resize Horizontally
+      // Resize Horizontally (clamp directly instead of snapping back)
       if (direction.includes('e')) {
         newW = Math.max(minSize, Math.min(100 - originalX, originalW + dx))
       } else if (direction.includes('w')) {
-        const targetW = originalW - dx
-        if (targetW >= minSize && originalX + dx >= 0) {
-          newX = originalX + dx
-          newW = targetW
-        }
+        const rightEdge = originalX + originalW
+        newX = Math.max(0, Math.min(rightEdge - minSize, originalX + dx))
+        newW = rightEdge - newX
       }
 
-      // Resize Vertically
+      // Resize Vertically (clamp directly instead of snapping back)
       if (direction.includes('s')) {
         newH = Math.max(minSize, Math.min(100 - originalY, originalH + dy))
       } else if (direction.includes('n')) {
-        const targetH = originalH - dy
-        if (targetH >= minSize && originalY + dy >= 0) {
-          newY = originalY + dy
-          newH = targetH
+        const bottomEdge = originalY + originalH
+        newY = Math.max(0, Math.min(bottomEdge - minSize, originalY + dy))
+        newH = bottomEdge - newY
+      }
+
+      // Helper to keep aspect-locked geometry within [0, 100] canvas bounds
+      const applyAspectLock = (aspectRatioWOverH: number) => {
+        if (direction === 'n' || direction === 's') {
+          const maxW = 100 - newX
+          const candidateW = newH * aspectRatioWOverH
+          if (candidateW > maxW) {
+            newW = maxW
+            newH = Math.max(minSize, newW / aspectRatioWOverH)
+            if (direction === 'n') newY = originalY + originalH - newH
+          } else if (candidateW < minSize) {
+            newW = minSize
+            newH = Math.max(minSize, newW / aspectRatioWOverH)
+            if (direction === 'n') newY = originalY + originalH - newH
+          } else {
+            newW = candidateW
+          }
+        } else {
+          let candidateH = newW / aspectRatioWOverH
+          if (direction.includes('n')) {
+            const bottomEdge = originalY + originalH
+            if (bottomEdge - candidateH < 0) {
+              candidateH = bottomEdge
+              newW = Math.max(minSize, candidateH * aspectRatioWOverH)
+              if (direction.includes('w')) newX = originalX + originalW - newW
+            }
+            newH = Math.max(minSize, candidateH)
+            newY = bottomEdge - newH
+          } else {
+            const maxH = 100 - newY
+            if (candidateH > maxH) {
+              candidateH = maxH
+              newW = Math.max(minSize, candidateH * aspectRatioWOverH)
+              if (direction.includes('w')) newX = originalX + originalW - newW
+            }
+            newH = Math.max(minSize, candidateH)
+          }
         }
+        newX = Math.max(0, Math.min(100 - minSize, newX))
+        newY = Math.max(0, Math.min(100 - minSize, newY))
+        newW = Math.max(minSize, Math.min(100 - newX, newW))
+        newH = Math.max(minSize, Math.min(100 - newY, newH))
       }
 
       // Logo Aspect Ratio Lock
@@ -153,45 +203,36 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
           const imgAspect = img.naturalWidth / img.naturalHeight
           const canvasAspect = useAppStore.getState().canvasSettings.aspectRatio === '16:9' ? 16 / 9 :
             useAppStore.getState().canvasSettings.aspectRatio === '4:3' ? 4 / 3 : 1.414
-
-          if (direction === 'n' || direction === 's') {
-            newW = newH / (canvasAspect / imgAspect)
-          } else {
-            newH = newW * (canvasAspect / imgAspect)
-            if (direction.includes('n')) {
-              newY = originalY + originalH - newH
-            }
-          }
+          applyAspectLock(imgAspect / canvasAspect)
         }
       }
 
       // Map Aspect Ratio Lock
       if (widget.type === 'map' && (widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.lockAspectRatio) {
-        const aspect = originalW / originalH
-        if (direction === 'n' || direction === 's') {
-          newW = newH * aspect
-        } else {
-          newH = newW / aspect
-          if (direction.includes('n')) {
-            newY = originalY + originalH - newH
-          }
-        }
+        applyAspectLock(originalW / originalH)
       }
 
       useAppStore.getState().updateWidgetGeometry(widget.id, newX, newY, newW, newH)
     }
 
-    const handlePointerUp = (upEvent: PointerEvent) => {
-      target.releasePointerCapture(upEvent.pointerId)
-      target.removeEventListener('pointermove', handlePointerMove)
-      target.removeEventListener('pointerup', handlePointerUp)
+    const cleanup = (upEvent: PointerEvent) => {
+      try {
+        if (target.hasPointerCapture(upEvent.pointerId)) {
+          target.releasePointerCapture(upEvent.pointerId)
+        }
+      } finally {
+        target.removeEventListener('pointermove', handlePointerMove)
+        target.removeEventListener('pointerup', cleanup)
+        target.removeEventListener('pointercancel', cleanup)
+      }
       if (widget.type === 'map') {
         setTimeout(() => getMap()?.invalidateSize(), 50)
       }
     }
 
     target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', handlePointerUp)
+    target.addEventListener('pointerup', cleanup)
+    target.addEventListener('pointercancel', cleanup)
   }
 
   // 3. Swatch helper for Legend widget
@@ -384,6 +425,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
 
       case 'logo': {
         const config = (widgetConfigs[widget.id] || {}) as LogoWidgetConfig
+        const activeLogoUrl = config.imageUrl !== undefined ? (config.imageUrl || null) : logoUrl
         return (
           <div
             className="flex-1 w-full h-full flex items-center justify-center overflow-hidden"
@@ -391,10 +433,10 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               opacity: config.opacity ?? 1,
             }}
           >
-            {logoUrl ? (
+            {activeLogoUrl ? (
               <img
                 id={`logo-img-${widget.id}`}
-                src={logoUrl}
+                src={activeLogoUrl}
                 alt="Logo Widget"
                 style={{
                   borderRadius: `${config.borderRadius ?? 0}px`,
@@ -410,7 +452,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                     const imgAspect = img.naturalWidth / img.naturalHeight
                     const canvasAspect = useAppStore.getState().canvasSettings.aspectRatio === '16:9' ? 16 / 9 :
                       useAppStore.getState().canvasSettings.aspectRatio === '4:3' ? 4 / 3 : 1.414
-                    const expectedH = widget.w * (canvasAspect / imgAspect)
+                    const expectedH = Math.max(5, Math.min(100 - widget.y, widget.w * (canvasAspect / imgAspect)))
                     if (Math.abs(widget.h - expectedH) > 0.2) {
                       useAppStore.getState().updateWidgetGeometry(widget.id, widget.x, widget.y, widget.w, expectedH)
                     }
@@ -453,7 +495,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
         top: `${widget.y}%`,
         width: `${widget.w}%`,
         height: `${widget.h}%`,
-        zIndex: widget.zIndex,
+        zIndex: isSelected ? 500 : widget.zIndex,
         borderRadius: widget.type === 'map'
           ? `${(widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.borderRadius ?? 12}px`
           : undefined,

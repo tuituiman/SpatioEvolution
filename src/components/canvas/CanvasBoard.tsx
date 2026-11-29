@@ -1,5 +1,6 @@
 import React, { useMemo, useEffect, useState } from 'react'
 import { clsx } from 'clsx'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type MapWidgetConfig } from '../../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getMap, getDecimalPlaces } from '../../map/mapController'
 import { MapCallouts } from '../MapCallouts'
@@ -41,7 +42,25 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     breaksStart,
     widgetConfigs,
     mapVersion
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    canvasWidgets: s.canvasWidgets,
+    canvasSettings: s.canvasSettings,
+    selectedWidgetId: s.selectedWidgetId,
+    setSelectedWidgetId: s.setSelectedWidgetId,
+    logoUrl: s.logoUrl,
+    logoPlacement: s.logoPlacement,
+    logoOpacity: s.logoOpacity,
+    annotations: s.annotations,
+    arrows: s.arrows,
+    setAnnotations: s.setAnnotations,
+    setArrows: s.setArrows,
+    palette: s.palette,
+    customColors: s.customColors,
+    globalBreaks: s.globalBreaks,
+    breaksStart: s.breaksStart,
+    widgetConfigs: s.widgetConfigs,
+    mapVersion: s.mapVersion,
+  })))
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number } | null>(null)
 
@@ -115,18 +134,21 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     e.preventDefault()
     e.stopPropagation()
 
-    const target = e.currentTarget as HTMLElement
-    target.setPointerCapture(e.pointerId)
-
     const captureArea = document.getElementById('spatio-capture-area')
     if (!captureArea) return
 
     const rect = captureArea.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+
+    const target = e.currentTarget as HTMLElement
+    target.setPointerCapture(e.pointerId)
+
     const startX = e.clientX
     const startY = e.clientY
 
-    const originalAnn = annotations.find(a => a.id === id)
-    const originalArrow = arrows.find(a => a.id === id)
+    const currentState = useAppStore.getState()
+    const originalAnn = currentState.annotations.find(a => a.id === id)
+    const originalArrow = currentState.arrows.find(a => a.id === id)
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const dx = moveEvent.clientX - startX
@@ -134,9 +156,10 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
 
       const dxPercent = (dx / rect.width) * 100
       const dyPercent = (dy / rect.height) * 100
+      const latest = useAppStore.getState()
 
       if (type === 'text' && originalAnn) {
-        const newAnnotations = annotations.map(a =>
+        const newAnnotations = latest.annotations.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -145,9 +168,9 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               }
             : a
         )
-        setAnnotations(newAnnotations)
+        latest.setAnnotations(newAnnotations)
       } else if (type === 'arrow-tail' && originalArrow) {
-        const newArrows = arrows.map(a =>
+        const newArrows = latest.arrows.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -156,9 +179,9 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               }
             : a
         )
-        setArrows(newArrows)
+        latest.setArrows(newArrows)
       } else if (type === 'arrow-head' && originalArrow) {
-        const newArrows = arrows.map(a =>
+        const newArrows = latest.arrows.map(a =>
           a.id === id
             ? {
                 ...a,
@@ -167,27 +190,36 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               }
             : a
         )
-        setArrows(newArrows)
+        latest.setArrows(newArrows)
       }
     }
 
-    const handlePointerUp = (upEvent: PointerEvent) => {
-      target.releasePointerCapture(upEvent.pointerId)
-      target.removeEventListener('pointermove', handlePointerMove)
-      target.removeEventListener('pointerup', handlePointerUp)
+    const cleanup = (upEvent: PointerEvent) => {
+      try {
+        if (target.hasPointerCapture(upEvent.pointerId)) {
+          target.releasePointerCapture(upEvent.pointerId)
+        }
+      } finally {
+        target.removeEventListener('pointermove', handlePointerMove)
+        target.removeEventListener('pointerup', cleanup)
+        target.removeEventListener('pointercancel', cleanup)
+      }
     }
 
     target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', handlePointerUp)
+    target.addEventListener('pointerup', cleanup)
+    target.addEventListener('pointercancel', cleanup)
   }
 
   // Handle Delete Key for selected widget
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't delete if user is typing in an input or textarea
+      // Don't delete if user is typing/selecting in a form control
+      const activeTag = document.activeElement?.tagName
       if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA' ||
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
         (document.activeElement as HTMLElement)?.isContentEditable
       ) {
         return
@@ -249,7 +281,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
             top: `${mapWidget.y}%`,
             width: `${mapWidget.w}%`,
             height: `${mapWidget.h}%`,
-            zIndex: 0,
+            zIndex: mapWidget.zIndex,
             pointerEvents: 'none',
           }}
         >
@@ -360,6 +392,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
           </span>
 
           <button
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation()
               setAnnotations(annotations.filter((a) => a.id !== ann.id))

@@ -4,9 +4,10 @@
  * @updated: force-refresh TS language server cache
  */
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
-import { initMap, destroyMap, loadGeoDataFromJSON, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, COLOR_PALETTES, getNextStartValue, resetZoom, fitToScope, getDecimalPlaces } from '../map/mapController'
+import { initMap, destroyMap, loadGeoDataFromJSON, ensureGeoLevelLoaded, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, fitToScope } from '../map/mapController'
 import { mountChoropleth, updateChoropleth, clearChoroplethColors, maskChoropleth, destroyChoropleth, forceRedrawChoropleth } from '../map/choroplethLayer'
 import { mountBubbles, destroyBubbles } from '../map/bubbleLayer'
 import { mountBorders, updateBorderVisibility, applyBorderScope, destroyBorders } from '../map/borderLayer'
@@ -15,7 +16,6 @@ import { MappingModal } from '../components/MappingModal'
 import { ScopeFilter } from '../components/ScopeFilter'
 import { MapInfoPanel } from '../components/MapInfoPanel'
 import { MapComparisonModal } from '../components/MapComparisonModal'
-import { AnalysisPanel } from '../components/AnalysisPanel'
 import { buildDictionary, buildCumulativeSlice, buildStaticDictionary, STATIC_KEY, clearCumulativeCache, buildSelectionSlice } from '../data/aggregator'
 import { registry } from '../data/registry'
 import { getWeekRange } from '../data/dateParser'
@@ -75,12 +75,13 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   const [geoLoaded, setGeoLoaded] = useState(false)
   const [showChart, setShowChart] = useState(false)
   const [isCompareOpen, setIsCompareOpen] = useState(false)
-  const [showAnalysisPanel, setShowAnalysisPanel] = useState(false)
   const playTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const isDragging = useRef(false)
   const [layoutTrigger, setLayoutTrigger] = useState(0)
   const lastLayoutTriggerRef = useRef(0)
   const [zoomVal, setZoomVal] = useState(6)
+  const [geoTick, setGeoTick] = useState(0)
+  const dictBuildSeqRef = useRef(0)
 
   const handleZoomSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Number(e.target.value)
@@ -91,26 +92,82 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   const {
     rawRows, dataKeys, ingestionMode, dictionary, periods, currentStep, isPlaying, groupingMode, adminLevel,
     scope, palette, customColors, isLoading, loadingMsg, displayMode, isCumulative,
-    globalStats, globalBreaks, selectedPeriods, togglePeriodSelection, clearPeriodSelection,
+    globalBreaks, selectedPeriods, clearPeriodSelection,
     setRawRows, setDataKeys, setDictionary, setPeriods,
     setCurrentStep, setIsPlaying, nextStep, setDisplayMode, setIsCumulative,
     setLoading, notify, mapReady, mapVersion, setAdminLevel, setIsMappingOpen, setMapReady,
     setGroupingMode, colorMode, setColorMode, setMappingModalTab,
     geoMode, setGeoMode, pointStyle, setPointStyle, baseMapStyle, setBaseMapStyle,
-    bubbleScale, setBubbleScale,
-    pointRadiusBuffer,
-    showBoundaries, setShowBoundaries, showBaseMap, setShowBaseMap, showBorders, setShowBorders,
-    showZeroAreas, setShowZeroAreas, isZenMode, setIsZenMode, includeEpiCurve,
-    canvasWidgets, canvasSettings, selectedWidgetId, setSelectedWidgetId,
-    logoUrl, logoPlacement, exportTitle, exportSubtitle, logoOpacity,
-    annotations, arrows, setAnnotations, setArrows,
-    widgetConfigs,
-    breaksStart,
+    bubbleScale, pointRadiusBuffer,
+    showBoundaries, showBaseMap, setShowBaseMap, showBorders,
+    showZeroAreas, setShowZeroAreas, isZenMode, includeEpiCurve,
+    mapWidgetId,
     timelineStartKey,
     timelineEndKey,
     setTimelineStartKey,
     setTimelineEndKey,
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    ingestionMode: s.ingestionMode,
+    dictionary: s.dictionary,
+    periods: s.periods,
+    currentStep: s.currentStep,
+    isPlaying: s.isPlaying,
+    groupingMode: s.groupingMode,
+    adminLevel: s.adminLevel,
+    scope: s.scope,
+    palette: s.palette,
+    customColors: s.customColors,
+    isLoading: s.isLoading,
+    loadingMsg: s.loadingMsg,
+    displayMode: s.displayMode,
+    isCumulative: s.isCumulative,
+    globalBreaks: s.globalBreaks,
+    selectedPeriods: s.selectedPeriods,
+    clearPeriodSelection: s.clearPeriodSelection,
+    setRawRows: s.setRawRows,
+    setDataKeys: s.setDataKeys,
+    setDictionary: s.setDictionary,
+    setPeriods: s.setPeriods,
+    setCurrentStep: s.setCurrentStep,
+    setIsPlaying: s.setIsPlaying,
+    nextStep: s.nextStep,
+    setDisplayMode: s.setDisplayMode,
+    setIsCumulative: s.setIsCumulative,
+    setLoading: s.setLoading,
+    notify: s.notify,
+    mapReady: s.mapReady,
+    mapVersion: s.mapVersion,
+    setAdminLevel: s.setAdminLevel,
+    setIsMappingOpen: s.setIsMappingOpen,
+    setMapReady: s.setMapReady,
+    setGroupingMode: s.setGroupingMode,
+    colorMode: s.colorMode,
+    setColorMode: s.setColorMode,
+    setMappingModalTab: s.setMappingModalTab,
+    geoMode: s.geoMode,
+    setGeoMode: s.setGeoMode,
+    pointStyle: s.pointStyle,
+    setPointStyle: s.setPointStyle,
+    baseMapStyle: s.baseMapStyle,
+    setBaseMapStyle: s.setBaseMapStyle,
+    bubbleScale: s.bubbleScale,
+    pointRadiusBuffer: s.pointRadiusBuffer,
+    showBoundaries: s.showBoundaries,
+    showBaseMap: s.showBaseMap,
+    setShowBaseMap: s.setShowBaseMap,
+    showBorders: s.showBorders,
+    showZeroAreas: s.showZeroAreas,
+    setShowZeroAreas: s.setShowZeroAreas,
+    isZenMode: s.isZenMode,
+    includeEpiCurve: s.includeEpiCurve,
+    mapWidgetId: s.canvasWidgets.find(w => w.type === 'map')?.id,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    setTimelineStartKey: s.setTimelineStartKey,
+    setTimelineEndKey: s.setTimelineEndKey,
+  })))
 
   const startIdx = useMemo(() => {
     return timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
@@ -125,19 +182,44 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
   // ── 1. Init Map ──
   useEffect(() => {
+    let cancelled = false
     initMap('spatio-map', isExportMode)
     loadGeoDataFromJSON().then(() => {
+      if (cancelled) return
       setMapReady(true); setGeoLoaded(true)
-      mountBorders() // ตรวจสอบว่าวาดเส้นขอบแน่นอน
+      mountBorders(useAppStore.getState().adminLevel)
     }).catch(err => console.error('[Explorer] GeoData load error:', err))
     return () => {
-      destroyMap()
-      destroyBorders()
-      destroyChoropleth()
-      destroyBubbles()
+      cancelled = true
       destroyPointLayer()
+      destroyBubbles()
+      destroyChoropleth()
+      destroyBorders()
+      destroyMap()
     }
-  }, [setMapReady, isExportMode, canvasWidgets.find(w => w.type === 'map')?.id])
+  }, [setMapReady, isExportMode, mapWidgetId])
+
+  // ── 1.25 Lazy-load District / Subdistrict GeoJSON on demand ──
+  useEffect(() => {
+    if (!geoLoaded) return
+    let cancelled = false
+    const tasks: Promise<void>[] = []
+    if (adminLevel === 'district' || adminLevel === 'subdistrict') {
+      tasks.push(ensureGeoLevelLoaded('district'))
+    }
+    if (adminLevel === 'subdistrict') {
+      tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    }
+    if (geoMode === 'coordinate') {
+      if (scope.district !== 'all') tasks.push(ensureGeoLevelLoaded('district'))
+      if (scope.subdistrict && scope.subdistrict !== 'all') tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    }
+    if (tasks.length === 0) return
+    Promise.all(tasks).then(() => {
+      if (!cancelled) setGeoTick(t => t + 1)
+    })
+    return () => { cancelled = true }
+  }, [geoLoaded, adminLevel, geoMode, scope.district, scope.subdistrict])
 
   // Synchronize zoom state from map
   useEffect(() => {
@@ -201,19 +283,17 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       return () => timeouts.forEach(clearTimeout)
     }
-  }, [mapReady, isExportMode, includeEpiCurve, mapVersion])  // ── 2. Unified Map Update (The Source of Truth) ──
+  }, [mapReady, isExportMode, includeEpiCurve, mapVersion])  // ── 1.8 Dedicated Border & Scope Mask Effect (decoupled from timeline playback) ──
   useEffect(() => {
     if (!mapReady || !geoLoaded) return
+    let cancelled = false
 
-    const forceBypass = layoutTrigger !== lastLayoutTriggerRef.current
-    lastLayoutTriggerRef.current = layoutTrigger
-
-    // 1. จัดการการเปิด-ปิดชั้นเส้นแบ่งเขตปกครอง (Borders)
     if (showBorders) {
-      mountBorders()
+      mountBorders(adminLevel)
       updateBorderVisibility(adminLevel)
 
       import('../data/healthZones').then(({ getProvincesInZone }) => {
+        if (cancelled) return
         let sp: Set<string> | null = null
         if (scope.province !== 'all') sp = new Set([scope.province])
         else if (scope.region !== 'all') sp = new Set(getProvincesInZone(Number(scope.region)))
@@ -222,8 +302,17 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     } else {
       destroyBorders()
     }
+    return () => { cancelled = true }
+  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, scope.province, scope.region, baseMapStyle, showBaseMap, showBoundaries, showZeroAreas, mapVersion])
 
-    // 2. จัดการการเปิด-ปิดพิกัดเคสผู้ป่วยจริง (Point Layer / Coordinate Mode)
+  // ── 2. Unified Map Data Update (The Source of Truth) ──
+  useEffect(() => {
+    if (!mapReady || !geoLoaded) return
+
+    const forceBypass = layoutTrigger !== lastLayoutTriggerRef.current
+    lastLayoutTriggerRef.current = layoutTrigger
+
+    // จัดการการเปิด-ปิดพิกัดเคสผู้ป่วยจริง (Point Layer / Coordinate Mode)
     if (geoMode === 'coordinate') {
       setPanePriority('bubble')
       destroyBubbles()
@@ -235,13 +324,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       }
       mountPointLayer()
     } else {
-      if ((window as any).driftRes) {
-        mountPointLayer()
-      } else {
-        destroyPointLayer()
-      }
+      destroyPointLayer()
 
-      // 3. จัดการการเปิด-ปิดสีระบายพื้นหลัง/แคนวาสแผนที่ (Choropleth Fill Background)
+      // จัดการการเปิด-ปิดสีระบายพื้นหลัง/แคนวาสแผนที่ (Choropleth Fill Background)
       if (showBoundaries) {
         mountChoropleth(adminLevel)
 
@@ -280,7 +365,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
         destroyBubbles()
       }
     }
-  }, [mapReady, geoLoaded, adminLevel, displayMode, scope, dictionary, periods, currentStep, isCumulative, globalBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, baseMapStyle, showBaseMap, showBoundaries, showBorders, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
+  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, scope, dictionary, periods, currentStep, isCumulative, globalBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
   // ── 2.5 Auto-sync Single Period Selection to Map Timeline ──
   useEffect(() => {
     if (selectedPeriods.size === 1) {
@@ -310,39 +395,58 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   // ── File Upload ──
   const handleFile = useCallback((file: File) => {
     if (!file.name.match(/\.(xlsx|xls|csv|ods)$/i)) { notify('error', t('exp_file_type_err')); return }
+    const seq = ++dictBuildSeqRef.current
     setLoading(true, t('exp_reading_file', { name: file.name }))
     const reader = new FileReader()
+    reader.onerror = () => {
+      if (seq === dictBuildSeqRef.current) setLoading(false)
+      notify('error', t('exp_load_failed', { msg: reader.error?.message || 'File read error' }))
+    }
+    reader.onabort = () => {
+      if (seq === dictBuildSeqRef.current) setLoading(false)
+    }
     reader.onload = async (e) => {
       const buf = e.target?.result as ArrayBuffer
       const worker = getWorker()
+      worker.onerror = (err) => {
+        if (seq === dictBuildSeqRef.current) setLoading(false)
+        notify('error', t('exp_load_failed', { msg: err.message || 'Worker error' }))
+      }
       worker.onmessage = async (msg) => {
+        if (seq !== dictBuildSeqRef.current) return
         const { type, rows, guessedMapping, rowCount, message } = msg.data
         if (type === 'PROGRESS') setLoading(true, `${msg.data.msg} (${msg.data.percent}%)`)
         else if (type === 'DONE') {
-          const mergedKeys = { ...useAppStore.getState().dataKeys, ...guessedMapping }
-          const isCoord = !!(mergedKeys.lat && mergedKeys.lng)
-          const hasDate = !!mergedKeys.date
-          const calculatedMode: IngestionMode = isCoord
-            ? (hasDate ? 'coord_dynamic' : 'coord_static')
-            : (hasDate ? 'admin_dynamic' : 'admin_static')
+          try {
+            const mergedKeys = { ...useAppStore.getState().dataKeys, ...guessedMapping }
+            const isCoord = !!(mergedKeys.lat && mergedKeys.lng)
+            const hasDate = !!mergedKeys.date
+            const calculatedMode: IngestionMode = isCoord
+              ? (hasDate ? 'coord_dynamic' : 'coord_static')
+              : (hasDate ? 'admin_dynamic' : 'admin_static')
 
-          setDataKeys(guessedMapping)
-          setRawRows(rows, {
-            fileName: file.name,
-            rowCount,
-            keys: mergedKeys,
-            loadedAt: new Date(),
-            ingestionMode: calculatedMode
-          })
+            clearCumulativeCache()
+            const result = hasDate
+              ? await buildDictionary(rows, mergedKeys, useAppStore.getState().groupingMode)
+              : await buildStaticDictionary(rows, mergedKeys)
 
-          clearCumulativeCache()
-          const result = hasDate
-            ? await buildDictionary(rows, mergedKeys, useAppStore.getState().groupingMode)
-            : await buildStaticDictionary(rows, mergedKeys)
-
-          setDictionary(result.dictionary); setPeriods(result.periods); setLoading(false)
-          notify('success', t('exp_load_success', { count: rowCount.toLocaleString(), periods: result.periods.length }))
-          if (!guessedMapping.value && !(guessedMapping.province || guessedMapping.district)) setTimeout(() => setIsMappingOpen(true), 150)
+            if (seq !== dictBuildSeqRef.current) return
+            setDataKeys(guessedMapping)
+            setRawRows(rows, {
+              fileName: file.name,
+              rowCount,
+              keys: mergedKeys,
+              loadedAt: new Date(),
+              ingestionMode: calculatedMode
+            })
+            setDictionary(result.dictionary); setPeriods(result.periods)
+            notify('success', t('exp_load_success', { count: rowCount.toLocaleString(), periods: result.periods.length }))
+            if (!guessedMapping.value && !(guessedMapping.province || guessedMapping.district)) setTimeout(() => setIsMappingOpen(true), 150)
+          } catch (err: any) {
+            notify('error', t('exp_load_failed', { msg: err?.message || String(err) }))
+          } finally {
+            if (seq === dictBuildSeqRef.current) setLoading(false)
+          }
         } else if (type === 'ERROR') { setLoading(false); notify('error', t('exp_load_failed', { msg: message })) }
       }
       worker.postMessage({ type: 'LOAD', fileData: buf, fileName: file.name })
@@ -357,46 +461,6 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     if (selectedPeriods.size <= 1) return []
     return periods.filter(p => selectedPeriods.has(p.key))
   }, [periods, selectedPeriods])
-
-  const mapWidget = canvasWidgets.find(w => w.type === 'map')
-  const chartWidget = canvasWidgets.find(w => w.type === 'chart')
-  const titleWidget = canvasWidgets.find(w => w.type === 'title')
-  const legendWidget = canvasWidgets.find(w => w.type === 'legend')
-
-  const getAspectStyle = () => {
-    if (canvasSettings.aspectRatio === '16:9') {
-      return { width: '100%', aspectRatio: '16/9' }
-    } else if (canvasSettings.aspectRatio === '4:3') {
-      return { width: '100%', aspectRatio: '4/3' }
-    } else {
-      return { width: '100%', aspectRatio: '1.414/1' }
-    }
-  }
-
-  // Pre-calculate colors for Legend
-  const colors = COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd
-  const allValues: number[] = [breaksStart]
-  globalBreaks.forEach((b, i) => {
-    allValues.push(b)
-    if (i > 0) {
-      allValues.push(getNextStartValue(globalBreaks[i - 1]))
-    }
-  })
-  const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
-
-  const bands = globalBreaks.map((b, i) => {
-    const startVal = i === 0 ? breaksStart : getNextStartValue(globalBreaks[i - 1])
-    return {
-      color: colors[i] ?? colors[colors.length - 1],
-      label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })} – ${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-    }
-  })
-  if (globalBreaks.length > 0) {
-    bands.push({
-      color: colors[globalBreaks.length] ?? colors[colors.length - 1],
-      label: `> ${globalBreaks[globalBreaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-    })
-  }
 
   return (
     <div className="relative w-full h-full overflow-hidden"
@@ -638,10 +702,17 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                   const newMode = e.target.value as any
                   setGroupingMode(newMode)
                   if (rawRows.length > 0) {
+                    const seq = ++dictBuildSeqRef.current
                     setLoading(true, t('ana_running', { defaultValue: 'กำลังคำนวณใหม่...' }))
-                    const res = await buildDictionary(rawRows, dataKeys, newMode)
-                    setDictionary(res.dictionary); setPeriods(res.periods)
-                    setLoading(false)
+                    try {
+                      const res = await buildDictionary(rawRows, dataKeys, newMode)
+                      if (seq !== dictBuildSeqRef.current) return
+                      setDictionary(res.dictionary); setPeriods(res.periods)
+                    } catch (err: any) {
+                      notify('error', t('exp_load_failed', { msg: err?.message || String(err) }))
+                    } finally {
+                      if (seq === dictBuildSeqRef.current) setLoading(false)
+                    }
                   }
                 }} className="flex-1 appearance-none rounded-md px-1.5 py-1 bg-spatio-surface border border-spatio-border text-[10px] text-spatio-text focus:outline-none cursor-pointer">
                   {Object.entries(DATE_MODE_CONFIG).map(([value, config]) => (
@@ -731,7 +802,6 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       <MappingModal />
       <MapComparisonModal isOpen={isCompareOpen} onClose={() => setIsCompareOpen(false)} />
-      <AnalysisPanel isOpen={showAnalysisPanel} onClose={() => setShowAnalysisPanel(false)} />
       <NotificationBar />
 
       {/* Timeline Control */}
@@ -900,7 +970,10 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 }
 
 function NotificationBar() {
-  const { notification, clearNotification } = useAppStore()
+  const { notification, clearNotification } = useAppStore(useShallow(s => ({
+    notification: s.notification,
+    clearNotification: s.clearNotification,
+  })))
   if (!notification) return null
   // Only show critical error popups to avoid blocking the map view as requested
   if (notification.type !== 'error') return null

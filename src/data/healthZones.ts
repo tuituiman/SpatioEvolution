@@ -244,22 +244,29 @@ export function pointInPolygon(lat: number, lng: number, geometry: any): boolean
   const type = geometry.type
   const coords = geometry.coordinates
 
-  const checkPolygon = (polygonCoords: number[][][]) => {
-    const outerRing = polygonCoords[0]
-    if (!outerRing) return false
-
+  const pointInRing = (ring: number[][]) => {
     let inside = false
-    for (let i = 0, j = outerRing.length - 1; i < outerRing.length; j = i++) {
-      const xi = outerRing[i][0] // lng
-      const yi = outerRing[i][1] // lat
-      const xj = outerRing[j][0]
-      const yj = outerRing[j][1]
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0] // lng
+      const yi = ring[i][1] // lat
+      const xj = ring[j][0]
+      const yj = ring[j][1]
 
       const intersect = ((yi > lat) !== (yj > lat))
         && (lng < (xj - xi) * (lat - yi) / (yj - yi) + xi)
       if (intersect) inside = !inside
     }
     return inside
+  }
+
+  const checkPolygon = (polygonCoords: number[][][]) => {
+    const outerRing = polygonCoords[0]
+    if (!outerRing || !pointInRing(outerRing)) return false
+    // ตรวจรูภายใน (Interior rings / holes) — ถ้าจุดอยู่ในรู แปลว่าอยู่นอกพื้นที่
+    for (let r = 1; r < polygonCoords.length; r++) {
+      if (pointInRing(polygonCoords[r])) return false
+    }
+    return true
   }
 
   if (type === 'Polygon') {
@@ -361,7 +368,8 @@ export function resolveLocationByCoordinates(
       const aRaw = cleanName(String(props.A_Name_T ?? props.AM_TN ?? props.amphur ?? props.AMPHOE_NAME ?? ''))
       const a = expandMueang(aRaw, p)
       const t = cleanName(String(props.T_Name_T ?? props.TB_TN ?? props.tambon ?? props.TAMBON_NAME ?? ''))
-      const tCode = String(props.Admin_code ?? props.T_code ?? props.t_code_full ?? '').replace(/\D/g, '').padStart(6, '0')
+      const tDigits = String(props.Admin_code ?? props.T_code ?? props.t_code_full ?? '').replace(/\D/g, '')
+      const tCode = tDigits ? tDigits.padStart(6, '0') : ''
       return { pCode: tCode.slice(0, 2), aCode: tCode.slice(0, 4), tCode, pName: p, aName: a, tName: t }
     }
   }
@@ -381,9 +389,10 @@ export function resolveLocationByCoordinates(
       const p = cleanName(String(props.P_Name_T ?? props.PV_TN ?? props.changwat ?? props.PROVINCE_NAME ?? ''))
       const aRaw = cleanName(String(props.A_Name_T ?? props.AM_TN ?? props.amphur ?? props.AMPHOE_NAME ?? ''))
       const a = expandMueang(aRaw, p)
-      const pCode = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '').padStart(2, '0')
+      const pDigits = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '')
+      const pCode = pDigits ? pDigits.padStart(2, '0') : ''
       const aCodeRaw = String(props.Admin_code ?? props.A_code_full ?? props.PA_Code ?? '').replace(/\D/g, '')
-      const aCode = aCodeRaw.length === 4 ? aCodeRaw : pCode + aCodeRaw.slice(-2)
+      const aCode = aCodeRaw.length === 4 ? aCodeRaw : (pCode && aCodeRaw ? pCode + aCodeRaw.slice(-2) : '')
       return { pCode, aCode, tCode: '', pName: p, aName: a, tName: '' }
     }
   }
@@ -401,7 +410,8 @@ export function resolveLocationByCoordinates(
     if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) continue
     if (pointInPolygon(lat, lng, f.geometry)) {
       const p = cleanName(String(props.P_Name_T ?? props.PV_TN ?? props.changwat ?? props.PROVINCE_NAME ?? ''))
-      const pCode = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '').padStart(2, '0')
+      const pDigits = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '')
+      const pCode = pDigits ? pDigits.padStart(2, '0') : ''
       return { pCode, aCode: '', tCode: '', pName: p, aName: '', tName: '' }
     }
   }
@@ -544,6 +554,7 @@ export function isPointInScope(
       }
       return setAndReturn(false)
     }
+    return false
   }
 
   return setAndReturn(true)

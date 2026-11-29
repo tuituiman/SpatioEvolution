@@ -8,15 +8,26 @@ interface Props { widgetId: string }
 export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
   const { widgetConfigs, setWidgetConfig, logoUrl, setLogoUrl, notify } = useAppStore()
   const config = (widgetConfigs[widgetId] ?? {}) as LogoWidgetConfig
+  const activeLogoUrl = config.imageUrl !== undefined ? (config.imageUrl || null) : logoUrl
   const setC = (patch: Partial<LogoWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
     if (!file.type.startsWith('image/')) { notify('error', 'รองรับเฉพาะไฟล์รูปภาพ'); return }
     const reader = new FileReader()
-    reader.onload = ev => { if (ev.target?.result) { setLogoUrl(ev.target.result as string); notify('success', 'อัปโหลดโลโก้เสร็จ!') } }
+    reader.onload = ev => {
+      if (ev.target?.result) {
+        const dataUrl = ev.target.result as string
+        setC({ imageUrl: dataUrl })
+        if (!useAppStore.getState().logoUrl) {
+          setLogoUrl(dataUrl)
+        }
+        notify('success', 'อัปโหลดโลโก้เสร็จ!')
+      }
+    }
     reader.readAsDataURL(file)
   }
 
@@ -26,10 +37,10 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
       <div className="bg-slate-950/30 border border-slate-800 p-3 rounded-xl space-y-3">
         <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">🖼️ รูปโลโก้</span>
 
-        {logoUrl ? (
+        {activeLogoUrl ? (
           <div className="space-y-2">
             <div className="w-full h-24 rounded-lg overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center">
-              <img src={logoUrl} alt="Logo preview"
+              <img src={activeLogoUrl} alt="Logo preview"
                 style={{ opacity: config.opacity ?? 1 }}
                 className="w-full h-full object-contain" />
             </div>
@@ -38,7 +49,7 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
                 className="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-slate-300 hover:text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all">
                 <UploadCloud size={11} /> เปลี่ยนรูป
               </button>
-              <button onClick={() => setLogoUrl(null)}
+              <button onClick={() => setC({ imageUrl: '' })}
                 className="py-1.5 px-3 bg-red-950/30 hover:bg-red-900/30 border border-red-900/50 rounded text-red-400 hover:text-red-300 text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-all">
                 <Trash2 size={11} /> ลบ
               </button>
@@ -56,7 +67,7 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
       </div>
 
       {/* Display Settings */}
-      {logoUrl && (
+      {activeLogoUrl && (
         <>
           <div className="bg-slate-950/30 border border-slate-800 p-3 rounded-xl space-y-3">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">⚙️ การแสดงผล</span>

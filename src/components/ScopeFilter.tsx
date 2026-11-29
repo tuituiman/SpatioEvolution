@@ -2,7 +2,8 @@
  * ScopeFilter.tsx — กรองพื้นที่ + ซูม
  * เขตสุขภาพ 1-13 / จังหวัด / อำเภอ
  */
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ChevronDown, MapPin, X, RotateCcw } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
@@ -16,7 +17,7 @@ import {
   computeDistrictBounds,
   computeSubdistrictBounds,
 } from '../data/healthZones'
-import { zoomToBounds, resetZoom } from '../map/mapController'
+import { zoomToBounds, resetZoom, ensureGeoLevelLoaded } from '../map/mapController'
 import clsx from 'clsx'
 
 // ──────────────────────────────────────────
@@ -73,6 +74,13 @@ interface SearchableSelectProps {
 function SearchableScopeSelect({ label, value, options, onChange, disabled }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current) clearTimeout(blurTimerRef.current)
+    }
+  }, [])
   
   // Find current label
   const selectedOption = options.find(o => o.value === value)
@@ -107,13 +115,19 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
             setIsOpen(true)
           }}
           onFocus={() => {
+            if (blurTimerRef.current) {
+              clearTimeout(blurTimerRef.current)
+              blurTimerRef.current = null
+            }
             setIsOpen(true)
             setSearchQuery('')
           }}
           onBlur={() => {
-            setTimeout(() => {
+            if (blurTimerRef.current) clearTimeout(blurTimerRef.current)
+            blurTimerRef.current = setTimeout(() => {
               setIsOpen(false)
               setSearchQuery(displayValue)
+              blurTimerRef.current = null
             }, 180)
           }}
           disabled={disabled}
@@ -138,7 +152,12 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
                 <button
                   key={o.value}
                   type="button"
-                  onMouseDown={() => {
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    if (blurTimerRef.current) {
+                      clearTimeout(blurTimerRef.current)
+                      blurTimerRef.current = null
+                    }
                     onChange(o.value)
                     setSearchQuery(o.label)
                     setIsOpen(false)
@@ -167,9 +186,28 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
 // Main Component
 // ──────────────────────────────────────────
 export function ScopeFilter() {
-  const { scope, setScope, mapReady } = useAppStore()
+  const { scope, setScope, mapReady } = useAppStore(useShallow(s => ({
+    scope: s.scope,
+    setScope: s.setScope,
+    mapReady: s.mapReady,
+  })))
   const [isOpen, setIsOpen] = useState(false)
+  const [geoTick, setGeoTick] = useState(0)
   const { t, language } = useTranslation()
+
+  // Lazy-load districts/subdistricts GeoJSON when user drills into province/district
+  useEffect(() => {
+    if (!mapReady) return
+    let cancelled = false
+    const tasks: Promise<void>[] = []
+    if (scope.province !== 'all') tasks.push(ensureGeoLevelLoaded('district'))
+    if (scope.district !== 'all') tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    if (tasks.length === 0) return
+    Promise.all(tasks).then(() => {
+      if (!cancelled) setGeoTick(g => g + 1)
+    })
+    return () => { cancelled = true }
+  }, [mapReady, scope.province, scope.district])
 
   // ── Zone options ──
   const zoneOptions = useMemo(() => [
@@ -219,7 +257,7 @@ export function ScopeFilter() {
     mapped.sort((a, b) => a.label.localeCompare(b.label))
     
     return [all, ...mapped]
-  }, [scope.province, mapReady, language])
+  }, [scope.province, mapReady, language, geoTick])
 
   // ── Subdistrict options (ดึง real-time จาก registry) ──
   const subdistrictOptions = useMemo(() => {
@@ -236,7 +274,7 @@ export function ScopeFilter() {
     mapped.sort((a, b) => a.label.localeCompare(b.label))
     
     return [all, ...mapped]
-  }, [scope.province, scope.district, mapReady, language])
+  }, [scope.province, scope.district, mapReady, language, geoTick])
 
   // ── Handlers ──
   const handleZoneChange = (val: string) => {

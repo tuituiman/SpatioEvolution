@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useEffect, useState, useMemo, useRef } from 'react'
 import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { getMap } from '../map/mapController'
@@ -47,8 +47,15 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
   const showCallouts = mapConfig?.showLabelCallouts ?? true
 
 
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
   // Track map moves and zooms to re-project centroid coordinates to screen coordinates
-  const [mapVersion, setMapVersion] = useState(0)
+  const [, setMapVersion] = useState(0)
 
   useEffect(() => {
     if (!map) return
@@ -87,8 +94,9 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 
   // ─── 1) คำนวณค่าสูงสุดของแต่ละพื้นที่ข้ามทุก period (สำหรับ top-N / threshold ที่คงที่) ───
   // ─── 2) Layout คงที่: ตำแหน่ง + ชื่อ + พื้นที่ที่จะแสดง (ไม่ขึ้นกับเฟรมปัจจุบัน) ───
+  const hasLabelCallouts = Boolean(labelCallouts)
   const stableLayout = useMemo(() => {
-    if (!labelCallouts || !map || mapLabelSource === 'none') return []
+    if (!hasLabelCallouts || !map || mapLabelSource === 'none') return []
 
     let list: Array<{
       id: string
@@ -272,7 +280,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     }
 
     return list
-  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelNameLevel, adminLevel, scope, map, rawRows, dataKeys, mapVersion, dictionary, periods, language, labelCallouts, showLocationPrefix, periodSlice, geoMode])
+  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelNameLevel, adminLevel, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode])
 
   // ─── 3) ข้อมูล label สุดท้าย ───
   const labelData = useMemo(() => {
@@ -288,7 +296,8 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
   const handleDragStart = (e: React.MouseEvent, id: string, initialDx: number, initialDy: number) => {
     e.preventDefault()
     e.stopPropagation()
-    
+
+    dragCleanupRef.current?.()
     setSelectedLabelId(id)
 
     const startX = e.clientX
@@ -300,13 +309,15 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
       updateLabelOffset(id, dx, dy)
     }
 
-    const handleMouseUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
+      window.removeEventListener('mouseup', cleanup)
+      dragCleanupRef.current = null
     }
 
+    dragCleanupRef.current = cleanup
     window.addEventListener('mousemove', handleMouseMove)
-    window.addEventListener('mouseup', handleMouseUp)
+    window.addEventListener('mouseup', cleanup)
   }
 
   if (!labelCallouts || mapLabelSource === 'none' || !map || labelData.length === 0) return null
@@ -420,7 +431,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
               transform: 'translate(-50%, -50%)',
               fontSize: `${style.fontSize || 10}px`,
               color: style.color || '#ffffff',
-              backgroundColor: isExportMode ? 'transparent' : (style.bgOpacity ? `rgba(${hexToRgb(style.bgColor || '#0f172a')}, ${style.bgOpacity})` : style.bgColor || '#0f172a'),
+              backgroundColor: isExportMode ? 'transparent' : (style.bgOpacity !== undefined ? `rgba(${hexToRgb(style.bgColor || '#0f172a')}, ${style.bgOpacity})` : style.bgColor || '#0f172a'),
               borderColor: isExportMode ? 'transparent' : (style.borderColor || '#475569'),
               borderWidth: isExportMode ? 0 : `${style.borderWidth ?? 1}px`,
               borderStyle: isExportMode ? 'none' : (style.borderStyle || 'solid'),

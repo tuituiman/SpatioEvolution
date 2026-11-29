@@ -27,6 +27,10 @@ function debounce<T extends (...args: Parameters<T>) => void>(fn: T, delay: numb
   }) as T
 }
 
+const debouncedSaveCanvasWidgets = debounce((widgets: CanvasWidget[]) => {
+  saveUIState('canvasWidgets', widgets).catch(() => { })
+}, 300)
+
 // ──────────────────────────────────────────
 // Types
 // ──────────────────────────────────────────
@@ -68,6 +72,7 @@ export interface MapWidgetConfig {
 export interface ChartWidgetConfig {
   type: 'chart'
   chartType: 'bar' | 'line' | 'area'
+  cumulativeMode?: 'cumulative' | 'interval'
   barColor: string
   barActiveColor: string
   peakColor: string
@@ -131,6 +136,7 @@ export interface LegendWidgetConfig {
 
 export interface LogoWidgetConfig {
   type: 'logo'
+  imageUrl?: string
   opacity: number
   borderColor?: string
   borderWidth?: number
@@ -238,6 +244,7 @@ export interface AppState {
   displayMode: DisplayMode
   palette: ColorPalette
   isCumulative: boolean
+  epiCurveMode: 'cumulative' | 'interval'
   scaleStatsToRange: boolean
   cropChartToRange: boolean
   showZeroAreas: boolean
@@ -364,6 +371,7 @@ export interface AppActions {
   setDisplayMode: (m: DisplayMode) => void
   setPalette: (p: ColorPalette) => void
   setIsCumulative: (v: boolean) => void
+  setEpiCurveMode: (mode: 'cumulative' | 'interval') => void
   setScaleStatsToRange: (v: boolean) => void
   setCropChartToRange: (v: boolean) => void
   setIngestionMode: (m: IngestionMode) => void
@@ -537,6 +545,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   numClasses: 5,
   customColors: ['#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
   isCumulative: false,
+  epiCurveMode: 'cumulative',
   scaleStatsToRange: false,
   cropChartToRange: false,
   showZeroAreas: true,
@@ -676,6 +685,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   setRawRows: (rows, meta) => {
     clearScopeCheckCache()
+    clearCumulativeCache()
     const id = meta.id || crypto.randomUUID()
     const loadedAt = new Date()
     const currentIngestionMode = meta.ingestionMode || get().ingestionMode
@@ -790,13 +800,19 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       const startIdx = key ? s.periods.findIndex(p => p.key === key) : 0
       const clampedStart = startIdx === -1 ? 0 : startIdx
       const endIdx = s.timelineEndKey ? s.periods.findIndex(p => p.key === s.timelineEndKey) : s.periods.length - 1
-      const clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+      let clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+      let nextEndKey = s.timelineEndKey
+
+      if (key && s.timelineEndKey && clampedStart > clampedEnd) {
+        clampedEnd = clampedStart
+        nextEndKey = key
+      }
 
       let nextStep = s.currentStep
       if (nextStep < clampedStart) nextStep = clampedStart
       if (nextStep > clampedEnd) nextStep = clampedEnd
 
-      return { timelineStartKey: key, currentStep: nextStep }
+      return { timelineStartKey: key, timelineEndKey: nextEndKey, currentStep: nextStep }
     })
     get().syncStats()
   },
@@ -804,15 +820,21 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setTimelineEndKey: (key) => {
     set(s => {
       const startIdx = s.timelineStartKey ? s.periods.findIndex(p => p.key === s.timelineStartKey) : 0
-      const clampedStart = startIdx === -1 ? 0 : startIdx
+      let clampedStart = startIdx === -1 ? 0 : startIdx
       const endIdx = key ? s.periods.findIndex(p => p.key === key) : s.periods.length - 1
       const clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+      let nextStartKey = s.timelineStartKey
+
+      if (key && s.timelineStartKey && clampedEnd < clampedStart) {
+        clampedStart = clampedEnd
+        nextStartKey = key
+      }
 
       let nextStep = s.currentStep
       if (nextStep < clampedStart) nextStep = clampedStart
       if (nextStep > clampedEnd) nextStep = clampedEnd
 
-      return { timelineEndKey: key, currentStep: nextStep }
+      return { timelineStartKey: nextStartKey, timelineEndKey: key, currentStep: nextStep }
     })
     get().syncStats()
   },
@@ -848,6 +870,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     set({ isCumulative: v })
     saveUIState('isCumulative', v).catch(() => { })
     getDebouncedSyncStats(get().syncStats)()
+  },
+  setEpiCurveMode: (mode) => {
+    set({ epiCurveMode: mode })
+    saveUIState('epiCurveMode', mode).catch(() => { })
   },
   setScaleStatsToRange: (v) => {
     set({ scaleStatsToRange: v })
@@ -912,12 +938,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setYearFormat: (yearFormat) => {
     set({ yearFormat })
     saveUIState('yearFormat', yearFormat).catch(() => { })
-    const { periods, groupingMode } = get()
-    if (periods.length > 0) {
-      const updatedPeriods = periods.map(p => ({
-        ...p,
-        label: getPeriodLabel(p.date, groupingMode, yearFormat)
-      }))
+    const { periods, groupingMode, language, ingestionMode, dataKeys } = get()
+    const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
+    if (periods.length > 0 && !isWide) {
+      const updatedPeriods = periods.map(p => (
+        p.key === '__static__'
+          ? p
+          : { ...p, label: getPeriodLabel(p.date, groupingMode, yearFormat, language) }
+      ))
       set({ periods: updatedPeriods })
     }
   },
@@ -929,17 +957,37 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   hydrateFromDB: async () => {
     try {
-      const datasets = await loadAllDatasets()
-      if (datasets.length === 0) return
-
-      // โหลด UI state ก่อน เพื่อให้ใช้ groupingMode และ geoMode ที่ถูกบันทึกไว้ รวมถึง activeDatasetId
+      // โหลด UI state ก่อนเสมอ (แม้ยังไม่มี dataset เพื่อไม่ให้ Settings เช่น theme/language หายตอน reload)
       const ui = await loadAllUIState()
       const savedGroupingMode = (ui.groupingMode as DateMode) || get().groupingMode
       const savedGeoMode = (ui.geoMode as 'admin' | 'coordinate') || get().geoMode
       const savedActiveId = ui.activeDatasetId as string | undefined
-      const savedYearFormat = (ui.yearFormat as 'be' | 'ce') || get().yearFormat
 
-      set({ yearFormat: savedYearFormat })
+      const patch: Partial<AppState> = {}
+      if (ui.annotations) patch.annotations = ui.annotations as AppState['annotations']
+      if (ui.arrows) patch.arrows = ui.arrows as AppState['arrows']
+      if (ui.theme) patch.theme = ui.theme as AppState['theme']
+      if (ui.language) patch.language = ui.language as AppState['language']
+      if (ui.canvasWidgets) patch.canvasWidgets = ui.canvasWidgets as AppState['canvasWidgets']
+      if (ui.widgetConfigs) patch.widgetConfigs = ui.widgetConfigs as AppState['widgetConfigs']
+      if (ui.canvasSettings) patch.canvasSettings = ui.canvasSettings as AppState['canvasSettings']
+      if (ui.exportTitle !== undefined) patch.exportTitle = ui.exportTitle as string
+      if (ui.exportSubtitle !== undefined) patch.exportSubtitle = ui.exportSubtitle as string
+      if (ui.groupingMode) patch.groupingMode = savedGroupingMode
+      if (ui.adminLevel) patch.adminLevel = ui.adminLevel as AppState['adminLevel']
+      if (ui.displayMode) patch.displayMode = ui.displayMode as AppState['displayMode']
+      if (ui.palette) patch.palette = ui.palette as AppState['palette']
+      if (ui.isCumulative !== undefined) patch.isCumulative = ui.isCumulative as boolean
+      if (ui.epiCurveMode !== undefined) patch.epiCurveMode = ui.epiCurveMode as 'cumulative' | 'interval'
+      if (ui.scaleStatsToRange !== undefined) patch.scaleStatsToRange = ui.scaleStatsToRange as boolean
+      if (ui.cropChartToRange !== undefined) patch.cropChartToRange = ui.cropChartToRange as boolean
+      if (savedGeoMode) patch.geoMode = savedGeoMode
+      if (ui.yearFormat) patch.yearFormat = ui.yearFormat as AppState['yearFormat']
+
+      if (Object.keys(patch).length > 0) set(patch)
+
+      const datasets = await loadAllDatasets()
+      if (datasets.length === 0) return
 
       // โหลด dataset ที่ควรจะเป็น Active จริง
       let latest = datasets.find(d => d.id === savedActiveId)
@@ -1004,27 +1052,6 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         logger.log(`[Store] Rebuilt ${result.periods.length} period(s) from hydrated data`)
       }
 
-      // Apply saved UI state
-      const patch: Partial<AppState> = {}
-      if (ui.annotations) patch.annotations = ui.annotations as AppState['annotations']
-      if (ui.arrows) patch.arrows = ui.arrows as AppState['arrows']
-      if (ui.theme) patch.theme = ui.theme as AppState['theme']
-      if (ui.language) patch.language = ui.language as AppState['language']
-      if (ui.canvasWidgets) patch.canvasWidgets = ui.canvasWidgets as AppState['canvasWidgets']
-      if (ui.canvasSettings) patch.canvasSettings = ui.canvasSettings as AppState['canvasSettings']
-      if (ui.exportTitle) patch.exportTitle = ui.exportTitle as string
-      if (ui.exportSubtitle) patch.exportSubtitle = ui.exportSubtitle as string
-      if (ui.groupingMode) patch.groupingMode = savedGroupingMode
-      if (ui.adminLevel) patch.adminLevel = ui.adminLevel as AppState['adminLevel']
-      if (ui.displayMode) patch.displayMode = ui.displayMode as AppState['displayMode']
-      if (ui.palette) patch.palette = ui.palette as AppState['palette']
-      if (ui.isCumulative !== undefined) patch.isCumulative = ui.isCumulative as boolean
-      if (ui.scaleStatsToRange !== undefined) patch.scaleStatsToRange = ui.scaleStatsToRange as boolean
-      if (ui.cropChartToRange !== undefined) patch.cropChartToRange = ui.cropChartToRange as boolean
-      if (savedGeoMode) patch.geoMode = savedGeoMode
-      if (ui.yearFormat) patch.yearFormat = ui.yearFormat as AppState['yearFormat']
-      if (Object.keys(patch).length > 0) set(patch)
-
       get().refreshStorageUsage()
       logger.log(`[Store] Hydrated ${datasets.length} dataset(s) from IndexedDB`)
     } catch (err) {
@@ -1035,6 +1062,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   clearAllData: async () => {
     await clearAllPersistence()
     clearScopeCheckCache()
+    clearCumulativeCache()
     set({
       datasets: [],
       activeDatasetId: null,
@@ -1110,12 +1138,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         logger.warn('[Store] loadDatasetById: rebuild dictionary failed:', buildErr)
       }
 
+      set({ geoMode: savedGeoMode })
       if (result) {
         set({ dictionary: result.dictionary, periods: result.periods, currentStep: 0 })
         get().syncStats()
       }
-
-      set({ geoMode: savedGeoMode })
       get().refreshStorageUsage()
       get().notify('success', `โหลดข้อมูลไฟล์ "${ds.fileName}" เข้าสู่แผนที่เรียบร้อยแล้ว!`)
     } catch (err) {
@@ -1134,6 +1161,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
       const currentActiveId = get().activeDatasetId
       if (remaining.length === 0) {
+        clearScopeCheckCache()
+        clearCumulativeCache()
         set({
           rawRows: [],
           dictionary: {},
@@ -1152,7 +1181,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       get().notify('success', 'ลบข้อมูลสำเร็จ')
     } catch (err) {
       logger.warn('[Store] deleteDatasetById failed:', err)
-      get().notify('error', 'ไม่สามารถลบข้อมูลนี้ได้')
+      const reason = err instanceof Error ? err.message : String(err)
+      get().notify('error', `ไม่สามารถลบข้อมูลนี้ได้: ${reason}`)
     }
   },
 
@@ -1312,7 +1342,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       return {} // Prevent adding duplicate map, chart, title, or legend
     }
     const id = `widget-${type}-${Date.now()}`
-    const zIndex = state.canvasWidgets.length + 1
+    const zIndex = state.canvasWidgets.reduce((max, w) => Math.max(max, w.zIndex), 0) + 1
     const newWidget: CanvasWidget = {
       id,
       type,
@@ -1322,13 +1352,17 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       h: type === 'title' ? 10 : type === 'legend' ? 15 : 30,
       zIndex
     }
+    const nextWidgets = [...state.canvasWidgets, newWidget]
+    const nextConfigs = {
+      ...state.widgetConfigs,
+      [id]: { ...DEFAULT_WIDGET_CONFIGS[type] }
+    }
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    saveUIState('widgetConfigs', nextConfigs).catch(() => { })
     return {
-      canvasWidgets: [...state.canvasWidgets, newWidget],
+      canvasWidgets: nextWidgets,
       selectedWidgetId: id,
-      widgetConfigs: {
-        ...state.widgetConfigs,
-        [id]: { ...DEFAULT_WIDGET_CONFIGS[type] }
-      }
+      widgetConfigs: nextConfigs
     }
   }),
 
@@ -1336,6 +1370,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     const filtered = state.canvasWidgets.filter(w => w.id !== id)
     const newConfigs = { ...state.widgetConfigs }
     delete newConfigs[id]
+    saveUIState('canvasWidgets', filtered).catch(() => { })
+    saveUIState('widgetConfigs', newConfigs).catch(() => { })
     return {
       canvasWidgets: filtered,
       selectedWidgetId: state.selectedWidgetId === id ? null : state.selectedWidgetId,
@@ -1343,11 +1379,13 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     }
   }),
 
-  updateWidgetGeometry: (id, x, y, w, h) => set(state => ({
-    canvasWidgets: state.canvasWidgets.map(widget =>
+  updateWidgetGeometry: (id, x, y, w, h) => set(state => {
+    const nextWidgets = state.canvasWidgets.map(widget =>
       widget.id === id ? { ...widget, x, y, w, h } : widget
     )
-  })),
+    debouncedSaveCanvasWidgets(nextWidgets)
+    return { canvasWidgets: nextWidgets }
+  }),
 
   setSelectedWidgetId: (id) => set({ selectedWidgetId: id }),
   setIsWidgetInspectorOpen: (isOpen) => set({ isWidgetInspectorOpen: isOpen }),
@@ -1360,6 +1398,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   loadCanvasTemplate: (template) => set(() => {
     const t = Date.now()
     if (template === 'blank') {
+      saveUIState('canvasWidgets', []).catch(() => { })
+      saveUIState('widgetConfigs', {}).catch(() => { })
       return {
         canvasWidgets: [],
         selectedWidgetId: null,
@@ -1368,66 +1408,83 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     }
     if (template === 'standard') {
       const mapId = `widget-map-${t}`, chartId = `widget-chart-${t}`, titleId = `widget-title-${t}`, legendId = `widget-legend-${t}`
+      const nextWidgets: CanvasWidget[] = [
+        { id: mapId, type: 'map', x: 2, y: 15, w: 96, h: 50, zIndex: 1 },
+        { id: chartId, type: 'chart', x: 2, y: 68, w: 96, h: 30, zIndex: 2 },
+        { id: titleId, type: 'title', x: 2, y: 2, w: 60, h: 10, zIndex: 3 },
+        { id: legendId, type: 'legend', x: 70, y: 2, w: 28, h: 12, zIndex: 4 }
+      ]
+      const nextConfigs = {
+        [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
+        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
+        [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
+        [legendId]: { ...DEFAULT_WIDGET_CONFIGS.legend },
+      }
+      saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+      saveUIState('widgetConfigs', nextConfigs).catch(() => { })
       return {
-        canvasWidgets: [
-          { id: mapId, type: 'map', x: 2, y: 15, w: 96, h: 50, zIndex: 1 },
-          { id: chartId, type: 'chart', x: 2, y: 68, w: 96, h: 30, zIndex: 2 },
-          { id: titleId, type: 'title', x: 2, y: 2, w: 60, h: 10, zIndex: 3 },
-          { id: legendId, type: 'legend', x: 70, y: 2, w: 28, h: 12, zIndex: 4 }
-        ],
+        canvasWidgets: nextWidgets,
         selectedWidgetId: null,
-        widgetConfigs: {
-          [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
-          [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
-          [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
-          [legendId]: { ...DEFAULT_WIDGET_CONFIGS.legend },
-        }
+        widgetConfigs: nextConfigs
       }
     }
     if (template === 'split') {
       const mapId = `widget-map-${t}`, chartId = `widget-chart-${t}`, titleId = `widget-title-${t}`
+      const nextWidgets: CanvasWidget[] = [
+        { id: mapId, type: 'map', x: 2, y: 12, w: 60, h: 86, zIndex: 1 },
+        { id: chartId, type: 'chart', x: 64, y: 12, w: 34, h: 86, zIndex: 2 },
+        { id: titleId, type: 'title', x: 2, y: 2, w: 96, h: 8, zIndex: 3 }
+      ]
+      const nextConfigs = {
+        [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
+        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
+        [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
+      }
+      saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+      saveUIState('widgetConfigs', nextConfigs).catch(() => { })
       return {
-        canvasWidgets: [
-          { id: mapId, type: 'map', x: 2, y: 12, w: 60, h: 86, zIndex: 1 },
-          { id: chartId, type: 'chart', x: 64, y: 12, w: 34, h: 86, zIndex: 2 },
-          { id: titleId, type: 'title', x: 2, y: 2, w: 96, h: 8, zIndex: 3 }
-        ],
+        canvasWidgets: nextWidgets,
         selectedWidgetId: null,
-        widgetConfigs: {
-          [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
-          [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
-          [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
-        }
+        widgetConfigs: nextConfigs
       }
     }
     return {}
   }),
 
-  bringWidgetToFront: (id) => set(state => ({
-    canvasWidgets: reorderWidgets(state.canvasWidgets, id, 'front')
-  })),
+  bringWidgetToFront: (id) => set(state => {
+    const nextWidgets = reorderWidgets(state.canvasWidgets, id, 'front')
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    return { canvasWidgets: nextWidgets }
+  }),
 
-  sendWidgetToBack: (id) => set(state => ({
-    canvasWidgets: reorderWidgets(state.canvasWidgets, id, 'back')
-  })),
+  sendWidgetToBack: (id) => set(state => {
+    const nextWidgets = reorderWidgets(state.canvasWidgets, id, 'back')
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    return { canvasWidgets: nextWidgets }
+  }),
 
-  bringWidgetForward: (id) => set(state => ({
-    canvasWidgets: reorderWidgets(state.canvasWidgets, id, 'forward')
-  })),
+  bringWidgetForward: (id) => set(state => {
+    const nextWidgets = reorderWidgets(state.canvasWidgets, id, 'forward')
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    return { canvasWidgets: nextWidgets }
+  }),
 
-  sendWidgetBackward: (id) => set(state => ({
-    canvasWidgets: reorderWidgets(state.canvasWidgets, id, 'backward')
-  })),
+  sendWidgetBackward: (id) => set(state => {
+    const nextWidgets = reorderWidgets(state.canvasWidgets, id, 'backward')
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    return { canvasWidgets: nextWidgets }
+  }),
 
   setWidgetConfig: (id, patch) => set(state => {
-    const existing = state.widgetConfigs[id]
+    const widget = state.canvasWidgets.find(w => w.id === id)
+    const existing = state.widgetConfigs[id] ?? (widget ? DEFAULT_WIDGET_CONFIGS[widget.type] : undefined)
     if (!existing) return {}
-    return {
-      widgetConfigs: {
-        ...state.widgetConfigs,
-        [id]: { ...existing, ...patch } as WidgetConfig
-      }
+    const nextConfigs = {
+      ...state.widgetConfigs,
+      [id]: { ...existing, ...patch } as WidgetConfig
     }
+    saveUIState('widgetConfigs', nextConfigs).catch(() => { })
+    return { widgetConfigs: nextConfigs }
   }),
 
   getWidgetConfig: (id) => {

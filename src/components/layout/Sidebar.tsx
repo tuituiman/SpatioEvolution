@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { type PageId } from '../../App'
 import {
-  Map, BarChart3,
+  Map,
   Database, Download, Settings,
-  ChevronLeft, ChevronRight, Zap,
-  Palette, Clock, ChevronDown
+  Palette, ChevronDown, ChevronLeft, ChevronRight
 } from 'lucide-react'
 import { clsx } from 'clsx'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import type { ColorPalette } from '../../store/useAppStore'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -33,11 +33,52 @@ interface SidebarProps {
 }
 
 export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: SidebarProps) {
-  const { datasets, activeDatasetId, rawRows, periods, isZenMode, palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses, customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart, showZeroAreas, setShowZeroAreas, showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, bubbleScale, setBubbleScale, geoMode, pointRadiusBuffer, setPointRadiusBuffer } = useAppStore()
+  const { datasets, activeDatasetId, rawRows, periods, isZenMode, palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses, customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart, showZeroAreas, setShowZeroAreas, showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, bubbleScale, setBubbleScale, geoMode, pointRadiusBuffer, setPointRadiusBuffer } = useAppStore(useShallow(s => ({
+    datasets: s.datasets,
+    activeDatasetId: s.activeDatasetId,
+    rawRows: s.rawRows,
+    periods: s.periods,
+    isZenMode: s.isZenMode,
+    palette: s.palette,
+    setPalette: s.setPalette,
+    globalBreaks: s.globalBreaks,
+    setGlobalBreaks: s.setGlobalBreaks,
+    numClasses: s.numClasses,
+    setNumClasses: s.setNumClasses,
+    customColors: s.customColors,
+    setCustomColors: s.setCustomColors,
+    isBreaksCustomized: s.isBreaksCustomized,
+    resetBreaks: s.resetBreaks,
+    breaksStart: s.breaksStart,
+    setBreaksStart: s.setBreaksStart,
+    showZeroAreas: s.showZeroAreas,
+    setShowZeroAreas: s.setShowZeroAreas,
+    showLegendZeroRow: s.showLegendZeroRow,
+    setShowLegendZeroRow: s.setShowLegendZeroRow,
+    colorMode: s.colorMode,
+    displayMode: s.displayMode,
+    bubbleScale: s.bubbleScale,
+    setBubbleScale: s.setBubbleScale,
+    geoMode: s.geoMode,
+    pointRadiusBuffer: s.pointRadiusBuffer,
+    setPointRadiusBuffer: s.setPointRadiusBuffer,
+  })))
   const { t } = useTranslation()
   const activeDataset = datasets.find(d => d.id === activeDatasetId) || datasets[datasets.length - 1]
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(true)
+  const paletteContainerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!paletteOpen) return
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (paletteContainerRef.current && !paletteContainerRef.current.contains(e.target as Node)) {
+        setPaletteOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [paletteOpen])
 
   return (
     <aside
@@ -103,25 +144,6 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
             // In collapsed mode, render the rest of the icons as simple buttons
             <div className="pt-2 border-t border-slate-300/10 dark:border-slate-800/20 flex flex-col gap-1 mt-2">
               <button
-                onClick={() => onNavigate('spatioevent')}
-                title="วิเคราะห์รายชั่วโมง (SpatioEvent)"
-                className={clsx(
-                  "w-full flex items-center justify-center p-2.5 rounded-lg transition-all cursor-pointer",
-                  activePage === 'spatioevent'
-                    ? 'bg-rose-500/10 text-rose-500'
-                    : 'text-rose-500 hover:bg-black/5 dark:hover:bg-white/5'
-                )}
-              >
-                <Clock size={18} />
-              </button>
-              <button
-                disabled
-                title="สถิติขั้นสูง (Advanced Stats) - เร็วๆ นี้"
-                className="w-full flex items-center justify-center p-2.5 rounded-lg text-slate-600 opacity-40 transition-all cursor-not-allowed"
-              >
-                <BarChart3 size={18} />
-              </button>
-              <button
                 onClick={() => onNavigate('export')}
                 title={t('nav_export')}
                 className={clsx(
@@ -165,33 +187,6 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 toolsOpen ? "max-h-[220px] opacity-100 mt-1.5" : "max-h-0 opacity-0 pointer-events-none"
               )}>
                 <div className="mx-1 p-1.5 rounded-xl border border-slate-300/10 dark:border-slate-800/30 bg-slate-100/10 dark:bg-slate-900/40 backdrop-blur-md flex flex-col gap-1 shadow-inner">
-                  {/* SpatioEvent */}
-                  <button
-                    onClick={() => onNavigate('spatioevent')}
-                    className={clsx(
-                      "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition-all duration-150 cursor-pointer font-medium hover:translate-x-0.5 text-left",
-                      activePage === 'spatioevent'
-                        ? "bg-rose-500/15 text-rose-400 font-semibold animate-fade-in"
-                        : "text-slate-400 dark:text-slate-300 hover:text-slate-100 hover:bg-slate-300/10 dark:hover:bg-white/5"
-                    )}
-                  >
-                    <span className="shrink-0 text-rose-500"><Clock size={15} /></span>
-                    <span className="flex-1 truncate font-semibold">วิเคราะห์รายชั่วโมง (SpatioEvent)</span>
-                  </button>
-
-                  {/* Advanced Stats */}
-                  <div
-                    title="สถิติขั้นสูง (Advanced Stats) - เร็วๆ นี้"
-                    className="flex items-center justify-between px-3 py-2 rounded-lg text-xs text-slate-650 opacity-40 cursor-not-allowed font-medium"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="shrink-0 text-slate-600"><BarChart3 size={15} /></span>
-                      <span className="truncate">สถิติขั้นสูง (Advanced Stats)</span>
-                    </div>
-                    <span className="text-[8px] tracking-wide font-extrabold uppercase bg-slate-800 text-slate-400 border border-slate-700/50 rounded-full px-1.5 py-0.5 shrink-0">
-                      Soon
-                    </span>
-                  </div>
 
                   {/* Export */}
                   <button
@@ -270,7 +265,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
 
             <div className="flex items-center gap-2 relative">
               <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">ชุดสี:</span>
-              <div className="flex-1 relative">
+              <div ref={paletteContainerRef} className="flex-1 relative">
                 <button
                   type="button"
                   onClick={() => setPaletteOpen(!paletteOpen)}
@@ -292,12 +287,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 </button>
 
                 {paletteOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-[1999]"
-                      onClick={() => setPaletteOpen(false)}
-                    />
-                    <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl py-1 z-[2000] max-h-48 overflow-y-auto flex flex-col gap-0.5 animate-fade-in">
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl py-1 z-[2000] max-h-48 overflow-y-auto flex flex-col gap-0.5 animate-fade-in">
                       {Object.keys(COLOR_PALETTES).map((p) => {
                         const colors = COLOR_PALETTES[p] || []
                         return (
@@ -338,7 +328,6 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                         <div className="w-full h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 shadow-sm" />
                       </button>
                     </div>
-                  </>
                 )}
               </div>
             </div>
@@ -424,7 +413,10 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                           type="number"
                           step="any"
                           value={breaksStart}
-                          onChange={(e) => setBreaksStart(Number(e.target.value))}
+                          onChange={(e) => {
+                            const n = Number(e.target.value)
+                            if (Number.isFinite(n)) setBreaksStart(n)
+                          }}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"
                         />
                       ) : (
@@ -441,10 +433,13 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                       {/* Column 4: Input for End Value */}
                       <input
                         type="number"
+                        step="any"
                         value={b}
                         onChange={(e) => {
+                          const n = Number(e.target.value)
+                          if (!Number.isFinite(n)) return
                           const newBreaks = [...globalBreaks]
-                          newBreaks[i] = Number(e.target.value)
+                          newBreaks[i] = n
                           setGlobalBreaks(newBreaks)
                         }}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1.5 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"

@@ -29,7 +29,8 @@ export interface DistrictData {
   _total: number
   _color?: string
   color?: string
-  subdistricts: SubdistrictCounts 
+  subdistricts: SubdistrictCounts
+  subdistrictColors?: Record<string, string>
 }
 
 export interface ProvinceData { 

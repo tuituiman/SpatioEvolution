@@ -25,9 +25,6 @@ function createExportFilter(el: Node): boolean {
   // Ignore leaflet map controls
   if (el.classList.contains('leaflet-control-container')) return false
 
-  // Ignore selected widget outline wrapper
-  if (el.classList.contains('shadow-lg') && el.classList.contains('rounded-xl')) return false
-
   return true
 }
 
@@ -98,23 +95,23 @@ export async function exportOnlyMapAsImage(scale: number = 2): Promise<string> {
   const originalSelectedWidgetId = store.selectedWidgetId
   const originalSelectedLabelId = store.selectedLabelId
 
-  // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์
-  store.setSelectedWidgetId(null)
-  store.setSelectedLabelId(null)
-
-  // รอให้ font โหลดเสร็จก่อน
-  await waitForFonts()
-
-  // ซ่อนแผนที่ฐาน (Base Map Tiles) ชั่วคราวเพื่อไม่ให้ติดสีดำ/ถนน/ดาวเทียมในรูปผลลัพธ์
-  updateBaseMapVisibility(false)
-
-  // เพิ่ม class สำหรับซ่อนพื้นหลังและเงาของแผนที่เพื่อความโปร่งใสแบบไม่มีขอบตัด
-  element.classList.add('export-transparent-bg')
-  if (actualMapEl) {
-    actualMapEl.classList.add('export-transparent-bg')
-  }
-
   try {
+    // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์
+    store.setSelectedWidgetId(null)
+    store.setSelectedLabelId(null)
+
+    // รอให้ font โหลดเสร็จก่อน
+    await waitForFonts()
+
+    // ซ่อนแผนที่ฐาน (Base Map Tiles) ชั่วคราวเพื่อไม่ให้ติดสีดำ/ถนน/ดาวเทียมในรูปผลลัพธ์
+    updateBaseMapVisibility(false)
+
+    // เพิ่ม class สำหรับซ่อนพื้นหลังและเงาของแผนที่เพื่อความโปร่งใสแบบไม่มีขอบตัด
+    element.classList.add('export-transparent-bg')
+    if (actualMapEl) {
+      actualMapEl.classList.add('export-transparent-bg')
+    }
+
     const dataUrl = await domToPng(element, {
       scale: scale,
       backgroundColor: 'transparent',
@@ -227,6 +224,12 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     onMemoryWarning(approxMB)
   }
 
+  // Get map dimensions before mutating store
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new Error('พื้นที่ส่งออกมีขนาดเป็นศูนย์ (ไม่พบขนาดบนหน้าจอ)')
+  }
+
   // Save current playback state so we can restore it later
   const wasPlaying = store.isPlaying
   const originalStep = store.currentStep
@@ -236,47 +239,48 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
   const originalTimelineEndKey = store.timelineEndKey
   const originalCropChartToRange = store.cropChartToRange
 
-  // Set export scope boundaries in the store to update components (like EpiChart) during capture
-  const exportStartKey = store.periods[startIdx]?.key ?? null
-  const exportEndKey = store.periods[endIdx]?.key ?? null
-  store.setTimelineStartKey(exportStartKey)
-  store.setTimelineEndKey(exportEndKey)
-  store.setCropChartToRange(true)
-
-  // Pause live playback
-  store.setIsPlaying(false)
-
-  // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์ในวิดีโอ
-  store.setSelectedWidgetId(null)
-  store.setSelectedLabelId(null)
-
-  // Get map dimensions
-  const rect = element.getBoundingClientRect()
-
-  // Calculate scale factor based on target resolution height
-  let scale = 1
-  if (resolution === '720p') {
-    scale = 720 / rect.height
-  } else if (resolution === '1080p') {
-    scale = 1080 / rect.height
-  } else if (resolution === '2k') {
-    scale = 1440 / rect.height
-  } else if (resolution === '4k') {
-    scale = 2160 / rect.height
-  }
-
-  const targetWidth = Math.round(rect.width * scale)
-  const targetHeight = Math.round(rect.height * scale)
-
-  // รอให้ font โหลดเสร็จก่อนเริ่ม capture
-  await waitForFonts()
-
-  // ==========================================
-  // PHASE 1: Pre-capture all frames offline
-  // ==========================================
   const capturedFrames: HTMLCanvasElement[] = []
+  let recordingCanvas: HTMLCanvasElement | null = null
+  let stream: MediaStream | null = null
+  let recorder: MediaRecorder | null = null
 
   try {
+    // Set export scope boundaries in the store to update components (like EpiChart) during capture
+    const exportStartKey = store.periods[startIdx]?.key ?? null
+    const exportEndKey = store.periods[endIdx]?.key ?? null
+    store.setTimelineStartKey(exportStartKey)
+    store.setTimelineEndKey(exportEndKey)
+    store.setCropChartToRange(true)
+
+    // Pause live playback
+    store.setIsPlaying(false)
+
+    // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์ในวิดีโอ
+    store.setSelectedWidgetId(null)
+    store.setSelectedLabelId(null)
+
+    // Calculate scale factor based on target resolution height
+    let scale = 1
+    if (resolution === '720p') {
+      scale = 720 / rect.height
+    } else if (resolution === '1080p') {
+      scale = 1080 / rect.height
+    } else if (resolution === '2k') {
+      scale = 1440 / rect.height
+    } else if (resolution === '4k') {
+      scale = 2160 / rect.height
+    }
+
+    // Round to nearest even integer (H.264 requires even dimensions)
+    const targetWidth = Math.max(2, Math.round((rect.width * scale) / 2) * 2)
+    const targetHeight = Math.max(2, Math.round((rect.height * scale) / 2) * 2)
+
+    // รอให้ font โหลดเสร็จก่อนเริ่ม capture
+    await waitForFonts()
+
+    // ==========================================
+    // PHASE 1: Pre-capture all frames offline
+    // ==========================================
     for (let i = startIdx; i <= endIdx; i++) {
       // Update state to render this step in the background
       store.setCurrentStep(i)
@@ -298,89 +302,75 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
 
       capturedFrames.push(capturedCanvas)
     }
-  } catch (err) {
-    // Restore original state
-    store.setTimelineStartKey(originalTimelineStartKey)
-    store.setTimelineEndKey(originalTimelineEndKey)
-    store.setCropChartToRange(originalCropChartToRange)
-    store.setCurrentStep(originalStep)
-    if (wasPlaying) store.setIsPlaying(true)
-    throw err
-  }
 
-  // ==========================================
-  // PHASE 2: Record frames at precise intervals
-  // ==========================================
-  const recordingCanvas = document.createElement('canvas')
-  recordingCanvas.width = targetWidth
-  recordingCanvas.height = targetHeight
-  const ctx = recordingCanvas.getContext('2d')
-  if (!ctx) throw new Error('ไม่สามารถสร้าง Canvas Context 2D ได้')
+    // ==========================================
+    // PHASE 2: Record frames at precise intervals
+    // ==========================================
+    recordingCanvas = document.createElement('canvas')
+    recordingCanvas.width = targetWidth
+    recordingCanvas.height = targetHeight
+    const ctx = recordingCanvas.getContext('2d')
+    if (!ctx) throw new Error('ไม่สามารถสร้าง Canvas Context 2D ได้')
 
-  // Draw first frame immediately to avoid black screen startup
-  if (capturedFrames.length > 0) {
-    ctx.drawImage(capturedFrames[0], 0, 0, targetWidth, targetHeight)
-  } else {
-    ctx.fillStyle = '#0f172a'
-    ctx.fillRect(0, 0, targetWidth, targetHeight)
-  }
-
-  // Capture stream from canvas
-  const stream = recordingCanvas.captureStream(fps)
-
-  // Choose the best supported MIME type in order of priority (H.264 MP4 first, then WebM with H.264)
-  const mimeTypes = [
-    'video/mp4;codecs=avc1.4d401f', // H.264 Main Profile in MP4 container
-    'video/mp4;codecs=avc1',        // H.264 in MP4
-    'video/mp4;codecs=h264',        // H.264 in MP4
-    'video/mp4',                    // MP4 generic
-    'video/webm;codecs=h264',       // H.264 in WebM (Highly compatible when renamed to .mp4)
-    'video/webm;codecs=vp9',        // VP9 in WebM
-    'video/webm;codecs=vp8',        // VP8 in WebM
-    'video/webm'                    // WebM generic
-  ]
-
-  let mimeType = ''
-  for (const type of mimeTypes) {
-    if (MediaRecorder.isTypeSupported(type)) {
-      mimeType = type
-      break
+    // Draw first frame immediately to avoid black screen startup
+    if (capturedFrames.length > 0) {
+      ctx.drawImage(capturedFrames[0], 0, 0, targetWidth, targetHeight)
+    } else {
+      ctx.fillStyle = '#0f172a'
+      ctx.fillRect(0, 0, targetWidth, targetHeight)
     }
-  }
 
-  const recordedChunks: Blob[] = []
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+    // Capture stream from canvas
+    stream = recordingCanvas.captureStream(fps)
 
-  recorder.ondataavailable = (event) => {
-    if (event.data.size > 0) {
-      recordedChunks.push(event.data)
+    // Choose the best supported MIME type in order of priority (H.264 MP4 first, then WebM)
+    const mimeTypes = [
+      'video/mp4;codecs=avc1.4d401f', // H.264 Main Profile in MP4 container
+      'video/mp4;codecs=avc1',        // H.264 in MP4
+      'video/mp4;codecs=h264',        // H.264 in MP4
+      'video/mp4',                    // MP4 generic
+      'video/webm;codecs=h264',       // H.264 in WebM
+      'video/webm;codecs=vp9',        // VP9 in WebM
+      'video/webm;codecs=vp8',        // VP8 in WebM
+      'video/webm'                    // WebM generic
+    ]
+
+    let mimeType = ''
+    for (const type of mimeTypes) {
+      if (MediaRecorder.isTypeSupported(type)) {
+        mimeType = type
+        break
+      }
     }
-  }
 
-  const recordPromise = new Promise<ExportVideoResult>((resolve, reject) => {
-    recorder.onstop = () => {
-      const isMp4 = mimeType.includes('video/mp4')
-      const blob = new Blob(recordedChunks, { type: recordedChunks[0]?.type || (isMp4 ? 'video/mp4' : 'video/webm') })
+    const recordedChunks: Blob[] = []
+    recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
 
-      // Clear recording canvas memory
-      recordingCanvas.width = 0
-      recordingCanvas.height = 0
-
-      resolve({
-        blob,
-        filenameExtension: 'mp4' // Force .mp4 extension for universal compatibility
-      })
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) {
+        recordedChunks.push(event.data)
+      }
     }
-    recorder.onerror = (e) => reject((e as any).error || e)
-  })
 
-  // Start recording
-  recorder.start()
+    const recordPromise = new Promise<ExportVideoResult>((resolve, reject) => {
+      recorder!.onstop = () => {
+        const isMp4 = mimeType.includes('video/mp4')
+        const blob = new Blob(recordedChunks, { type: recordedChunks[0]?.type || (isMp4 ? 'video/mp4' : 'video/webm') })
 
-  // Time in milliseconds each frame should remain on screen
-  const frameDurationMs = 1000 / fps
+        resolve({
+          blob,
+          filenameExtension: isMp4 ? 'mp4' : 'webm'
+        })
+      }
+      recorder!.onerror = (e) => reject((e as any).error || e)
+    })
 
-  try {
+    // Start recording
+    recorder.start()
+
+    // Time in milliseconds each frame should remain on screen
+    const frameDurationMs = 1000 / fps
+
     for (let i = 0; i < capturedFrames.length; i++) {
       if (onProgress) onProgress(i + 1, capturedFrames.length, 'record')
 
@@ -394,39 +384,38 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
       // Wait exactly for the frame duration so the stream recorder grabs it
       await new Promise((resolve) => setTimeout(resolve, frameDurationMs))
     }
-  } catch (err) {
-    recorder.stop()
+
+    // Small extra buffer delay to ensure the last frame is committed to the stream
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    // Stop recording
+    if (recorder.state !== 'inactive') {
+      recorder.stop()
+    }
+
+    return await recordPromise
+  } finally {
+    if (recorder && recorder.state !== 'inactive') {
+      try { recorder.stop() } catch { /* ignore */ }
+    }
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop())
+    }
+    if (recordingCanvas) {
+      recordingCanvas.width = 0
+      recordingCanvas.height = 0
+    }
+    for (const canvas of capturedFrames) {
+      canvas.width = 0
+      canvas.height = 0
+    }
     // Restore original state
     store.setTimelineStartKey(originalTimelineStartKey)
     store.setTimelineEndKey(originalTimelineEndKey)
     store.setCropChartToRange(originalCropChartToRange)
     store.setCurrentStep(originalStep)
-    if (wasPlaying) store.setIsPlaying(true)
+    store.setIsPlaying(wasPlaying)
     store.setSelectedWidgetId(originalSelectedWidgetId)
     store.setSelectedLabelId(originalSelectedLabelId)
-    throw err
-  } finally {
-    // In case of error/interruption, ensure all canvases are cleared
-    for (const canvas of capturedFrames) {
-      canvas.width = 0
-      canvas.height = 0
-    }
   }
-
-  // Small extra buffer delay to ensure the last frame is committed to the stream
-  await new Promise((resolve) => setTimeout(resolve, 100))
-
-  // Stop recording
-  recorder.stop()
-
-  // Restore original state
-  store.setTimelineStartKey(originalTimelineStartKey)
-  store.setTimelineEndKey(originalTimelineEndKey)
-  store.setCropChartToRange(originalCropChartToRange)
-  store.setCurrentStep(originalStep)
-  if (wasPlaying) store.setIsPlaying(true)
-  store.setSelectedWidgetId(originalSelectedWidgetId)
-  store.setSelectedLabelId(originalSelectedLabelId)
-
-  return recordPromise
 }

@@ -83,6 +83,7 @@ export function updateChoropleth(
   const colorMode = storeState.colorMode
   const customColors = storeState.customColors
   const numClasses = storeState.numClasses
+  const language = storeState.language
   const useForced = (forcedBreaks && forcedBreaks.length > 0)
 
   // Pass 1: Gather all scoped values (only if breaks are not forced)
@@ -133,12 +134,16 @@ export function updateChoropleth(
       l._lastSpatioColor = cacheColorKey
     }
 
-    // จัดการ Tooltip: ผูกเฉพาะเมื่ออยู่ใน Scope และมีข้อมูลจริงเท่านั้น เพื่อไม่ให้เกิดป๊อปอัปสีดำเปล่าๆ ขึ้นรบกวนสายตา!
+    // จัดการ Tooltip: ผูกเฉพาะเมื่อค่า/ภาษาเปลี่ยน เพื่อลด GC และ DOM churn ระหว่างเล่น Timeline
     const hasData = (val > 0) || !!directColor
-    if (inScope && hasData) {
-      l.bindTooltip(makeTooltip(p, a, t, val, level), { sticky: true, className: 'spatio-tooltip', opacity: 1 })
-    } else {
-      try { l.unbindTooltip() } catch { }
+    const nextTooltipKey = (inScope && hasData) ? `${val}_${directColor ? 1 : 0}_${language}` : ''
+    if (l._lastTooltipKey !== nextTooltipKey) {
+      if (nextTooltipKey) {
+        l.bindTooltip(makeTooltip(p, a, t, val, level), { sticky: true, className: 'spatio-tooltip', opacity: 1 })
+      } else if (l._lastTooltipKey) {
+        try { l.unbindTooltip() } catch { }
+      }
+      l._lastTooltipKey = nextTooltipKey
     }
   })
 
@@ -163,7 +168,10 @@ export function clearChoroplethColors(scope: AppState['scope'], level: AppState[
     l._spatioValue = 0
 
     // เมื่อล้างค่า ให้ล้าง Tooltip ออกด้วย เพื่อป้องกันข้อผิดพลาดการเกิดกล่องเปล่า
-    try { l.unbindTooltip() } catch { }
+    if (l._lastTooltipKey) {
+      try { l.unbindTooltip() } catch { }
+      l._lastTooltipKey = ''
+    }
   })
 }
 

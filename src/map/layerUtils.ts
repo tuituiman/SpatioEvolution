@@ -8,6 +8,16 @@ import { locationResolver } from '../data/locationResolver'
 /** แกะรหัสและชื่อสถานที่จาก GeoJSON Properties */
 export const getLocKeys = getLocKeysRaw
 
+/** ป้องกัน XSS เมื่อแทรกข้อความจากไฟล์นำเข้าใน HTML string */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 /** สร้างเนื้อหา Tooltip มาตรฐาน */
 export function makeTooltip(p: string, a: string, t: string, val: number, level: AppState['adminLevel']): string {
   return makeTooltipRaw(p, a, t, val, level)

@@ -17,7 +17,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: st
           style={{ backgroundColor: c }}
           className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-transparent hover:scale-105'}`} />
       ))}
-      <input type="color" value={value} onChange={e => onChange(e.target.value)}
+      <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#000000'} onChange={e => onChange(e.target.value)}
         className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title="เลือกสีเอง" />
     </div>
   </div>
@@ -44,7 +44,7 @@ const CollapsibleSection: React.FC<{ title: string; children: React.ReactNode; d
 }
 
 export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
-  const { widgetConfigs, setWidgetConfig, groupingMode, rawRows } = useAppStore()
+  const { widgetConfigs, setWidgetConfig, groupingMode, rawRows, isCumulative } = useAppStore()
   const config = (widgetConfigs[widgetId] ?? {}) as ChartWidgetConfig
   const setC = (patch: Partial<ChartWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
 
@@ -69,6 +69,26 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
             ))}
           </div>
         </div>
+
+        {isCumulative && (
+          <div className="space-y-1 mt-2">
+            <label className="text-[10px] font-semibold text-slate-400">โหมดแสดงผล (ข้อมูลสะสม)</label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => setC({ cumulativeMode: 'cumulative' })}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.cumulativeMode ?? 'cumulative') === 'cumulative' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
+              >
+                ∑ สะสม (ค่อยๆ สูงขึ้น)
+              </button>
+              <button
+                onClick={() => setC({ cumulativeMode: 'interval' })}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${config.cumulativeMode === 'interval' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
+              >
+                รายช่วงเวลา
+              </button>
+            </div>
+          </div>
+        )}
 
         <hr className="border-slate-800" />
         <Swatch value={config.barColor ?? '#3b82f6'} onChange={v => setC({ barColor: v })} label="สีแท่ง/เส้นหลัก" />

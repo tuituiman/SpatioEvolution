@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import L from 'leaflet'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
-import { getMap, getColor, COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
-import { getLocKeys, isInScope, getScopeFilters, getCentroid } from '../map/layerUtils'
+import { getMap, getColor, COLOR_PALETTES, getNextStartValue, getDecimalPlaces, ensureGeoLevelLoaded } from '../map/mapController'
+import { getLocKeys, isInScope, getScopeFilters, getCentroid, escapeHtml } from '../map/layerUtils'
 import { getDictValue, getDictColor, buildCumulativeSlice } from '../data/aggregator'
 import { registry } from '../data/registry'
 import { getActiveCoordinatesSlice } from '../map/pointLayer'
@@ -41,7 +42,45 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     timelineEndKey,
     breaksStart,
     bubbleScale
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    periods: s.periods,
+    dictionary: s.dictionary,
+    adminLevel: s.adminLevel,
+    palette: s.palette,
+    globalBreaks: s.globalBreaks,
+    baseMapStyle: s.baseMapStyle,
+    showBaseMap: s.showBaseMap,
+    colorMode: s.colorMode,
+    scope: s.scope,
+    showZeroAreas: s.showZeroAreas,
+    showLegendZeroRow: s.showLegendZeroRow,
+    currentStep: s.currentStep,
+    showBorders: s.showBorders,
+    geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    displayMode: s.displayMode,
+    showBoundaries: s.showBoundaries,
+    customColors: s.customColors,
+    isCumulative: s.isCumulative,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    breaksStart: s.breaksStart,
+    bubbleScale: s.bubbleScale,
+  })))
+
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    if (!isOpen) return
+    let cancelled = false
+    const tasks: Promise<void>[] = []
+    if (adminLevel === 'district' || adminLevel === 'subdistrict') tasks.push(ensureGeoLevelLoaded('district'))
+    if (adminLevel === 'subdistrict') tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    if (tasks.length === 0) return
+    Promise.all(tasks).then(() => {
+      if (!cancelled) setGeoTick(g => g + 1)
+    })
+    return () => { cancelled = true }
+  }, [isOpen, adminLevel])
 
   const [count, setCount] = useState<2 | 4 | 8 | 12>(2)
   const [selectedPeriods, setSelectedPeriods] = useState<string[]>(() => {
@@ -168,6 +207,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       if (!containerEl) continue
 
       const map = L.map(containerId, {
+        preferCanvas: true,
         zoomControl: false,
         attributionControl: false
       })
@@ -185,9 +225,6 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       map.on('drag', syncViews)
       map.on('zoom', syncViews)
     }
-
-    // วาดสีกราฟิกขอบเขตข้อมูล
-    renderAllData()
 
     return () => {
       destroyMaps()
@@ -234,7 +271,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         renderMapData(idx, periodKey)
       }
     })
-  }, [selectedPeriods, dictionary, palette, globalBreaks, colorMode, geoMode, pointStyle, displayMode, showBoundaries, customColors, showZeroAreas, showBorders, adminLevel, isCumulative])
+  }, [isOpen, count, scope, bubbleScale, periods, language, selectedPeriods, dictionary, palette, globalBreaks, colorMode, geoMode, pointStyle, displayMode, showBoundaries, customColors, showZeroAreas, showBorders, adminLevel, isCumulative, geoTick])
 
   function updateTileLayer(idx: number, style: 'dark' | 'street' | 'satellite', show: boolean) {
     const map = compareMapsRef.current[idx]
@@ -313,7 +350,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
         marker.bindTooltip(`
           <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${pt.label ?? (language === 'th' ? 'จุดพิกัด' : 'Coordinates')}</div>
+            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? (language === 'th' ? 'จุดพิกัด' : 'Coordinates'))}</div>
             <div>${textStatVal} <span class="text-indigo-600 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()}</span></div>
             <div class="text-[10px] text-spatio-muted mt-0.5">${textCoords} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
           </div>
@@ -340,7 +377,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
         marker.bindTooltip(`
           <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${pt.label ?? textOutbreakCoords}</div>
+            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? textOutbreakCoords)}</div>
             <div>${textCaseDensity} <span class="text-rose-650 dark:text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
           </div>
         `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2' })
@@ -349,6 +386,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       })
 
       sliceData.forEach(pt => {
+        if (pt.value <= 0) return
         const marker = L.circleMarker([pt.lat, pt.lng], {
           radius: 3,
           fillColor: '#ffffff',
@@ -373,7 +411,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
         marker.bindTooltip(`
           <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${pt.label ?? textPatientLocation}</div>
+            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? textPatientLocation)}</div>
             <div>${textCasesHere} <span class="text-indigo-650 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()} ${language === 'th' ? 'เคส' : 'cases'}</span></div>
             <div class="text-[10px] text-spatio-muted mt-0.5">${language === 'th' ? 'พิกัดจริง:' : 'True coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
           </div>
@@ -399,8 +437,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     const baseLayer = L.geoJSON(features as any, {
       style: (feature: any) => {
         const props = feature.properties
-        const { pCode, aCode } = getLocKeys(props, adminLevel)
-        const inScope = isInScope(pCode, aCode, filters)
+        const { pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+        const inScope = isInScope(pCode, aCode, filters, tCode)
 
         // เรียกสไตล์เดียวกันกับแผนที่หลักเพื่อให้แสดงผลทึบ/โปร่งแสง และสวิตช์ไม่มีข้อมูลตรงกันทั้งหมด
         return getChoroplethStyle(baseMapStyle, inScope, 0, '#f8fafc')
@@ -414,7 +452,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     if (!maxVal) {
       features.forEach(f => {
         const { p, a, t, pCode, aCode, tCode } = getLocKeys(f.properties, adminLevel)
-        if (!isInScope(pCode, aCode, filters)) return
+        if (!isInScope(pCode, aCode, filters, tCode)) return
         const v = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
         if (v > maxVal) maxVal = v
       })
@@ -426,7 +464,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
     features.forEach(f => {
       const { p, a, t, pCode, aCode, tCode } = getLocKeys(f.properties, adminLevel)
-      if (!isInScope(pCode, aCode, filters)) return
+      if (!isInScope(pCode, aCode, filters, tCode)) return
 
       const val = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
       if (!val || val <= 0) return
@@ -454,7 +492,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
       circle.bindTooltip(`
         <div class="flex flex-col gap-0.5 font-sans">
-          <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${title}</div>
+          <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${escapeHtml(title)}</div>
           <div class="flex items-center justify-between gap-3 text-[9px]">
             <span class="text-spatio-muted">${language === 'th' ? 'จำนวน:' : 'Count:'}</span>
             <span class="font-mono font-bold text-spatio-text">${val.toLocaleString()} ${language === 'th' ? 'ราย' : 'cases'}</span>
@@ -491,11 +529,14 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     // กรองเฉพาะ Features ที่อยู่ในขอบเขต Scope ปัจจุบัน เพื่อให้ getBounds() ได้ค่าที่ถูกต้องของ Scope นั้นจริงๆ
     const features = allFeatures.filter((f: any) => {
       const props = f.properties
-      const { pCode, aCode } = getLocKeys(props, adminLevel)
-      return isInScope(pCode, aCode, filters)
+      const { pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+      return isInScope(pCode, aCode, filters, tCode)
     })
 
-    if (features.length === 0) return
+    if (features.length === 0) {
+      renderBordersForMap(idx, map, filters)
+      return
+    }
 
     // บันทึกขอบเขตของ active scope เพื่อคำนวณ bounds ที่แท้จริง
     const tempGeo = L.geoJSON(features as any)
@@ -517,8 +558,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         const baseLayer = L.geoJSON(features as any, {
           style: (feature: any) => {
             const props = feature.properties
-            const { pCode, aCode } = getLocKeys(props, adminLevel)
-            const inScope = isInScope(pCode, aCode, filters)
+            const { pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+            const inScope = isInScope(pCode, aCode, filters, tCode)
             return getChoroplethStyle(baseMapStyle, inScope, 0, '#f8fafc')
           }
         }).addTo(map)
@@ -537,7 +578,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           const props = feature.properties
           const { p, a, t, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
           const val = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
-          const inScope = isInScope(pCode, aCode, filters)
+          const inScope = isInScope(pCode, aCode, filters, tCode)
 
           const directColor = colorMode === 'custom'
             ? getDictColor(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
@@ -553,7 +594,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           const props = feature.properties
           const { p, a, t, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
           const val = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
-          const inScope = isInScope(pCode, aCode, filters)
+          const inScope = isInScope(pCode, aCode, filters, tCode)
 
           const directColor = colorMode === 'custom'
             ? getDictColor(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
@@ -570,7 +611,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
             layer.bindTooltip(`
               <div class="flex flex-col gap-0.5 font-sans">
-                <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${title}</div>
+                <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${escapeHtml(title)}</div>
                 <div class="flex items-center justify-between gap-3 text-[9px]">
                   <span class="text-spatio-muted">${language === 'th' ? 'จำนวน:' : 'Count:'}</span>
                   <span class="font-mono font-bold text-spatio-text">${val.toLocaleString()} ${language === 'th' ? 'ราย' : 'cases'}</span>
@@ -610,8 +651,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     // 2. เส้นขอบอำเภอ (หนา: 1.2)
     if (adminLevel === 'district' || adminLevel === 'subdistrict') {
       const distFeatures = registry.getFeatures('district').filter((f: any) => {
-        const { pCode, aCode } = getLocKeys(f.properties, 'district')
-        return isInScope(pCode, aCode, filters)
+        const { pCode, aCode, tCode } = getLocKeys(f.properties, 'district')
+        return isInScope(pCode, aCode, filters, tCode)
       })
       distBordersRef.current[idx] = L.geoJSON({ type: 'FeatureCollection', features: distFeatures } as any, {
         style: { fill: false, color: distColor, weight: 1.2, opacity: 0.85, interactive: false }
@@ -621,8 +662,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     // 3. เส้นขอบตำบล (หนา: 0.5)
     if (adminLevel === 'subdistrict') {
       const subFeatures = registry.getFeatures('subdistrict').filter((f: any) => {
-        const { pCode, aCode } = getLocKeys(f.properties, 'subdistrict')
-        return isInScope(pCode, aCode, filters)
+        const { pCode, aCode, tCode } = getLocKeys(f.properties, 'subdistrict')
+        return isInScope(pCode, aCode, filters, tCode)
       })
       subBordersRef.current[idx] = L.geoJSON({ type: 'FeatureCollection', features: subFeatures } as any, {
         style: { fill: false, color: subColor, weight: 0.5, opacity: 0.6, interactive: false }

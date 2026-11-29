@@ -5,11 +5,9 @@ import { Settings }    from './pages/Settings'
 import { locationResolver } from './data/locationResolver'
 import { useAppStore } from './store/useAppStore'
 
-const Analysis = lazy(() => import('./pages/Analysis').then(m => ({ default: m.Analysis })))
 const ExportStudio = lazy(() => import('./pages/ExportStudio').then(m => ({ default: m.ExportStudio })))
-const SpatioEvent = lazy(() => import('./spatioevent/App').then(m => ({ default: m.App })))
 
-export type PageId = 'explorer' | 'spatioevent' | 'analysis' | 'export' | 'settings'
+export type PageId = 'explorer' | 'export' | 'settings'
 
 export default function App() {
   const [activePage, setActivePage] = useState<PageId>('explorer')
@@ -41,12 +39,14 @@ export default function App() {
     } else if (theme === 'light') {
       root.classList.remove('dark')
     } else {
-      // System
-      if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        root.classList.add('dark')
-      } else {
-        root.classList.remove('dark')
+      const mql = window.matchMedia('(prefers-color-scheme: dark)')
+      const apply = () => {
+        if (mql.matches) root.classList.add('dark')
+        else root.classList.remove('dark')
       }
+      apply()
+      mql.addEventListener('change', apply)
+      return () => mql.removeEventListener('change', apply)
     }
   }, [theme])
 
@@ -70,8 +70,6 @@ export default function App() {
               {activePage === 'export' && <ExportStudio />}
             </div>
           )}
-          {activePage === 'spatioevent' && <SpatioEvent embedded />}
-          {activePage === 'analysis' && <Analysis />}
           {activePage === 'settings' && <Settings />}
         </Suspense>
       </main>
