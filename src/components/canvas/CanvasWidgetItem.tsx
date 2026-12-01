@@ -5,6 +5,7 @@ import { useAppStore } from '../../store/useAppStore'
 import type { CanvasWidget, MapWidgetConfig, ChartWidgetConfig, TitleWidgetConfig, LegendWidgetConfig, LogoWidgetConfig } from '../../store/useAppStore'
 import { EpiChart } from '../EpiChart'
 import { getMap } from '../../map/mapController'
+import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props {
   widget: CanvasWidget
@@ -26,6 +27,8 @@ const hexToRgba = (hex: string, alpha: number) => {
 }
 
 export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect, bands }) => {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const {
     widgetConfigs,
     canvasSettings,
@@ -258,10 +261,10 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               className="pointer-events-auto bg-blue-600/90 hover:bg-blue-500 text-white font-bold px-2 py-1 rounded shadow-md cursor-move z-[600] no-export text-[9px] flex items-center gap-1 transition-colors active:scale-95"
               onPointerDown={handlePointerDownDrag}
               onClick={(e) => { e.stopPropagation(); onSelect(); }}
-              title="คลิกค้างเพื่อลากย้ายวัตถุแผนที่"
+              title={isTh ? 'คลิกค้างเพื่อลากย้ายวัตถุแผนที่' : 'Click and drag to move map'}
             >
               <Move size={10} />
-              <span>ย้าย</span>
+              <span>{isTh ? 'ย้าย' : 'Move'}</span>
             </div>
 
             {/* Settings Button Next to Drag Handle */}
@@ -273,7 +276,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               }}
               onPointerDown={(e) => e.stopPropagation()} // Prevent drag on pointer down
               className="settings-btn pointer-events-auto bg-slate-900 hover:bg-slate-800 text-white p-1 rounded shadow-md z-[600] no-export flex items-center justify-center transition-colors active:scale-95 cursor-pointer"
-              title="ตั้งค่าวัตถุแผนที่ (Settings)"
+              title={isTh ? 'ตั้งค่าวัตถุแผนที่ (Settings)' : 'Map Settings'}
             >
               <Settings size={10} />
             </button>
@@ -362,7 +365,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               }}
               className="block uppercase mb-2.5 border-b border-slate-800/50 pb-1 font-sans"
             >
-              {config.customTitle || 'คำอธิบายสีสัญลักษณ์'}
+              {config.customTitle || (isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend')}
             </span>
 
             {config.customBands ? (
@@ -394,7 +397,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                   }}
                   className="font-medium font-sans"
                 >
-                  สีกำหนดเองตามคอลัมน์สี
+                  {isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}
                 </span>
               </div>
             ) : (
@@ -460,7 +463,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                 }}
               />
             ) : (
-              <span className="text-[8px] text-slate-500 uppercase font-bold">🚫 ไม่มีโลโก้</span>
+              <span className="text-[8px] text-slate-500 uppercase font-bold">{isTh ? '🚫 ไม่มีโลโก้' : '🚫 No Logo'}</span>
             )}
           </div>
         )
@@ -551,7 +554,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               }}
               onPointerDown={(e) => e.stopPropagation()} // Prevent drag on pointer down
               className="settings-btn absolute -top-10 right-0 p-1.5 bg-slate-900 text-white rounded shadow-lg pointer-events-auto z-[200] hover:bg-slate-700 cursor-pointer no-export"
-              title="ตั้งค่า (Settings)"
+              title={isTh ? 'ตั้งค่า (Settings)' : 'Settings'}
             >
               <Settings size={14} />
             </button>

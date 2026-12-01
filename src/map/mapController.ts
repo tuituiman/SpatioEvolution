@@ -245,7 +245,7 @@ export function fitToScope(
 
   // 1. Zoom to subdistrict
   if (province !== 'all' && district !== 'all' && subdistrict && subdistrict !== 'all') {
-    import('../data/healthZones').then(({ computeSubdistrictBounds }) => {
+    Promise.all([ensureGeoLevelLoaded('subdistrict'), import('../data/healthZones')]).then(([, { computeSubdistrictBounds }]) => {
       if (map !== _map) return
       const bounds = computeSubdistrictBounds(province, district, subdistrict)
       if (bounds) {
@@ -257,7 +257,7 @@ export function fitToScope(
 
   // 2. Zoom to district
   if (province !== 'all' && district !== 'all') {
-    import('../data/healthZones').then(({ computeDistrictBounds }) => {
+    Promise.all([ensureGeoLevelLoaded('district'), import('../data/healthZones')]).then(([, { computeDistrictBounds }]) => {
       if (map !== _map) return
       const bounds = computeDistrictBounds(province, district)
       if (bounds) {
@@ -269,7 +269,7 @@ export function fitToScope(
 
   // 3. Zoom to province
   if (province !== 'all') {
-    import('../data/healthZones').then(({ computeProvinceBounds }) => {
+    Promise.all([ensureGeoLevelLoaded('province'), import('../data/healthZones')]).then(([, { computeProvinceBounds }]) => {
       if (map !== _map) return
       const bounds = computeProvinceBounds(province)
       if (bounds) {

@@ -483,12 +483,19 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         fillOpacity: 0.7
       })
 
-      const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-      const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-      const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
-      let title = `จ.${cp}`
-      if (adminLevel === 'district') title = `อ.${ca}, ${title}`
-      if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
+      let title = ''
+      if (language === 'en') {
+        title = p
+        if (adminLevel === 'district') title = `${a}, ${p}`
+        if (adminLevel === 'subdistrict') title = `${t}, ${a}, ${p}`
+      } else {
+        const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
+        const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
+        const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
+        title = `จ.${cp}`
+        if (adminLevel === 'district') title = `อ.${ca}, ${title}`
+        if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
+      }
 
       circle.bindTooltip(`
         <div class="flex flex-col gap-0.5 font-sans">
@@ -602,12 +609,19 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
           const hasData = (val > 0) || !!directColor
           if (inScope && hasData) {
-            const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-            const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-            const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
-            let title = `จ.${cp}`
-            if (adminLevel === 'district') title = `อ.${ca}, ${title}`
-            if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
+            let title = ''
+            if (language === 'en') {
+              title = p
+              if (adminLevel === 'district') title = `${a}, ${p}`
+              if (adminLevel === 'subdistrict') title = `${t}, ${a}, ${p}`
+            } else {
+              const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
+              const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
+              const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
+              title = `จ.${cp}`
+              if (adminLevel === 'district') title = `อ.${ca}, ${title}`
+              if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
+            }
 
             layer.bindTooltip(`
               <div class="flex flex-col gap-0.5 font-sans">

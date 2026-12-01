@@ -138,11 +138,16 @@ function extractCoords(geometry: unknown): number[][][] {
 /** คำนวณ bounds ของจังหวัดจาก registry */
 export function computeProvinceBounds(provinceName: string): L.LatLngBoundsExpression | null {
   const name = cleanName(provinceName)
-  const features = registry.getFeatures('district')
-  const filtered = features.filter(f => {
+  const provFeatures = registry.getFeatures('province').filter(f => {
     const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
     return p === name
   })
+  const filtered = provFeatures.length > 0
+    ? provFeatures
+    : registry.getFeatures('district').filter(f => {
+        const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
+        return p === name
+      })
   if (filtered.length === 0) return null
 
   let minLat = Infinity, maxLat = -Infinity

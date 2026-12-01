@@ -115,11 +115,12 @@ function detectColumns(columns: string[], rows: Record<string, unknown>[]): Reco
 // Message Handler
 // ──────────────────────────────────────────
 self.onmessage = (e: MessageEvent) => {
-  const { type, fileData, fileName } = e.data
+  const { type, fileData, fileName, language } = e.data
+  const isEn = language === 'en'
 
   if (type === 'LOAD') {
     try {
-      self.postMessage({ type: 'PROGRESS', percent: 10, msg: 'กำลังอ่านไฟล์...' })
+      self.postMessage({ type: 'PROGRESS', percent: 10, msg: isEn ? 'Reading file...' : 'กำลังอ่านไฟล์...' })
 
       let workbook: XLSX.WorkBook
       const bytes = new Uint8Array(fileData)
@@ -132,7 +133,7 @@ self.onmessage = (e: MessageEvent) => {
       const sheet    = workbook.Sheets[workbook.SheetNames[0]]
       const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: '' })
 
-      self.postMessage({ type: 'PROGRESS', percent: 40, msg: `ซ่อมภาษาไทย... (${rawRows.length} แถว)` })
+      self.postMessage({ type: 'PROGRESS', percent: 40, msg: isEn ? `Repairing Thai text... (${rawRows.length} rows)` : `ซ่อมภาษาไทย... (${rawRows.length} แถว)` })
 
       // Repair Thai encoding
       const total   = rawRows.length
@@ -140,7 +141,7 @@ self.onmessage = (e: MessageEvent) => {
       for (let i = 0; i < total; i++) {
         if (i % 2000 === 0) {
           const pct = 40 + Math.round((i / total) * 50)
-          self.postMessage({ type: 'PROGRESS', percent: pct, msg: `ซ่อมภาษาไทย... ${i}/${total}` })
+          self.postMessage({ type: 'PROGRESS', percent: pct, msg: isEn ? `Repairing Thai text... ${i}/${total}` : `ซ่อมภาษาไทย... ${i}/${total}` })
         }
         repaired.push(repairRow(rawRows[i]))
       }
@@ -148,7 +149,7 @@ self.onmessage = (e: MessageEvent) => {
       const columns = repaired.length > 0 ? Object.keys(repaired[0]) : []
       const guessedMapping = detectColumns(columns, repaired)
 
-      self.postMessage({ type: 'PROGRESS', percent: 100, msg: 'เสร็จสิ้น!' })
+      self.postMessage({ type: 'PROGRESS', percent: 100, msg: isEn ? 'Done!' : 'เสร็จสิ้น!' })
       self.postMessage({ type: 'DONE', rows: repaired, columns, guessedMapping, fileName, rowCount: total })
 
     } catch (err: unknown) {

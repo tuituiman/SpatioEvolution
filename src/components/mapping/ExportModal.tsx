@@ -175,12 +175,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             {isExporting ? (
               <>
                 <RefreshCw className="animate-spin" size={12} />
-                <span>กำลังนำออก...</span>
+                <span>{language === 'th' ? 'กำลังนำออก...' : 'Exporting...'}</span>
               </>
             ) : (
               <>
                 <Download size={12} />
-                <span>ดาวน์โหลดสรุป</span>
+                <span>{language === 'th' ? 'ดาวน์โหลดสรุป' : 'Download Summary'}</span>
               </>
             )}
           </button>

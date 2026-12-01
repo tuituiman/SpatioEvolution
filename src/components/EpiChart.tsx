@@ -231,6 +231,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       // ── โหมดพิกัดคู่ขนาน: นับจำนวนพิกัดใน Scope จริง (Bounding Box) แยกรายช่วงเวลา ──
       const hasDateCol = !!dataKeys.date
       const hasValCol = !!dataKeys.value
+      const isStatic = periods.length === 1 && periods[0]?.key === '__static__'
+      const isWide = !hasDateCol && !isStatic
 
       const periodCounts = new Map<string, number>()
       periods.forEach(p => {
@@ -248,6 +250,18 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         if (!rowInScope[idx]) return
 
         // 2. แกะวันหาช่วงเวลา
+        if (isWide) {
+          periods.forEach(p => {
+            const rawVal = row[p.key]
+            if (rawVal === undefined || rawVal === null || rawVal === '') return
+            const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
+            if (!isNaN(parsed) && parsed > 0) {
+              periodCounts.set(p.key, (periodCounts.get(p.key) || 0) + parsed)
+            }
+          })
+          return
+        }
+
         let periodKey = '__static__'
         if (hasDateCol) {
           const parsedDate = parseDate(row[dataKeys.date])

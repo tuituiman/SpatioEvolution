@@ -933,6 +933,52 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setLanguage: (language) => {
     set({ language })
     saveUIState('language', language).catch(() => { })
+    const { periods, groupingMode, yearFormat, ingestionMode, dataKeys, exportTitle, widgetConfigs } = get()
+    const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
+    const patch: Partial<AppState> = {}
+    if (periods.length > 0 && !isWide) {
+      patch.periods = periods.map(p => (
+        p.key === '__static__'
+          ? { ...p, label: language === 'en' ? 'All Data' : 'ข้อมูลทั้งหมด' }
+          : { ...p, label: getPeriodLabel(p.date, groupingMode, yearFormat, language) }
+      ))
+    }
+    if (language === 'en' && exportTitle === 'สรุปสถานการณ์การระบาดสะสม') {
+      patch.exportTitle = 'Cumulative Outbreak Summary'
+      saveUIState('exportTitle', patch.exportTitle).catch(() => { })
+    } else if (language === 'th' && exportTitle === 'Cumulative Outbreak Summary') {
+      patch.exportTitle = 'สรุปสถานการณ์การระบาดสะสม'
+      saveUIState('exportTitle', patch.exportTitle).catch(() => { })
+    }
+    let configsChanged = false
+    const nextConfigs: Record<string, WidgetConfig> = { ...widgetConfigs }
+    for (const [id, cfg] of Object.entries(widgetConfigs)) {
+      if (cfg.type === 'chart') {
+        if (language === 'en' && cfg.yAxisLabel === 'จำนวนราย') {
+          nextConfigs[id] = { ...cfg, yAxisLabel: 'Cases' }
+          configsChanged = true
+        } else if (language === 'th' && cfg.yAxisLabel === 'Cases') {
+          nextConfigs[id] = { ...cfg, yAxisLabel: 'จำนวนราย' }
+          configsChanged = true
+        }
+      } else if (cfg.type === 'legend') {
+        if (language === 'en' && cfg.customTitle === 'คำอธิบายสัญลักษณ์') {
+          nextConfigs[id] = { ...cfg, customTitle: 'Legend' }
+          configsChanged = true
+        } else if (language === 'th' && cfg.customTitle === 'Legend') {
+          nextConfigs[id] = { ...cfg, customTitle: 'คำอธิบายสัญลักษณ์' }
+          configsChanged = true
+        }
+      }
+    }
+    if (configsChanged) {
+      patch.widgetConfigs = nextConfigs
+      saveUIState('widgetConfigs', nextConfigs).catch(() => { })
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch)
+    }
+    get().syncStats()
   },
 
   setYearFormat: (yearFormat) => {
@@ -948,6 +994,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       ))
       set({ periods: updatedPeriods })
     }
+    get().syncStats()
   },
 
   refreshStorageUsage: async () => {
@@ -1004,6 +1051,13 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       const isStatic = latest.ingestionMode === 'admin_static' || latest.ingestionMode === 'coord_static'
       const determinedColorMode = (hasColorKey && isStatic) ? 'custom' : 'value'
 
+      const hasCoords = !!(latest.keys.lat && latest.keys.lng)
+      const isCoordMode = latest.ingestionMode === 'coord_static' || latest.ingestionMode === 'coord_dynamic'
+      const resolvedGeoMode: 'admin' | 'coordinate' =
+        (savedGeoMode === 'coordinate' && hasCoords) ? 'coordinate'
+          : (isCoordMode && hasCoords) ? 'coordinate'
+            : 'admin'
+
       set(s => ({
         rawRows: latest.rows,
         activeDatasetId: latest.id,
@@ -1021,6 +1075,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         ingestionMode: latest.ingestionMode,
         retentionDays: latest.retentionDays ?? s.retentionDays,
         colorMode: determinedColorMode,
+        geoMode: resolvedGeoMode,
       }))
 
       // ── สร้าง dictionary + periods ใหม่จาก rawRows (เหมือนตอน import ครั้งแรก) ──
@@ -1090,6 +1145,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       const isStatic = ds.ingestionMode === 'admin_static' || ds.ingestionMode === 'coord_static'
       const determinedColorMode = (hasColorKey && isStatic) ? 'custom' : 'value'
 
+      const hasCoords = !!(ds.keys.lat && ds.keys.lng)
+      const isCoordMode = ds.ingestionMode === 'coord_static' || ds.ingestionMode === 'coord_dynamic'
+      const resolvedGeoMode: 'admin' | 'coordinate' = (isCoordMode && hasCoords) ? 'coordinate' : 'admin'
+
       set(s => ({
         rawRows: ds.rows,
         dataKeys: ds.keys,
@@ -1099,7 +1158,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         isBreaksCustomized: false,
         breaksStart: 1,
         selectedLabelId: null,
+        labelCallouts: {},
+        selectedPeriods: new Set<string>(),
+        lastClickedPeriod: null,
+        timelineStartKey: null,
+        timelineEndKey: null,
+        isPlaying: false,
         colorMode: determinedColorMode,
+        geoMode: resolvedGeoMode,
         datasets: datasets.map(d => ({
           id: d.id,
           fileName: d.fileName,
@@ -1112,11 +1178,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         }))
       }))
       saveUIState('activeDatasetId', id).catch(logger.warn)
+      saveUIState('geoMode', resolvedGeoMode).catch(() => { })
 
       // Rebuild dictionary + periods
       const ui = await loadAllUIState()
       const savedGroupingMode = (ui.groupingMode as DateMode) || get().groupingMode
-      const savedGeoMode = (ui.geoMode as 'admin' | 'coordinate') || get().geoMode
 
       const keys = ds.keys
       const mode = ds.ingestionMode
@@ -1138,16 +1204,19 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         logger.warn('[Store] loadDatasetById: rebuild dictionary failed:', buildErr)
       }
 
-      set({ geoMode: savedGeoMode })
       if (result) {
         set({ dictionary: result.dictionary, periods: result.periods, currentStep: 0 })
         get().syncStats()
+      } else {
+        set({ dictionary: {}, periods: [], currentStep: 0, globalStats: null, globalBreaks: [] })
       }
       get().refreshStorageUsage()
-      get().notify('success', `โหลดข้อมูลไฟล์ "${ds.fileName}" เข้าสู่แผนที่เรียบร้อยแล้ว!`)
+      const isEn = get().language === 'en'
+      get().notify('success', isEn ? `Loaded "${ds.fileName}" onto map.` : `โหลดข้อมูลไฟล์ "${ds.fileName}" เข้าสู่แผนที่เรียบร้อยแล้ว!`)
     } catch (err) {
       logger.warn('[Store] loadDatasetById failed:', err)
-      get().notify('error', 'ไม่สามารถโหลดข้อมูลชุดนี้ได้')
+      const isEn = get().language === 'en'
+      get().notify('error', isEn ? 'Failed to load this dataset' : 'ไม่สามารถโหลดข้อมูลชุดนี้ได้')
     }
   },
 
@@ -1178,11 +1247,13 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         await get().loadDatasetById(newLatest.id)
       }
 
-      get().notify('success', 'ลบข้อมูลสำเร็จ')
+      const isEn = get().language === 'en'
+      get().notify('success', isEn ? 'Dataset deleted' : 'ลบข้อมูลสำเร็จ')
     } catch (err) {
       logger.warn('[Store] deleteDatasetById failed:', err)
       const reason = err instanceof Error ? err.message : String(err)
-      get().notify('error', `ไม่สามารถลบข้อมูลนี้ได้: ${reason}`)
+      const isEn = get().language === 'en'
+      get().notify('error', isEn ? `Failed to delete dataset: ${reason}` : `ไม่สามารถลบข้อมูลนี้ได้: ${reason}`)
     }
   },
 
@@ -1202,10 +1273,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       })
       saveUIState('activeDatasetId', null).catch(logger.warn)
       get().refreshStorageUsage()
-      get().notify('success', 'ลบข้อมูลทั้งหมดเรียบร้อยแล้ว')
+      const isEn = get().language === 'en'
+      get().notify('success', isEn ? 'All datasets cleared' : 'ลบข้อมูลทั้งหมดเรียบร้อยแล้ว')
     } catch (err) {
       logger.warn('[Store] clearAllDatasets failed:', err)
-      get().notify('error', 'ไม่สามารถลบข้อมูลทั้งหมดได้')
+      const isEn = get().language === 'en'
+      get().notify('error', isEn ? 'Failed to clear all datasets' : 'ไม่สามารถลบข้อมูลทั้งหมดได้')
     }
   },
 
@@ -1353,9 +1426,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       zIndex
     }
     const nextWidgets = [...state.canvasWidgets, newWidget]
+    const defaultCfg = { ...DEFAULT_WIDGET_CONFIGS[type] }
+    if (state.language === 'en') {
+      if (defaultCfg.type === 'chart') defaultCfg.yAxisLabel = 'Cases'
+      if (defaultCfg.type === 'legend') defaultCfg.customTitle = 'Legend'
+    }
     const nextConfigs = {
       ...state.widgetConfigs,
-      [id]: { ...DEFAULT_WIDGET_CONFIGS[type] }
+      [id]: defaultCfg
     }
     saveUIState('canvasWidgets', nextWidgets).catch(() => { })
     saveUIState('widgetConfigs', nextConfigs).catch(() => { })
@@ -1395,8 +1473,9 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     return { canvasSettings: next }
   }),
 
-  loadCanvasTemplate: (template) => set(() => {
+  loadCanvasTemplate: (template) => set((state) => {
     const t = Date.now()
+    const isEn = state.language === 'en'
     if (template === 'blank') {
       saveUIState('canvasWidgets', []).catch(() => { })
       saveUIState('widgetConfigs', {}).catch(() => { })
@@ -1416,9 +1495,9 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       ]
       const nextConfigs = {
         [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
-        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
+        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart, ...(isEn ? { yAxisLabel: 'Cases' } : {}) },
         [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
-        [legendId]: { ...DEFAULT_WIDGET_CONFIGS.legend },
+        [legendId]: { ...DEFAULT_WIDGET_CONFIGS.legend, ...(isEn ? { customTitle: 'Legend' } : {}) },
       }
       saveUIState('canvasWidgets', nextWidgets).catch(() => { })
       saveUIState('widgetConfigs', nextConfigs).catch(() => { })
@@ -1437,7 +1516,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       ]
       const nextConfigs = {
         [mapId]: { ...DEFAULT_WIDGET_CONFIGS.map },
-        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart },
+        [chartId]: { ...DEFAULT_WIDGET_CONFIGS.chart, ...(isEn ? { yAxisLabel: 'Cases' } : {}) },
         [titleId]: { ...DEFAULT_WIDGET_CONFIGS.title },
       }
       saveUIState('canvasWidgets', nextWidgets).catch(() => { })

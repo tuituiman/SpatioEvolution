@@ -43,6 +43,7 @@ export function ExportStudio() {
     adminLevel: s.adminLevel,
   })))
   const { t, language } = useTranslation()
+  const isTh = language === 'th'
 
   // Image export resolution
   const [imgScale, setImgScale] = useState<number>(2) // Default 2x for HD
@@ -111,10 +112,10 @@ export function ExportStudio() {
       link.click()
 
       setImageExportSuccess(true)
-      notify('success', 'ดาวน์โหลดรูปแผนที่สำเร็จ!')
+      notify('success', isTh ? 'ดาวน์โหลดรูปแผนที่สำเร็จ!' : 'Map image downloaded!')
     } catch (err: any) {
       console.error(err)
-      notify('error', `ไม่สามารถส่งออกรูปแผนที่ได้: ${err.message || err}`)
+      notify('error', isTh ? `ไม่สามารถส่งออกรูปแผนที่ได้: ${err.message || err}` : `Failed to export image: ${err.message || err}`)
     } finally {
       setIsExportingImage(false)
     }
@@ -134,10 +135,10 @@ export function ExportStudio() {
       link.click()
 
       setTransparentExportSuccess(true)
-      notify('success', 'ดาวน์โหลดรูปแผนที่แบบไม่มีพื้นหลังสำเร็จ!')
+      notify('success', isTh ? 'ดาวน์โหลดรูปแผนที่แบบไม่มีพื้นหลังสำเร็จ!' : 'Transparent map downloaded!')
     } catch (err: any) {
       console.error(err)
-      notify('error', `ไม่สามารถส่งออกแผนที่ได้: ${err.message || err}`)
+      notify('error', isTh ? `ไม่สามารถส่งออกแผนที่ได้: ${err.message || err}` : `Failed to export map: ${err.message || err}`)
     } finally {
       setIsExportingTransparent(false)
     }
@@ -166,10 +167,10 @@ export function ExportStudio() {
           [blob.type]: blob
         })
       ])
-      notify('success', 'คัดลอกรูปแผนที่โปร่งใสไปยัง Clipboard สำเร็จ!')
+      notify('success', isTh ? 'คัดลอกรูปแผนที่โปร่งใสไปยัง Clipboard สำเร็จ!' : 'Transparent map copied to clipboard!')
     } catch (err: any) {
       console.error(err)
-      notify('error', `ไม่สามารถคัดลอกรูปแผนที่ได้: ${err.message || err}`)
+      notify('error', isTh ? `ไม่สามารถคัดลอกรูปแผนที่ได้: ${err.message || err}` : `Failed to copy map image: ${err.message || err}`)
     } finally {
       setIsCopyingTransparent(false)
     }
@@ -178,7 +179,7 @@ export function ExportStudio() {
   // Handle Video timeline recording
   const handleExportVideo = async () => {
     if (startStepIndex > endStepIndex) {
-      notify('error', 'ช่วงเริ่มต้นต้องน้อยกว่าช่วงสิ้นสุด')
+      notify('error', isTh ? 'ช่วงเริ่มต้นต้องน้อยกว่าช่วงสิ้นสุด' : 'Start period must be before end period')
       return
     }
 
@@ -214,10 +215,10 @@ export function ExportStudio() {
 
       setLastSavedFormat(filenameExtension.toUpperCase())
       setVideoExportSuccess(true)
-      notify('success', `ดาวน์โหลดวิดีโอสำเร็จ (${filenameExtension.toUpperCase()})`)
+      notify('success', isTh ? `ดาวน์โหลดวิดีโอสำเร็จ (${filenameExtension.toUpperCase()})` : `Video downloaded (${filenameExtension.toUpperCase()})`)
     } catch (err: any) {
       console.error(err)
-      notify('error', `ไม่สามารถบันทึกวิดีโอได้: ${err.message || err}`)
+      notify('error', isTh ? `ไม่สามารถบันทึกวิดีโอได้: ${err.message || err}` : `Failed to export video: ${err.message || err}`)
     } finally {
       setIsRecordingVideo(false)
       setVideoProgress(null)
@@ -242,7 +243,7 @@ export function ExportStudio() {
         }}
         className="absolute top-4 left-4 z-[1300] bg-slate-900/80 backdrop-blur border border-slate-700 text-white p-2 rounded-lg shadow-lg hover:bg-slate-800 transition-colors flex items-center gap-2 font-bold text-sm cursor-pointer"
       >
-        <Plus size={16} /> เพิ่ม Object
+        <Plus size={16} /> {isTh ? 'เพิ่ม Object' : 'Add Object'}
       </button>
 
       {/* Top Right: Export Panel Toggle */}
@@ -305,20 +306,20 @@ export function ExportStudio() {
                 className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors ${exportTab === 'image' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
                 onClick={() => setExportTab('image')}
               >
-                <ImageIcon size={14} /> รูปภาพ (Image)
+                <ImageIcon size={14} /> {isTh ? 'รูปภาพ (Image)' : 'Image'}
               </button>
               <button
                 className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors ${exportTab === 'video' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
                 onClick={() => setExportTab('video')}
               >
-                <VideoIcon size={14} /> วิดีโอ (Video)
+                <VideoIcon size={14} /> {isTh ? 'วิดีโอ (Video)' : 'Video'}
               </button>
             </div>
 
             {exportTab === 'image' ? (
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold text-slate-400">ความละเอียดรูปภาพ</span>
+                  <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ความละเอียดรูปภาพ' : 'Image Resolution'}</span>
                   <select
                     value={imgScale}
                     onChange={(e) => setImgScale(Number(e.target.value))}
@@ -337,43 +338,45 @@ export function ExportStudio() {
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 text-white font-bold rounded-lg text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isExportingImage ? <Loader2 size={16} className="animate-spin" /> : <ImageIcon size={16} />}
-                  {isExportingImage ? 'กำลังบันทึกภาพ...' : 'ดาวน์โหลดรูปภาพกระดาน'}
+                  {isExportingImage
+                    ? (isTh ? 'กำลังบันทึกภาพ...' : 'Saving image...')
+                    : (isTh ? 'ดาวน์โหลดรูปภาพกระดาน' : 'Download Board Image')}
                 </button>
 
                 {imageExportSuccess && (
                   <div className="text-emerald-400 flex items-center justify-center gap-1.5 bg-emerald-500/10 px-3 py-2 rounded-lg border border-emerald-500/20 text-xs font-bold">
                     <CheckCircle2 size={14} />
-                    บันทึกรูปภาพสำเร็จ!
+                    {isTh ? 'บันทึกรูปภาพสำเร็จ!' : 'Image saved!'}
                   </div>
                 )}
 
                 {/* ส่วนการเซฟเฉพาะรูปแผนที่ + ป้ายกำกับแบบไม่มีพื้นหลัง */}
                 <div className="flex flex-col gap-2 border-t border-slate-800/80 pt-3 mt-1">
-                  <span className="text-[11px] font-bold text-slate-400">ส่งออกเฉพาะแผนที่ (ไม่มีพื้นหลัง)</span>
+                  <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ส่งออกเฉพาะแผนที่ (ไม่มีพื้นหลัง)' : 'Export Map Only (Transparent)'}</span>
                   <div className="flex gap-2">
                     <button
                       onClick={handleExportTransparentImage}
                       disabled={isAnyExporting}
                       className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 disabled:bg-slate-700 border border-slate-700 text-slate-200 font-bold rounded-lg text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                      title="ดาวน์โหลดเฉพาะรูปแผนที่ที่มีความโปร่งใสเป็นไฟล์ PNG"
+                      title={isTh ? 'ดาวน์โหลดเฉพาะรูปแผนที่ที่มีความโปร่งใสเป็นไฟล์ PNG' : 'Download transparent map as PNG'}
                     >
                       {isExportingTransparent ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} className="text-teal-400" />}
-                      {isExportingTransparent ? 'บันทึก...' : 'ดาวน์โหลด PNG'}
+                      {isExportingTransparent ? (isTh ? 'บันทึก...' : 'Saving...') : (isTh ? 'ดาวน์โหลด PNG' : 'Download PNG')}
                     </button>
                     <button
                       onClick={handleCopyTransparentImage}
                       disabled={isAnyExporting}
                       className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 disabled:bg-slate-700 border border-slate-700 text-slate-200 font-bold rounded-lg text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                      title="คัดลอกรูปแผนที่โปร่งใสไปยัง Clipboard เพื่อกดวางในโปรแกรมอื่นได้ทันที"
+                      title={isTh ? 'คัดลอกรูปแผนที่โปร่งใสไปยัง Clipboard เพื่อกดวางในโปรแกรมอื่นได้ทันที' : 'Copy transparent map image to clipboard'}
                     >
                       {isCopyingTransparent ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} className="text-blue-400" />}
-                      {isCopyingTransparent ? 'คัดลอก...' : 'คัดลอกไปบอร์ด'}
+                      {isCopyingTransparent ? (isTh ? 'คัดลอก...' : 'Copying...') : (isTh ? 'คัดลอกไปบอร์ด' : 'Copy Image')}
                     </button>
                   </div>
                   {transparentExportSuccess && (
                     <div className="text-emerald-400 flex items-center justify-center gap-1.5 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 text-[10px] font-bold text-center">
                       <CheckCircle2 size={12} />
-                      บันทึกแผนที่โปร่งใสสำเร็จ!
+                      {isTh ? 'บันทึกแผนที่โปร่งใสสำเร็จ!' : 'Transparent map saved!'}
                     </div>
                   )}
                 </div>
@@ -381,7 +384,7 @@ export function ExportStudio() {
             ) : (
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold text-slate-400">ความละเอียดวิดีโอ</span>
+                  <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ความละเอียดวิดีโอ' : 'Video Resolution'}</span>
                   <select
                     value={videoResolution}
                     onChange={(e) => setVideoResolution(e.target.value as VideoResolution)}
@@ -397,23 +400,23 @@ export function ExportStudio() {
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold text-slate-400">ความเร็วการเล่นเฟรม</span>
+                  <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ความเร็วการเล่นเฟรม' : 'Frame Speed'}</span>
                   <select
                     value={localSpeedPreset}
                     onChange={(e) => setLocalSpeedPreset(e.target.value as any)}
                     disabled={isRecordingVideo}
                     className="bg-slate-800 border border-slate-700 text-slate-200 rounded px-2 py-1.5 text-sm"
                   >
-                    <option value="slow">🐢 ช้า (1.2s/frame)</option>
-                    <option value="normal">🚶 ปกติ (0.8s/frame)</option>
-                    <option value="fast">🐇 เร็ว (0.5s/frame)</option>
-                    <option value="very-fast">⚡ เร็วมาก (0.3s/frame)</option>
+                    <option value="slow">{isTh ? '🐢 ช้า (1.2s/frame)' : '🐢 Slow (1.2s/frame)'}</option>
+                    <option value="normal">{isTh ? '🚶 ปกติ (0.8s/frame)' : '🚶 Normal (0.8s/frame)'}</option>
+                    <option value="fast">{isTh ? '🐇 เร็ว (0.5s/frame)' : '🐇 Fast (0.5s/frame)'}</option>
+                    <option value="very-fast">{isTh ? '⚡ เร็วมาก (0.3s/frame)' : '⚡ Very Fast (0.3s/frame)'}</option>
                   </select>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-bold text-slate-400">เริ่มจากรอบเวลาที่</span>
+                    <span className="text-[11px] font-bold text-slate-400">{isTh ? 'เริ่มจากรอบเวลาที่' : 'From Period'}</span>
                     <select
                       value={startStepIndex}
                       onChange={(e) => setStartStepIndex(Number(e.target.value))}
@@ -426,7 +429,7 @@ export function ExportStudio() {
                     </select>
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-bold text-slate-400">ถึงรอบเวลาที่</span>
+                    <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ถึงรอบเวลาที่' : 'To Period'}</span>
                     <select
                       value={endStepIndex}
                       onChange={(e) => setEndStepIndex(Number(e.target.value))}
@@ -472,7 +475,7 @@ export function ExportStudio() {
                 {videoExportSuccess && (
                   <div className="text-emerald-400 flex items-center justify-center gap-1.5 bg-emerald-500/10 px-3 py-2 rounded-lg border border-emerald-500/20 text-xs font-bold">
                     <CheckCircle2 size={14} />
-                    บันทึกวิดีโอสำเร็จ!
+                    {isTh ? 'บันทึกวิดีโอสำเร็จ!' : 'Video saved!'}
                   </div>
                 )}
               </div>
@@ -488,7 +491,7 @@ export function ExportStudio() {
           <div className="p-3 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between select-none">
             <h3 className="text-sm font-bold flex items-center gap-2">
               <Settings size={16} className="text-blue-400" />
-              ตั้งค่า Object (Inspector)
+              {isTh ? 'ตั้งค่า Object (Inspector)' : 'Object Settings (Inspector)'}
             </h3>
             <button
               onClick={() => setIsWidgetInspectorOpen(false)}

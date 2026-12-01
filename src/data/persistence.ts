@@ -51,7 +51,10 @@ export async function saveDataset(
       logger.warn('[Persistence] Storage quota exceeded!')
       // ส่ง custom event ให้ App รับและแสดง notification (หลีกเลี่ยง circular import)
       window.dispatchEvent(new CustomEvent('spatio:storage-quota', {
-        detail: { message: '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม กรุณาลบชุดข้อมูลเก่าออกในหน้า "จัดการข้อมูล" ก่อนบันทึกใหม่' }
+        detail: {
+          messageTh: '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม กรุณาลบชุดข้อมูลเก่าออกในหน้า "จัดการข้อมูล" ก่อนบันทึกใหม่',
+          messageEn: '⚠️ Storage quota exceeded. Please delete old datasets in the Data Hub before saving new ones.',
+        }
       }))
       return
     }

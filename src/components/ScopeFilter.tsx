@@ -72,6 +72,8 @@ interface SearchableSelectProps {
 }
 
 function SearchableScopeSelect({ label, value, options, onChange, disabled }: SearchableSelectProps) {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -131,7 +133,7 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
             }, 180)
           }}
           disabled={disabled}
-          placeholder="พิมพ์เพื่อค้นหา..."
+          placeholder={isTh ? 'พิมพ์เพื่อค้นหา...' : 'Type to search...'}
           className={clsx(
             'w-full rounded-md px-2.5 py-1.5 pr-7 text-left',
             'bg-spatio-surface border border-spatio-border text-xs text-spatio-text',
@@ -172,7 +174,7 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
               ))
             ) : (
               <div className="px-3 py-2 text-xs text-slate-400 italic">
-                ไม่พบข้อมูล
+                {isTh ? 'ไม่พบข้อมูล' : 'No results found'}
               </div>
             )}
           </div>

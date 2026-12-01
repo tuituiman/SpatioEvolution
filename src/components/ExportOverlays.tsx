@@ -4,9 +4,11 @@ import type { ChartWidgetConfig } from '../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
 import { clsx } from 'clsx'
 import { EpiChart } from './EpiChart'
-
+import { useTranslation } from '../hooks/useTranslation'
 
 export function ExportOverlays() {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const store = useAppStore()
   const {
     exportTitle,
@@ -201,13 +203,13 @@ export function ExportOverlays() {
           
           <div className="flex flex-col gap-0.5 mt-2 pt-1.5 border-t border-slate-700/40 text-[9px] text-slate-400 font-medium">
             {activePeriod && (
-              <div>ช่วงเวลา: <span className="text-blue-400 font-bold">{activePeriod.label}</span></div>
+              <div>{isTh ? 'ช่วงเวลา:' : 'Period:'} <span className="text-blue-400 font-bold">{activePeriod.label}</span></div>
             )}
             <div>
-              โหมด: <span className="text-slate-300">{isCumulative ? 'การระบาดสะสม (Cumulative)' : 'การระบาดรายช่วง'}</span>
+              {isTh ? 'โหมด:' : 'Mode:'} <span className="text-slate-300">{isCumulative ? (isTh ? 'การระบาดสะสม (Cumulative)' : 'Cumulative') : (isTh ? 'การระบาดรายช่วง' : 'Per-Period')}</span>
             </div>
             <div>
-              ขอบเขตปกครอง: <span className="text-slate-300">ระดับ{adminLevel === 'province' ? 'จังหวัด' : adminLevel === 'district' ? 'อำเภอ' : 'ตำบล'}</span>
+              {isTh ? 'ขอบเขตปกครอง:' : 'Admin Level:'} <span className="text-slate-300">{isTh ? `ระดับ${adminLevel === 'province' ? 'จังหวัด' : adminLevel === 'district' ? 'อำเภอ' : 'ตำบล'}` : (adminLevel === 'province' ? 'Province' : adminLevel === 'district' ? 'District' : 'Subdistrict')}</span>
             </div>
           </div>
         </div>
@@ -217,12 +219,12 @@ export function ExportOverlays() {
       {((breaks.length > 0 && !isCustomColor) || isCustomColor) && (
         <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-slate-700/50 shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
           <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 border-b border-slate-800 pb-1">
-            คำอธิบายสีสัญลักษณ์
+            {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
           </span>
           {isCustomColor ? (
             <div className="flex items-center gap-2 py-0.5">
               <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
-              <span className="text-[10px] text-slate-200">สีกำหนดเองตามคอลัมน์สี</span>
+              <span className="text-[10px] text-slate-200">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
             </div>
           ) : (
             <>
@@ -234,7 +236,7 @@ export function ExportOverlays() {
               ))}
               <div className="flex items-center gap-2 mt-1 pt-1.5 border-t border-slate-850/60">
                 <div className="w-4 h-2.5 rounded-sm shrink-0 bg-slate-900 border border-slate-700/30" />
-                <span className="text-[10px] text-slate-400">ไม่มีข้อมูล / 0</span>
+                <span className="text-[10px] text-slate-400">{isTh ? 'ไม่มีข้อมูล / 0' : 'No data / 0'}</span>
               </div>
             </>
           )}
@@ -272,7 +274,7 @@ export function ExportOverlays() {
               deleteAnnotation(ann.id)
             }}
             className="no-export opacity-0 group-hover:opacity-100 p-0.5 bg-red-600 hover:bg-red-500 text-white rounded text-[8px] leading-none transition-opacity cursor-pointer shadow border border-red-700/30 font-bold"
-            title="ลบข้อความ"
+            title={isTh ? 'ลบข้อความ' : 'Delete text'}
           >
             ✕
           </button>
@@ -333,7 +335,7 @@ export function ExportOverlays() {
                 className="cursor-move no-export pointer-events-auto drop-shadow-md active:scale-125 transition-transform"
                 onMouseDown={(e) => handleMouseDown(e, 'arrow-tail', arr.id)}
               >
-                <title>ลากหางลูกศร</title>
+                <title>{isTh ? 'ลากหางลูกศร' : 'Drag arrow tail'}</title>
               </circle>
               <circle
                 cx={x2}
@@ -345,7 +347,7 @@ export function ExportOverlays() {
                 className="cursor-move no-export pointer-events-auto drop-shadow-md active:scale-125 transition-transform"
                 onMouseDown={(e) => handleMouseDown(e, 'arrow-head', arr.id)}
               >
-                <title>ลากหัวลูกศรชี้เป้า</title>
+                <title>{isTh ? 'ลากหัวลูกศรชี้เป้า' : 'Drag arrow head'}</title>
               </circle>
 
               {/* Midpoint Delete Handle (Excluded from screenshot) */}
@@ -360,7 +362,7 @@ export function ExportOverlays() {
                 <button
                   onClick={() => deleteArrow(arr.id)}
                   className="w-4 h-4 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center text-[8px] leading-none transition-all cursor-pointer font-bold shadow border border-red-700/30"
-                  title="ลบลูกศร"
+                  title={isTh ? 'ลบลูกศร' : 'Delete arrow'}
                 >
                   ✕
                 </button>

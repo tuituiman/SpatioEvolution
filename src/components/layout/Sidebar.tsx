@@ -63,7 +63,8 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
     pointRadiusBuffer: s.pointRadiusBuffer,
     setPointRadiusBuffer: s.setPointRadiusBuffer,
   })))
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
+  const isTh = language === 'th'
   const activeDataset = datasets.find(d => d.id === activeDatasetId) || datasets[datasets.length - 1]
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(true)
@@ -172,7 +173,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 onClick={() => setToolsOpen(!toolsOpen)}
                 className="w-full flex items-center justify-between px-3 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider hover:text-slate-350 dark:hover:text-slate-350 transition-colors select-none cursor-pointer"
               >
-                <span>เครื่องมือ & ตั้งค่า</span>
+                <span>{isTh ? 'เครื่องมือ & ตั้งค่า' : 'Tools & Settings'}</span>
                 <span className={clsx(
                   "transition-transform duration-250 text-slate-500 shrink-0",
                   toolsOpen ? "rotate-180" : "rotate-0"
@@ -227,13 +228,13 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-indigo-400" />
             <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              {t('settings_palette')} / อันตภาคชั้น
+              {t('settings_palette')} / {isTh ? 'อันตภาคชั้น' : 'Class Intervals'}
             </span>
           </div>
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">จำนวนชั้น:</span>
+              <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">{isTh ? 'จำนวนชั้น:' : 'Classes:'}</span>
               <div className="flex-1 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded overflow-hidden h-6.5 select-none">
                 <button
                   type="button"
@@ -247,7 +248,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                   -
                 </button>
                 <div className="flex-1 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {numClasses} ชั้น
+                  {numClasses} {isTh ? 'ชั้น' : 'classes'}
                 </div>
                 <button
                   type="button"
@@ -264,7 +265,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
             </div>
 
             <div className="flex items-center gap-2 relative">
-              <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">ชุดสี:</span>
+              <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">{isTh ? 'ชุดสี:' : 'Palette:'}</span>
               <div ref={paletteContainerRef} className="flex-1 relative">
                 <button
                   type="button"
@@ -323,7 +324,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                           "w-full flex items-center px-2 py-1.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer",
                           palette === 'Custom' && "bg-slate-100 dark:bg-slate-800"
                         )}
-                        title="Custom (กำหนดสีเอง)"
+                        title={isTh ? 'Custom (กำหนดสีเอง)' : 'Custom Palette'}
                       >
                         <div className="w-full h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 shadow-sm" />
                       </button>
@@ -353,14 +354,14 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
 
             <div className="flex flex-col gap-1.5 mt-1">
               <div className="flex justify-between items-center pr-1">
-                <span className="text-[9px] font-bold text-slate-700 dark:text-slate-200">กำหนดค่าช่วง (Breaks)</span>
+                <span className="text-[9px] font-bold text-slate-700 dark:text-slate-200">{isTh ? 'กำหนดค่าช่วง (Breaks)' : 'Break Ranges'}</span>
                 {isBreaksCustomized && (
                   <button
                     type="button"
                     onClick={resetBreaks}
                     className="text-[9px] font-semibold text-indigo-500 hover:text-indigo-650 dark:hover:text-indigo-400 cursor-pointer select-none transition-colors border-0 bg-transparent p-0"
                   >
-                    รีเซ็ต
+                    {isTh ? 'รีเซ็ต' : 'Reset'}
                   </button>
                 )}
               </div>
@@ -368,7 +369,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               {/* Show Null in Legend toggle */}
               <div className="flex items-center justify-between p-1.5 rounded bg-slate-500/5 border border-spatio-border/20 mb-2">
                 <span className="text-[9.5px] text-slate-600 dark:text-slate-400 font-medium">
-                  แสดงพื้นที่ 0 / null ในคำอธิบาย:
+                  {isTh ? 'แสดงพื้นที่ 0 / null ในคำอธิบาย:' : 'Show 0 / null in legend:'}
                 </span>
                 <input
                   type="checkbox"
@@ -497,16 +498,16 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-blue-400" />
             <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              {t('settings_radius') || 'รัศมีรอบพิกัด'} / ขอบเขตชุมชน
+              {t('settings_radius') || (isTh ? 'รัศมีรอบพิกัด' : 'Point Radius')} / {isTh ? 'ขอบเขตชุมชน' : 'Community Buffer'}
             </span>
           </div>
 
           <div className="flex flex-col gap-2.5">
             <div className="flex flex-col gap-1.5">
               <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
-                <span>รัศมีขอบเขต:</span>
+                <span>{isTh ? 'รัศมีขอบเขต:' : 'Buffer Radius:'}</span>
                 <span className="font-mono font-bold text-indigo-500">
-                  {pointRadiusBuffer > 0 ? `${pointRadiusBuffer.toLocaleString()} เมตร` : 'ปิด'}
+                  {pointRadiusBuffer > 0 ? `${pointRadiusBuffer.toLocaleString()} ${isTh ? 'เมตร' : 'm'}` : (isTh ? 'ปิด' : 'Off')}
                 </span>
               </div>
               <div className="flex items-center pr-1.5 min-w-0">
@@ -525,7 +526,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
             {/* Quick Presets */}
             <div className="grid grid-cols-4 gap-1 mt-1">
               {[
-                { label: 'ปิด', value: 0 },
+                { label: isTh ? 'ปิด' : 'Off', value: 0 },
                 { label: '500m', value: 500 },
                 { label: '1km', value: 1000 },
                 { label: '2km', value: 2000 },

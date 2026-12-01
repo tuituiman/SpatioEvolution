@@ -6,6 +6,7 @@ import { COLOR_PALETTES, getNextStartValue, getMap, getDecimalPlaces } from '../
 import { MapCallouts } from '../MapCallouts'
 import { CanvasWidgetItem } from './CanvasWidgetItem'
 import { CanvasContextMenu } from './CanvasContextMenu'
+import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props {
   mapRef: React.RefObject<HTMLDivElement | null>
@@ -24,6 +25,8 @@ const hexToRgba = (hex: string, alpha: number) => {
 }
 
 export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const {
     canvasWidgets,
     canvasSettings,
@@ -398,7 +401,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               setAnnotations(annotations.filter((a) => a.id !== ann.id))
             }}
             className="no-export opacity-0 group-hover:opacity-100 p-0.5 bg-red-600 hover:bg-red-500 text-white rounded text-[8px] leading-none transition-opacity cursor-pointer shadow border border-red-700/30 font-bold"
-            title="ลบข้อความ"
+            title={isTh ? 'ลบข้อความ' : 'Delete text'}
           >
             ✕
           </button>
@@ -456,7 +459,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
                 className="cursor-move no-export pointer-events-auto drop-shadow-md active:scale-125 transition-transform touch-none"
                 onPointerDown={(e) => handleAnnotationPointerDown(e, 'arrow-tail', arr.id)}
               >
-                <title>ลากหางลูกศร</title>
+                <title>{isTh ? 'ลากหางลูกศร' : 'Drag arrow tail'}</title>
               </circle>
               <circle
                 cx={x2}
@@ -468,7 +471,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
                 className="cursor-move no-export pointer-events-auto drop-shadow-md active:scale-125 transition-transform touch-none"
                 onPointerDown={(e) => handleAnnotationPointerDown(e, 'arrow-head', arr.id)}
               >
-                <title>ลากหัวลูกศรชี้เป้า</title>
+                <title>{isTh ? 'ลากหัวลูกศรชี้เป้า' : 'Drag arrow head'}</title>
               </circle>
 
               {/* Midpoint Delete Handle */}
@@ -483,7 +486,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
                 <button
                   onClick={() => setArrows(arrows.filter((a) => a.id !== arr.id))}
                   className="w-4 h-4 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center text-[8px] leading-none transition-all cursor-pointer font-bold shadow border border-red-700/30"
-                  title="ลบลูกศร"
+                  title={isTh ? 'ลบลูกศร' : 'Delete arrow'}
                 >
                   ✕
                 </button>

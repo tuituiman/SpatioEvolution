@@ -1,4 +1,5 @@
 import React from 'react'
+import { useAppStore } from '../store/useAppStore'
 
 interface ErrorBoundaryState {
   hasError: boolean
@@ -32,6 +33,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     if (this.state.hasError) {
       if (this.props.fallback) return this.props.fallback
 
+      const isTh = useAppStore.getState().language === 'th'
+
       return (
         <div
           style={{
@@ -50,10 +53,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         >
           <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⚠️</div>
           <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#ef4444', marginBottom: '0.5rem' }}>
-            เกิดข้อผิดพลาดในระบบ
+            {isTh ? 'เกิดข้อผิดพลาดในระบบ' : 'Application Error'}
           </h1>
           <p style={{ fontSize: '0.875rem', color: '#94a3b8', marginBottom: '1.5rem', textAlign: 'center' }}>
-            กรุณาลอง Refresh หน้าเว็บ หากปัญหายังเกิดขึ้น ให้ลองล้างข้อมูล cache ของ browser
+            {isTh
+              ? 'กรุณาลอง Refresh หน้าเว็บ หากปัญหายังเกิดขึ้น ให้ลองล้างข้อมูล cache ของ browser'
+              : 'Please refresh the page. If the issue persists, try clearing your browser cache.'}
           </p>
           {this.state.error && (
             <pre
@@ -85,7 +90,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               cursor: 'pointer',
             }}
           >
-            🔄 Refresh หน้าเว็บ
+            {isTh ? '🔄 Refresh หน้าเว็บ' : '🔄 Refresh Page'}
           </button>
         </div>
       )

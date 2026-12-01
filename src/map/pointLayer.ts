@@ -40,7 +40,8 @@ export function destroyPointLayer(): void {
  */
 export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointRecord[] {
   const store = useAppStore.getState()
-  const { rawRows, dataKeys, periods, currentStep, isCumulative, selectedPeriods, groupingMode, ingestionMode, scope } = store
+  const { rawRows, dataKeys, periods, currentStep, isCumulative, selectedPeriods, groupingMode, ingestionMode, scope, language } = store
+  const isTh = language === 'th'
 
   if (rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) return []
 
@@ -88,7 +89,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       if (!isPointInScope(lat, lng, scope)) return
 
       const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
-      const label = String(row[dataKeys.province] || row[dataKeys.district] || 'สถานีตรวจวัด')
+      const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'สถานีตรวจวัด' : 'Station'))
       const color = hasColorCol ? String(row[dataKeys.color] || '') : undefined
 
       if (!stationsMap.has(key)) {
@@ -124,10 +125,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
           const matchedPeriod = periods.find(p => p.key === col || p.label === col)
           if (matchedPeriod && activeKeysSet.has(matchedPeriod.key)) {
             finalVal += station.vals[col] || 0
-          } else if (!matchedPeriod && isMultiSelect) {
-            // หากหาช่วงไม่เจอแต่มีมัลติซีเล็กต์ อนุโลมใช้ตรงๆ
-            finalVal += station.vals[col] || 0
-          } else if (activePeriod && (col === activePeriod.key || col === activePeriod.label)) {
+          } else if (!matchedPeriod && activeKeysSet.has(col)) {
             finalVal += station.vals[col] || 0
           }
         })
@@ -168,7 +166,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       // กรองเฉพาะแถวข้อมูลที่ตรงกับช่วงเวลาแอกทีฟของ Timeline
       if (activeKeysSet.has(periodKey)) {
         const val = hasValCol ? parseFloat(String(row[dataKeys.value] || '').replace(/,/g, '').trim()) : 1
-        const label = String(row[dataKeys.province] || row[dataKeys.district] || 'จุดเสี่ยง')
+        const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดเสี่ยง' : 'Point'))
         const color = hasColorCol ? String(row[dataKeys.color] || '') : undefined
 
         slice.push({
@@ -196,7 +194,8 @@ export function mountPointLayer(): void {
   destroyPointLayer()
 
   const store = useAppStore.getState()
-  const { pointStyle, palette, globalBreaks, colorMode, customColors, pointRadiusBuffer } = store
+  const { pointStyle, palette, globalBreaks, colorMode, customColors, pointRadiusBuffer, language } = store
+  const isTh = language === 'th'
 
   const sliceData = getActiveCoordinatesSlice()
   if (sliceData.length === 0) return
@@ -238,9 +237,9 @@ export function mountPointLayer(): void {
       // ติดตั้ง Tooltip สวยงาม
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'จุดพิกัด')}</div>
-          <div>ค่าตัวเลขสถิติ: <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>
-          <div class="text-[10px] text-slate-400 mt-0.5">พิกัด: ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'จุดพิกัด' : 'Point'))}</div>
+          <div>${isTh ? 'ค่าตัวเลขสถิติ:' : 'Value:'} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>
+          <div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
         </div>
       `, {
         direction: 'top',
@@ -285,8 +284,8 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'จุดพิกัดระบาด')}</div>
-          <div>ความหนาแน่นเคส: <span class="text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'จุดพิกัดระบาด' : 'Outbreak Point'))}</div>
+          <div>${isTh ? 'ความหนาแน่นเคส:' : 'Case Density:'} <span class="text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
         </div>
       `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
 
@@ -325,9 +324,9 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? 'ตำแหน่งผู้ป่วย')}</div>
-          <div>จำนวนเคสในจุดนี้: <span class="text-blue-400 font-bold">${pt.value.toLocaleString()} เคส</span></div>
-          <div class="text-[10px] text-slate-400 mt-0.5">พิกัดจริง: ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
+          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'ตำแหน่งผู้ป่วย' : 'Case Location'))}</div>
+          <div>${isTh ? 'จำนวนเคสในจุดนี้:' : 'Cases:'} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()} ${isTh ? 'เคส' : 'cases'}</span></div>
+          <div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัดจริง:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
         </div>
       `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
 
@@ -381,8 +380,8 @@ export function mountPointLayer(): void {
       marker.bindTooltip(`
         <div class="p-1 text-slate-100 text-xs font-semibold">
           <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(t.label)}</div>
-          <div class="text-cyan-400 font-bold">จุดศูนย์กลางการระบาด (Weighted Centroid)</div>
-          <div class="text-[9px] text-slate-400 mt-0.5">พิกัด: ${t.centroid[0].toFixed(4)}, ${t.centroid[1].toFixed(4)}</div>
+          <div class="text-cyan-400 font-bold">${isTh ? 'จุดศูนย์กลางการระบาด (Weighted Centroid)' : 'Outbreak Center (Weighted Centroid)'}</div>
+          <div class="text-[9px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${t.centroid[0].toFixed(4)}, ${t.centroid[1].toFixed(4)}</div>
         </div>
       `, { sticky: true, className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
 

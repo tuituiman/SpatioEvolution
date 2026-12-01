@@ -409,7 +409,8 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
       }
     }
   })
-  return { dictionary: dict, periods: [{ key: STATIC_KEY, label: 'ข้อมูลทั้งหมด', date: new Date() }] }
+  const staticLabel = useAppStore.getState().language === 'en' ? 'All Data' : 'ข้อมูลทั้งหมด'
+  return { dictionary: dict, periods: [{ key: STATIC_KEY, label: staticLabel, date: new Date() }] }
 }
 
 /** 3. Helper to get value: ใช้รหัส (Code) เท่านั้นเพื่อความแม่นยำ 100% */

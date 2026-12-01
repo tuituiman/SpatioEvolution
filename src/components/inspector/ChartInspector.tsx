@@ -3,12 +3,13 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import type { ChartWidgetConfig } from '../../store/useAppStore'
 import { getDateModeLabel } from '../../utils/dateGrouping'
+import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
 
 const COLOR_PRESETS = ['#3b82f6', '#f59e0b', '#ef4444', '#22c55e', '#a855f7', '#06b6d4', '#f97316', '#ffffff']
 
-const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: string }> = ({ value, onChange, label }) => (
+const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: string; title?: string }> = ({ value, onChange, label, title = 'Custom color' }) => (
   <div className="space-y-1">
     <label className="text-[10px] font-semibold text-slate-400">{label}</label>
     <div className="flex gap-1.5 flex-wrap items-center">
@@ -18,7 +19,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: st
           className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-transparent hover:scale-105'}`} />
       ))}
       <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#000000'} onChange={e => onChange(e.target.value)}
-        className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title="เลือกสีเอง" />
+        className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title={title} />
     </div>
   </div>
 )
@@ -44,6 +45,8 @@ const CollapsibleSection: React.FC<{ title: string; children: React.ReactNode; d
 }
 
 export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const { widgetConfigs, setWidgetConfig, groupingMode, rawRows, isCumulative } = useAppStore()
   const config = (widgetConfigs[widgetId] ?? {}) as ChartWidgetConfig
   const setC = (patch: Partial<ChartWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
@@ -53,14 +56,14 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
   return (
     <div className="space-y-4 text-xs">
       {/* 1. Chart Style & Colors */}
-      <CollapsibleSection title="📊 รูปแบบและสีของกราฟ" defaultOpen={true}>
+      <CollapsibleSection title={isTh ? '📊 รูปแบบและสีของกราฟ' : '📊 Chart Type & Colors'} defaultOpen={true}>
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ประเภทกราฟ</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ประเภทกราฟ' : 'Chart Type'}</label>
           <div className="grid grid-cols-3 gap-1.5">
             {([
-              { id: 'bar', label: '📊 แท่ง' },
-              { id: 'line', label: '📈 เส้น' },
-              { id: 'area', label: '🏔 พื้นที่' },
+              { id: 'bar', label: isTh ? '📊 แท่ง' : '📊 Bar' },
+              { id: 'line', label: isTh ? '📈 เส้น' : '📈 Line' },
+              { id: 'area', label: isTh ? '🏔 พื้นที่' : '🏔 Area' },
             ] as const).map(opt => (
               <button key={opt.id} onClick={() => setC({ chartType: opt.id })}
                 className={`py-2 rounded text-[10px] font-bold transition-all cursor-pointer ${config.chartType === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
@@ -72,36 +75,36 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
 
         {isCumulative && (
           <div className="space-y-1 mt-2">
-            <label className="text-[10px] font-semibold text-slate-400">โหมดแสดงผล (ข้อมูลสะสม)</label>
+            <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'โหมดแสดงผล (ข้อมูลสะสม)' : 'Display Mode (Cumulative)'}</label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 onClick={() => setC({ cumulativeMode: 'cumulative' })}
                 className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.cumulativeMode ?? 'cumulative') === 'cumulative' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
               >
-                ∑ สะสม (ค่อยๆ สูงขึ้น)
+                {isTh ? '∑ สะสม (ค่อยๆ สูงขึ้น)' : '∑ Cumulative'}
               </button>
               <button
                 onClick={() => setC({ cumulativeMode: 'interval' })}
                 className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${config.cumulativeMode === 'interval' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
               >
-                รายช่วงเวลา
+                {isTh ? 'รายช่วงเวลา' : 'Per Period'}
               </button>
             </div>
           </div>
         )}
 
         <hr className="border-slate-800" />
-        <Swatch value={config.barColor ?? '#3b82f6'} onChange={v => setC({ barColor: v })} label="สีแท่ง/เส้นหลัก" />
-        <Swatch value={config.barActiveColor ?? '#f59e0b'} onChange={v => setC({ barActiveColor: v })} label="สีช่วงเวลาที่เลือก" />
-        <Swatch value={config.peakColor ?? '#ef4444'} onChange={v => setC({ peakColor: v })} label="สีจุดสูงสุด (Peak)" />
-        <Swatch value={config.gridColor ?? ''} onChange={v => setC({ gridColor: v })} label="สีเส้น Grid" />
+        <Swatch value={config.barColor ?? '#3b82f6'} onChange={v => setC({ barColor: v })} label={isTh ? 'สีแท่ง/เส้นหลัก' : 'Primary Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+        <Swatch value={config.barActiveColor ?? '#f59e0b'} onChange={v => setC({ barActiveColor: v })} label={isTh ? 'สีช่วงเวลาที่เลือก' : 'Active Period Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+        <Swatch value={config.peakColor ?? '#ef4444'} onChange={v => setC({ peakColor: v })} label={isTh ? 'สีจุดสูงสุด (Peak)' : 'Peak Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+        <Swatch value={config.gridColor ?? ''} onChange={v => setC({ gridColor: v })} label={isTh ? 'สีเส้น Grid' : 'Grid Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
 
         <hr className="border-slate-800" />
         <div className="space-y-2.5">
           {([
             { key: 'showGrid', label: 'Grid Lines', emoji: '📏' },
-            { key: 'showMaxMarker', label: 'จุดสูงสุด (MAX)', emoji: '🔺' },
-            { key: 'showNowMarker', label: 'เวลาปัจจุบัน (NOW)', emoji: '📍' },
+            { key: 'showMaxMarker', label: isTh ? 'จุดสูงสุด (MAX)' : 'Peak Marker (MAX)', emoji: '🔺' },
+            { key: 'showNowMarker', label: isTh ? 'เวลาปัจจุบัน (NOW)' : 'Current Time (NOW)', emoji: '📍' },
           ] as const).map(item => (
             <div key={item.key} className="flex items-center justify-between">
               <span className="text-[10px] font-semibold text-slate-400">{item.emoji} {item.label}</span>
@@ -118,25 +121,25 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
 
         {/* Global Grouping Mode info */}
         <div className="text-[9px] text-slate-500 bg-slate-900/60 rounded p-2 space-y-0.5 mt-2">
-          <div>🗓 การจัดกลุ่ม: <span className="text-slate-300">{getDateModeLabel(groupingMode)}</span></div>
-          <div className="opacity-60">→ เปลี่ยนได้จากหน้า Explorer</div>
+          <div>{isTh ? '🗓 การจัดกลุ่ม:' : '🗓 Grouping:'} <span className="text-slate-300">{getDateModeLabel(groupingMode, isTh)}</span></div>
+          <div className="opacity-60">{isTh ? '→ เปลี่ยนได้จากหน้า Explorer' : '→ Change in Explorer'}</div>
         </div>
       </CollapsibleSection>
 
       {/* 2. Background & Box */}
-      <CollapsibleSection title="🖼️ พื้นหลังและกรอบกราฟ" defaultOpen={false}>
-        <Swatch value={config.bgColor ?? 'transparent'} onChange={v => setC({ bgColor: v })} label="สีพื้นหลัง (Background)" />
+      <CollapsibleSection title={isTh ? '🖼️ พื้นหลังและกรอบกราฟ' : '🖼️ Background & Border'} defaultOpen={false}>
+        <Swatch value={config.bgColor ?? 'transparent'} onChange={v => setC({ bgColor: v })} label={isTh ? 'สีพื้นหลัง (Background)' : 'Background Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ความโปร่งใสพื้นหลัง: {config.bgOpacity ?? 1}</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ความโปร่งใสพื้นหลัง:' : 'Background Opacity:'} {config.bgOpacity ?? 1}</label>
           <input type="range" min={0} max={1} step={0.1} value={config.bgOpacity ?? 1}
             onChange={e => setC({ bgOpacity: Number(e.target.value) })}
             className="w-full accent-blue-500 cursor-pointer" />
         </div>
 
         <hr className="border-slate-800" />
-        <Swatch value={config.borderColor ?? 'transparent'} onChange={v => setC({ borderColor: v })} label="สีเส้นขอบ (Border)" />
+        <Swatch value={config.borderColor ?? 'transparent'} onChange={v => setC({ borderColor: v })} label={isTh ? 'สีเส้นขอบ (Border)' : 'Border Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ความหนาเส้นขอบ: {config.borderWidth ?? 0}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ความหนาเส้นขอบ:' : 'Border Width:'} {config.borderWidth ?? 0}px</label>
           <input type="range" min={0} max={10} value={config.borderWidth ?? 0}
             onChange={e => setC({ borderWidth: Number(e.target.value) })}
             className="w-full accent-blue-500 cursor-pointer" />
@@ -144,20 +147,20 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
       </CollapsibleSection>
 
       {/* 3. Chart Title */}
-      <CollapsibleSection title="📝 ชื่อแผนภูมิ" defaultOpen={false}>
+      <CollapsibleSection title={isTh ? '📝 ชื่อแผนภูมิ' : '📝 Chart Title'} defaultOpen={false}>
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ชื่อแผนภูมิ (ตรงกลางบน)</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ชื่อแผนภูมิ (ตรงกลางบน)' : 'Title (Top Center)'}</label>
           <input type="text" value={config.chartTitle ?? ''}
             onChange={e => setC({ chartTitle: e.target.value })}
-            placeholder="เช่น สถานการณ์โรค..."
+            placeholder={isTh ? 'เช่น สถานการณ์โรค...' : 'e.g. Epidemic Curve...'}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] focus:outline-none focus:border-blue-500" />
         </div>
 
         {config.chartTitle && (
           <div className="space-y-3 pt-2">
-            <Swatch value={config.chartTitleColor ?? ''} onChange={v => setC({ chartTitleColor: v })} label="สีชื่อแผนภูมิ" />
+            <Swatch value={config.chartTitleColor ?? ''} onChange={v => setC({ chartTitleColor: v })} label={isTh ? 'สีชื่อแผนภูมิ' : 'Title Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">ขนาดตัวอักษรชื่อ: {config.chartTitleFontSize ?? 11}px</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ขนาดตัวอักษรชื่อ:' : 'Title Font Size:'} {config.chartTitleFontSize ?? 11}px</label>
               <input type="range" min={8} max={24} value={config.chartTitleFontSize ?? 11}
                 onChange={e => setC({ chartTitleFontSize: Number(e.target.value) })}
                 className="w-full accent-blue-500 cursor-pointer" />
@@ -165,7 +168,7 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
 
             <hr className="border-slate-800" />
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">ระยะขอบบน (Padding Top): {config.paddingTop ?? 35}px</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ระยะขอบบน (Padding Top):' : 'Padding Top:'} {config.paddingTop ?? 35}px</label>
               <input type="range" min={10} max={100} value={config.paddingTop ?? 35}
                 onChange={e => setC({ paddingTop: Number(e.target.value) })}
                 className="w-full accent-indigo-500 cursor-pointer" />
@@ -175,29 +178,29 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
       </CollapsibleSection>
 
       {/* 4. Axes & Labels */}
-      <CollapsibleSection title="📐 แกนและป้ายกำกับ" defaultOpen={false}>
+      <CollapsibleSection title={isTh ? '📐 แกนและป้ายกำกับ' : '📐 Axes & Labels'} defaultOpen={false}>
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ชื่อแกน Y (จำนวน)</label>
-          <input type="text" value={config.yAxisLabel ?? 'จำนวนราย'}
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ชื่อแกน Y (จำนวน)' : 'Y-Axis Label'}</label>
+          <input type="text" value={config.yAxisLabel ?? (isTh ? 'จำนวนราย' : 'Cases')}
             onChange={e => setC({ yAxisLabel: e.target.value })}
-            placeholder="เช่น จำนวนราย, ผู้ป่วย..."
+            placeholder={isTh ? 'เช่น จำนวนราย, ผู้ป่วย...' : 'e.g. Cases, Count...'}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] focus:outline-none focus:border-blue-500" />
         </div>
 
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ชื่อแกน X (เวลา)</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ชื่อแกน X (เวลา)' : 'X-Axis Label'}</label>
           <input type="text" value={config.xAxisLabel ?? ''}
             onChange={e => setC({ xAxisLabel: e.target.value })}
-            placeholder="เช่น ช่วงเวลา, สัปดาห์..."
+            placeholder={isTh ? 'เช่น ช่วงเวลา, สัปดาห์...' : 'e.g. Period, Week...'}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] focus:outline-none focus:border-blue-500" />
         </div>
 
         <hr className="border-slate-800 my-2" />
 
-        <Swatch value={config.textColor ?? ''} onChange={v => setC({ textColor: v })} label="สีตัวอักษร (Text Color)" />
+        <Swatch value={config.textColor ?? ''} onChange={v => setC({ textColor: v })} label={isTh ? 'สีตัวอักษร (Text Color)' : 'Text Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
 
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ขนาดตัวอักษรแกน: {config.fontSize ?? 9}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ขนาดตัวอักษรแกน:' : 'Axis Font Size:'} {config.fontSize ?? 9}px</label>
           <input type="range" min={7} max={16} value={config.fontSize ?? 9}
             onChange={e => setC({ fontSize: Number(e.target.value) })}
             className="w-full accent-blue-500 cursor-pointer" />
@@ -206,14 +209,14 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
         <hr className="border-slate-800 my-2" />
 
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ระยะขอบซ้าย (Padding Left): {config.paddingLeft ?? 60}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ระยะขอบซ้าย (Padding Left):' : 'Padding Left:'} {config.paddingLeft ?? 60}px</label>
           <input type="range" min={20} max={150} value={config.paddingLeft ?? 60}
             onChange={e => setC({ paddingLeft: Number(e.target.value) })}
             className="w-full accent-indigo-500 cursor-pointer" />
         </div>
 
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ระยะขอบล่าง (Padding Bottom): {config.paddingBottom ?? 80}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ระยะขอบล่าง (Padding Bottom):' : 'Padding Bottom:'} {config.paddingBottom ?? 80}px</label>
           <input type="range" min={20} max={150} value={config.paddingBottom ?? 80}
             onChange={e => setC({ paddingBottom: Number(e.target.value) })}
             className="w-full accent-indigo-500 cursor-pointer" />
@@ -221,7 +224,9 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
       </CollapsibleSection>
 
       {!hasData && (
-        <p className="text-[10px] text-amber-400 text-center py-2">⚠️ ยังไม่มีข้อมูล — import ข้อมูลก่อนจากหน้า Explorer</p>
+        <p className="text-[10px] text-amber-400 text-center py-2">
+          {isTh ? '⚠️ ยังไม่มีข้อมูล — import ข้อมูลก่อนจากหน้า Explorer' : '⚠️ No data loaded — import data in Explorer first'}
+        </p>
       )}
     </div>
   )

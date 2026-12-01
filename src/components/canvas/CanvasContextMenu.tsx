@@ -31,12 +31,14 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
     onClose()
   }
 
+  const isTh = language === 'th'
+
   const menuItems = [
-    { type: 'map' as const, icon: Map, label: 'แผนที่สถิติ (Main Map)' },
-    { type: 'chart' as const, icon: BarChart2, label: 'กราฟ Epi-Curve' },
-    { type: 'title' as const, icon: Type, label: 'กล่องหัวข้อ (Title)' },
-    { type: 'legend' as const, icon: List, label: 'คำอธิบายสี (Legend)' },
-    { type: 'logo' as const, icon: ImageIcon, label: 'โลโก้หน่วยงาน (Logo)' },
+    { type: 'map' as const, icon: Map, label: isTh ? 'แผนที่สถิติ (Main Map)' : 'Main Map' },
+    { type: 'chart' as const, icon: BarChart2, label: isTh ? 'กราฟ Epi-Curve' : 'Epi-Curve Chart' },
+    { type: 'title' as const, icon: Type, label: isTh ? 'กล่องหัวข้อ (Title)' : 'Title Box' },
+    { type: 'legend' as const, icon: List, label: isTh ? 'คำอธิบายสี (Legend)' : 'Legend' },
+    { type: 'logo' as const, icon: ImageIcon, label: isTh ? 'โลโก้หน่วยงาน (Logo)' : 'Organization Logo' },
 
   ]
 
@@ -52,7 +54,7 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="bg-slate-800/80 px-4 py-2 border-b border-slate-700">
-        <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">เพิ่ม Object</span>
+        <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">{isTh ? 'เพิ่ม Object' : 'Add Object'}</span>
       </div>
       <div className="p-1.5 flex flex-col gap-0.5">
         {menuItems.map((item) => (

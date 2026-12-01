@@ -165,14 +165,17 @@ export interface PeriodBucket {
 
 const MONTHS_FULL = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 const MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const MONTHS_FULL_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTHS_SHORT_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function getPeriodLabel(date: Date, mode: DateMode, yearFormat: 'be' | 'ce' = 'be', language: 'th' | 'en' = 'th'): string {
   const year = yearFormat === 'be' ? getFullYearCE(date) + 543 : getFullYearCE(date);
+  const monthsFull = language === 'en' ? MONTHS_FULL_EN : MONTHS_FULL;
   switch (mode) {
-    case 'daily': return `${date.getDate()} ${MONTHS_FULL[date.getMonth()]} ${year}`;
+    case 'daily': return `${date.getDate()} ${monthsFull[date.getMonth()]} ${year}`;
     case 'weekly': return calcISOWeekBE(date, yearFormat);    // สัปดาห์ ISO ปี พ.ศ.
     case 'weekly_epi': return calcThaiEpiWeek(date, yearFormat).label;
-    case 'monthly': return `${MONTHS_FULL[date.getMonth()]} ${year}`;
+    case 'monthly': return `${monthsFull[date.getMonth()]} ${year}`;
     case 'quarterly': {
       const q = Math.floor(date.getMonth() / 3) + 1;
       if (language === 'th') {
@@ -198,7 +201,12 @@ export function getPeriodLabel(date: Date, mode: DateMode, yearFormat: 'be' | 'c
         return `Fiscal Q${fQuarter} (${displayYear})`;
       }
     }
-    case 'yearly': return yearFormat === 'be' ? `ปี พ.ศ. ${year}` : `Year ${year}`;
+    case 'yearly': {
+      if (language === 'en') {
+        return yearFormat === 'be' ? `B.E. ${year}` : `Year ${year}`;
+      }
+      return yearFormat === 'be' ? `ปี พ.ศ. ${year}` : `Year ${year}`;
+    }
     case 'yearly_fiscal': {
       const m = date.getMonth();
       const fYear = (m >= 9) ? getFullYearCE(date) + 1 : getFullYearCE(date);
@@ -212,7 +220,7 @@ export function getPeriodLabel(date: Date, mode: DateMode, yearFormat: 'be' | 'c
   }
 }
 
-export function getWeekRange(date: Date, type: 'iso' | 'epi'): string {
+export function getWeekRange(date: Date, type: 'iso' | 'epi', language: 'th' | 'en' = 'th'): string {
   const start = new Date(date); start.setHours(0, 0, 0, 0);
   if (type === 'epi') {
     start.setDate(start.getDate() - start.getDay());
@@ -222,7 +230,8 @@ export function getWeekRange(date: Date, type: 'iso' | 'epi'): string {
   }
   const end = new Date(start);
   end.setDate(start.getDate() + 6);
-  const fmt = (d: Date) => `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+  const monthsShort = language === 'en' ? MONTHS_SHORT_EN : MONTHS_SHORT;
+  const fmt = (d: Date) => `${d.getDate()} ${monthsShort[d.getMonth()]}`;
   return `${fmt(start)} - ${fmt(end)}`;
 }
 

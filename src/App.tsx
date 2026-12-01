@@ -26,7 +26,11 @@ export default function App() {
     // รับ event จาก persistence.ts เมื่อ storage quota เต็ม
     const handleStorageQuota = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      useAppStore.getState().notify('error', detail?.message || '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม')
+      const isTh = useAppStore.getState().language === 'th'
+      const msg = isTh
+        ? (detail?.messageTh || detail?.message || '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม')
+        : (detail?.messageEn || '⚠️ Storage quota exceeded')
+      useAppStore.getState().notify('error', msg)
     }
     window.addEventListener('spatio:storage-quota', handleStorageQuota)
     return () => window.removeEventListener('spatio:storage-quota', handleStorageQuota)

@@ -3,13 +3,14 @@ import { useAppStore } from '../../store/useAppStore'
 import type { MapWidgetConfig } from '../../store/useAppStore'
 import { Map, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react'
 import { fitToScope, getMap } from '../../map/mapController'
+import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
 
 const COLOR_PRESETS = ['#ffffff', '#ffeb3b', '#f97316', '#22c55e', '#06b6d4', '#a855f7', '#f43f5e']
 const STYLE_COLOR_PRESETS = ['#ffffff', '#f1f5f9', '#94a3b8', '#0f172a', '#ffeb3b', '#f97316', '#22c55e', '#06b6d4', '#a855f7', '#f43f5e']
 
-const Swatch: React.FC<{ value: string; onChange: (v: string) => void; presets?: string[] }> = ({ value, onChange, presets = STYLE_COLOR_PRESETS }) => (
+const Swatch: React.FC<{ value: string; onChange: (v: string) => void; presets?: string[]; title?: string }> = ({ value, onChange, presets = STYLE_COLOR_PRESETS, title = 'Custom color' }) => (
   <div className="flex gap-1.5 flex-wrap items-center">
     {presets.map(c => (
       <button key={c} onClick={() => onChange(c)}
@@ -17,7 +18,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; presets?:
         className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-slate-700 hover:scale-105'}`} />
     ))}
     <input type="color" value={value} onChange={e => onChange(e.target.value)}
-      className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title="เลือกสีเอง" />
+      className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title={title} />
   </div>
 )
 
@@ -42,6 +43,8 @@ const CollapsibleSection: React.FC<{ title: string; children: React.ReactNode; d
 }
 
 export const MapInspector: React.FC<Props> = ({ widgetId }) => {
+  const { language } = useTranslation()
+  const isTh = language === 'th'
   const {
     widgetConfigs, setWidgetConfig,
     mapLabelSource, setMapLabelSource,
@@ -69,15 +72,15 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
   return (
     <div className="space-y-4 text-xs">
       {/* ── Map Layout & Interaction Controls (Option 2, 3, 4) ── */}
-      <CollapsibleSection title="⚙️ การจัดวางและจัดสัดส่วน" defaultOpen={true}>
+      <CollapsibleSection title={isTh ? '⚙️ การจัดวางและจัดสัดส่วน' : '⚙️ Layout & Aspect Ratio'} defaultOpen={true}>
         {/* Lock Map Interaction */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
           <div className="space-y-0.5 pr-2">
-            <span className="text-[10px] font-semibold text-slate-400 block">🔒 ล็อกโหมดเลื่อน/ซูมแผนที่</span>
+            <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🔒 ล็อกโหมดเลื่อน/ซูมแผนที่' : '🔒 Lock Map Pan/Zoom'}</span>
             <span className="text-[8px] text-slate-500 block">
               {config.isLocked ?? true
-                ? 'ล็อกอยู่: ซูม/เลื่อนแผนที่ด้านในได้ปกติ'
-                : 'ปลดล็อก: คลิกพื้นที่แผนที่เพื่อลาก/ย่อขยายวัตถุ'}
+                ? (isTh ? 'ล็อกอยู่: ซูม/เลื่อนแผนที่ด้านในได้ปกติ' : 'Locked: pan/zoom inside map normally')
+                : (isTh ? 'ปลดล็อก: คลิกพื้นที่แผนที่เพื่อลาก/ย่อขยายวัตถุ' : 'Unlocked: drag/resize map widget box')}
             </span>
           </div>
           <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -90,8 +93,8 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
         {/* Lock Aspect Ratio */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
           <div className="space-y-0.5 pr-2">
-            <span className="text-[10px] font-semibold text-slate-400 block">📐 ล็อกอัตราส่วน กว้าง-ยาว</span>
-            <span className="text-[8px] text-slate-500 block">รักษาสัดส่วนกรอบแผนที่ไม่ให้เบี้ยวขณะปรับขนาด</span>
+            <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '📐 ล็อกอัตราส่วน กว้าง-ยาว' : '📐 Lock Aspect Ratio'}</span>
+            <span className="text-[8px] text-slate-500 block">{isTh ? 'รักษาสัดส่วนกรอบแผนที่ไม่ให้เบี้ยวขณะปรับขนาด' : 'Keep map container ratio while resizing'}</span>
           </div>
           <label className="relative inline-flex items-center cursor-pointer shrink-0">
             <input type="checkbox" checked={config.lockAspectRatio ?? false}
@@ -102,28 +105,28 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
 
         {/* Auto Fit Scope Viewport */}
         <div className="space-y-1.5 pt-1">
-          <label className="text-[10px] font-semibold text-slate-400 block">🎯 ซูมกึ่งกลางพื้นที่วิเคราะห์</label>
+          <label className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🎯 ซูมกึ่งกลางพื้นที่วิเคราะห์' : '🎯 Center Map on Scope'}</label>
           <button
             onClick={handleAutoFit}
             className="w-full py-2 bg-blue-950/40 hover:bg-blue-900/60 border border-blue-800/50 hover:border-blue-600/70 rounded-lg text-blue-400 hover:text-blue-300 text-[10px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
-            title="ซูมและจัดกึ่งกลางแผนที่ให้พอดีกับ Scope พื้นที่ที่กำลังเลือกวิเคราะห์อยู่"
+            title={isTh ? 'ซูมและจัดกึ่งกลางแผนที่ให้พอดีกับ Scope พื้นที่ที่กำลังเลือกวิเคราะห์อยู่' : 'Fit and center map to current active scope'}
           >
-            จัดแผนที่ให้พอดีขอบเขตวิเคราะห์
+            {isTh ? 'จัดแผนที่ให้พอดีขอบเขตวิเคราะห์' : 'Fit Map to Analysis Scope'}
           </button>
         </div>
       </CollapsibleSection>
 
       {/* ── Label Settings (export-specific overrides) ── */}
-      <CollapsibleSection title="🏷️ ป้ายกำกับบนแผนที่" defaultOpen={false}>
+      <CollapsibleSection title={isTh ? '🏷️ ป้ายกำกับบนแผนที่' : '🏷️ Map Labels'} defaultOpen={false}>
         {/* Label Source */}
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">แสดงป้าย</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'แสดงป้าย' : 'Label Content'}</label>
           <select value={mapLabelSource} onChange={e => setMapLabelSource(e.target.value as any)}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] cursor-pointer focus:outline-none">
-            <option value="none">ไม่แสดง</option>
-            <option value="name">ชื่อพื้นที่</option>
-            <option value="value">ค่าสถิติ</option>
-            <option value="name-value">ชื่อ + ค่าสถิติ</option>
+            <option value="none">{isTh ? 'ไม่แสดง' : 'None'}</option>
+            <option value="name">{isTh ? 'ชื่อพื้นที่' : 'Area Name'}</option>
+            <option value="value">{isTh ? 'ค่าสถิติ' : 'Value'}</option>
+            <option value="name-value">{isTh ? 'ชื่อ + ค่าสถิติ' : 'Name + Value'}</option>
           </select>
         </div>
 
@@ -132,31 +135,31 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
           <>
             {/* Label Name Level Override */}
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">ระดับชื่อพื้นที่บนป้าย</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ระดับชื่อพื้นที่บนป้าย' : 'Label Name Level'}</label>
               <select value={mapLabelNameLevel} onChange={e => setMapLabelNameLevel(e.target.value as any)}
                 className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] cursor-pointer focus:outline-none">
-                <option value="default">ตามระดับแผนที่ (Default)</option>
-                <option value="district">ระดับอำเภอ (District)</option>
-                <option value="province">ระดับจังหวัด (Province)</option>
+                <option value="default">{isTh ? 'ตามระดับแผนที่ (Default)' : 'Map Level (Default)'}</option>
+                <option value="district">{isTh ? 'ระดับอำเภอ (District)' : 'District Level'}</option>
+                <option value="province">{isTh ? 'ระดับจังหวัด (Province)' : 'Province Level'}</option>
               </select>
             </div>
             {/* Label Density Limit */}
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">การจำกัดป้ายกำกับ</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'การจำกัดป้ายกำกับ' : 'Label Filter'}</label>
               <select value={mapLabelLimit} onChange={e => setMapLabelLimit(e.target.value as any)}
                 className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] cursor-pointer focus:outline-none">
-                <option value="all">แสดงทั้งหมด</option>
-                <option value="top-5">แสดงเฉพาะ Top 5</option>
-                <option value="top-10">แสดงเฉพาะ Top 10</option>
-                <option value="top-20">แสดงเฉพาะ Top 20</option>
-                <option value="threshold">กำหนดเกณฑ์ขั้นต่ำ</option>
+                <option value="all">{isTh ? 'แสดงทั้งหมด' : 'Show All'}</option>
+                <option value="top-5">{isTh ? 'แสดงเฉพาะ Top 5' : 'Top 5 Only'}</option>
+                <option value="top-10">{isTh ? 'แสดงเฉพาะ Top 10' : 'Top 10 Only'}</option>
+                <option value="top-20">{isTh ? 'แสดงเฉพาะ Top 20' : 'Top 20 Only'}</option>
+                <option value="threshold">{isTh ? 'กำหนดเกณฑ์ขั้นต่ำ' : 'Minimum Threshold'}</option>
               </select>
             </div>
 
             {/* Threshold Input */}
             {mapLabelLimit === 'threshold' && (
               <div className="space-y-1">
-                <label className="text-[10px] font-semibold text-slate-400">เกณฑ์กรณีขั้นต่ำ (ราย)</label>
+                <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'เกณฑ์กรณีขั้นต่ำ (ราย)' : 'Minimum Value Threshold'}</label>
                 <input
                   type="number"
                   min={0}
@@ -168,7 +171,7 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
             )}
 
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">ขนาดตัวอักษร: {globalLabelStyle.fontSize}px</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ขนาดตัวอักษร:' : 'Font Size:'} {globalLabelStyle.fontSize}px</label>
               <input type="range" min={7} max={18} value={globalLabelStyle.fontSize}
                 onChange={e => updateGlobalLabelStyle({ fontSize: Number(e.target.value) })}
                 className="w-full accent-blue-500 cursor-pointer" />
@@ -176,13 +179,13 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
 
             {/* Label color */}
             <div className="space-y-1.5">
-              <label className="text-[10px] font-semibold text-slate-400">สีตัวอักษร</label>
-              <Swatch value={globalLabelStyle.color} onChange={v => updateGlobalLabelStyle({ color: v })} presets={COLOR_PRESETS} />
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'สีตัวอักษร' : 'Text Color'}</label>
+              <Swatch value={globalLabelStyle.color} onChange={v => updateGlobalLabelStyle({ color: v })} presets={COLOR_PRESETS} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
             </div>
 
             {/* Text Outline Thickness */}
             <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">ความหนาเส้นขอบอักษร: {globalLabelStyle.textStrokeWidth ?? 1.5}px</label>
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ความหนาเส้นขอบอักษร:' : 'Text Outline Width:'} {globalLabelStyle.textStrokeWidth ?? 1.5}px</label>
               <input type="range" min={0} max={4} step={0.5} value={globalLabelStyle.textStrokeWidth ?? 1.5}
                 onChange={e => updateGlobalLabelStyle({ textStrokeWidth: Number(e.target.value) })}
                 className="w-full accent-blue-500 cursor-pointer" />
@@ -190,15 +193,15 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
 
             {/* Text Outline Color */}
             <div className="space-y-1.5 pb-2 border-b border-slate-800/40">
-              <label className="text-[10px] font-semibold text-slate-400">สีเส้นขอบอักษร</label>
-              <Swatch value={globalLabelStyle.textStrokeColor ?? '#000000'} onChange={v => updateGlobalLabelStyle({ textStrokeColor: v })} presets={['#000000', ...COLOR_PRESETS]} />
+              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'สีเส้นขอบอักษร' : 'Text Outline Color'}</label>
+              <Swatch value={globalLabelStyle.textStrokeColor ?? '#000000'} onChange={v => updateGlobalLabelStyle({ textStrokeColor: v })} presets={['#000000', ...COLOR_PRESETS]} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
             </div>
 
             {/* Show Location Prefix */}
             <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
               <div className="space-y-0.5 pr-2">
-                <span className="text-[10px] font-semibold text-slate-400 block">🏷️ แสดงคำนำหน้าพื้นที่</span>
-                <span className="text-[8px] text-slate-500 block">เช่น "จังหวัดลำปาง" / "เมืองลำปาง"</span>
+                <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🏷️ แสดงคำนำหน้าพื้นที่' : '🏷️ Show Location Prefix'}</span>
+                <span className="text-[8px] text-slate-500 block">{isTh ? 'เช่น "จังหวัดลำปาง" / "เมืองลำปาง"' : 'e.g. Thai province/district prefix'}</span>
               </div>
               <label className="relative inline-flex items-center cursor-pointer shrink-0">
                 <input type="checkbox" checked={showLocationPrefix}
@@ -209,7 +212,7 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
 
             {/* Show callouts */}
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold text-slate-400">เส้นชี้เป้า (Callout)</span>
+              <span className="text-[10px] font-semibold text-slate-400">{isTh ? 'เส้นชี้เป้า (Callout)' : 'Callout Leader Lines'}</span>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input type="checkbox" checked={config.showLabelCallouts ?? true}
                   onChange={e => setC({ showLabelCallouts: e.target.checked })} className="sr-only peer" />
@@ -221,11 +224,11 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
       </CollapsibleSection>
 
       {/* ── Box Card Styling for Map Widget ── */}
-      <CollapsibleSection title="📦 กรอบและรูปเล่มแผนที่" defaultOpen={false}>
+      <CollapsibleSection title={isTh ? '📦 กรอบและรูปเล่มแผนที่' : '📦 Map Frame & Shadow'} defaultOpen={false}>
 
         {/* Border Radius */}
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">มุมโค้งกรอบแผนที่: {config.borderRadius ?? 12}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'มุมโค้งกรอบแผนที่:' : 'Border Radius:'} {config.borderRadius ?? 12}px</label>
           <input type="range" min={0} max={36} value={config.borderRadius ?? 12}
             onChange={e => setC({ borderRadius: Number(e.target.value) })}
             className="w-full accent-blue-500 cursor-pointer" />
@@ -233,7 +236,7 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
 
         {/* Border Width */}
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">ความหนาเส้นขอบ: {config.borderWidth ?? 0}px</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ความหนาเส้นขอบ:' : 'Border Width:'} {config.borderWidth ?? 0}px</label>
           <input type="range" min={0} max={6} value={config.borderWidth ?? 0}
             onChange={e => setC({ borderWidth: Number(e.target.value) })}
             className="w-full accent-blue-500 cursor-pointer" />
@@ -242,21 +245,21 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
         {/* Border Color */}
         {(config.borderWidth ?? 0) > 0 && (
           <div className="space-y-1.5">
-            <label className="text-[10px] font-semibold text-slate-400">สีเส้นขอบ</label>
-            <Swatch value={config.borderColor ?? '#334155'} onChange={v => setC({ borderColor: v })} />
+            <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'สีเส้นขอบ' : 'Border Color'}</label>
+            <Swatch value={config.borderColor ?? '#334155'} onChange={v => setC({ borderColor: v })} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
           </div>
         )}
 
         {/* Box Shadow */}
         <div className="space-y-1">
-          <label className="text-[10px] font-semibold text-slate-400">มิติและเงา (Shadow)</label>
+          <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'มิติและเงา (Shadow)' : 'Drop Shadow'}</label>
           <select value={config.boxShadow ?? 'none'} onChange={e => setC({ boxShadow: e.target.value as any })}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] cursor-pointer focus:outline-none">
-            <option value="none">ไม่มี (None)</option>
-            <option value="sm">บางเบา (Small)</option>
-            <option value="md">ปานกลาง (Medium)</option>
-            <option value="lg">เด่นชัด (Large)</option>
-            <option value="xl">เด่นชัดพิเศษ (Extra Large)</option>
+            <option value="none">{isTh ? 'ไม่มี (None)' : 'None'}</option>
+            <option value="sm">{isTh ? 'บางเบา (Small)' : 'Small'}</option>
+            <option value="md">{isTh ? 'ปานกลาง (Medium)' : 'Medium'}</option>
+            <option value="lg">{isTh ? 'เด่นชัด (Large)' : 'Large'}</option>
+            <option value="xl">{isTh ? 'เด่นชัดพิเศษ (Extra Large)' : 'Extra Large'}</option>
           </select>
         </div>
       </CollapsibleSection>

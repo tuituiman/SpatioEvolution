@@ -196,13 +196,17 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     console.warn('[VideoExport] Firefox detected — MP4/H.264 video export may have limited support. Chrome or Edge is recommended for best results.')
   }
 
+  const store = useAppStore.getState()
+  const isTh = store.language === 'th'
+
   if (!window.MediaRecorder) {
-    throw new Error('browser ของคุณไม่รองรับการส่งออกวิดีโอ กรุณาใช้ Chrome หรือ Edge เวอร์ชันล่าสุด')
+    throw new Error(isTh
+      ? 'browser ของคุณไม่รองรับการส่งออกวิดีโอ กรุณาใช้ Chrome หรือ Edge เวอร์ชันล่าสุด'
+      : 'Your browser does not support video export. Please use the latest Chrome or Edge.')
   }
 
-  const store = useAppStore.getState()
   const totalSteps = store.periods.length
-  if (totalSteps === 0) throw new Error('ไม่มีข้อมูลไทม์ไลน์ที่จะบันทึก')
+  if (totalSteps === 0) throw new Error(isTh ? 'ไม่มีข้อมูลไทม์ไลน์ที่จะบันทึก' : 'No timeline data to record')
 
   // Validate step indices
   const startIdx = Math.max(0, Math.min(startStepIndex, totalSteps - 1))
@@ -211,11 +215,9 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
 
   // ── Frame Limit Guard ──
   if (stepsToRecord > MAX_VIDEO_FRAMES) {
-    throw new Error(
-      `จำนวน frames (${stepsToRecord}) เกินขีดสูงสุด ${MAX_VIDEO_FRAMES} frames\n` +
-      `กรุณาลดช่วงเวลาที่ export หรือใช้ resolution ต่ำกว่า\n` +
-      `(เลือก start/end step ให้ห่างกันไม่เกิน ${MAX_VIDEO_FRAMES} ช่วง)`
-    )
+    throw new Error(isTh
+      ? `จำนวน frames (${stepsToRecord}) เกินขีดสูงสุด ${MAX_VIDEO_FRAMES} frames\nกรุณาลดช่วงเวลาที่ export หรือใช้ resolution ต่ำกว่า\n(เลือก start/end step ให้ห่างกันไม่เกิน ${MAX_VIDEO_FRAMES} ช่วง)`
+      : `Frame count (${stepsToRecord}) exceeds the maximum limit of ${MAX_VIDEO_FRAMES} frames.\nPlease shorten the export range or choose a lower resolution.`)
   }
 
   // ── Memory Estimation Warning ──
@@ -227,7 +229,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
   // Get map dimensions before mutating store
   const rect = element.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) {
-    throw new Error('พื้นที่ส่งออกมีขนาดเป็นศูนย์ (ไม่พบขนาดบนหน้าจอ)')
+    throw new Error(isTh ? 'พื้นที่ส่งออกมีขนาดเป็นศูนย์ (ไม่พบขนาดบนหน้าจอ)' : 'Export area has zero dimensions')
   }
 
   // Save current playback state so we can restore it later
@@ -310,7 +312,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     recordingCanvas.width = targetWidth
     recordingCanvas.height = targetHeight
     const ctx = recordingCanvas.getContext('2d')
-    if (!ctx) throw new Error('ไม่สามารถสร้าง Canvas Context 2D ได้')
+    if (!ctx) throw new Error(isTh ? 'ไม่สามารถสร้าง Canvas Context 2D ได้' : 'Could not create 2D Canvas Context')
 
     // Draw first frame immediately to avoid black screen startup
     if (capturedFrames.length > 0) {

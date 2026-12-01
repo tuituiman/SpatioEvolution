@@ -70,7 +70,7 @@ function getWorker(): Worker {
 // Explorer Component
 // ──────────────────────────────────────────
 export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
   const mapRef = useRef<HTMLDivElement>(null)
   const [geoLoaded, setGeoLoaded] = useState(false)
   const [showChart, setShowChart] = useState(false)
@@ -431,6 +431,20 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
               : await buildStaticDictionary(rows, mergedKeys)
 
             if (seq !== dictBuildSeqRef.current) return
+            useAppStore.setState({
+              currentStep: 0,
+              selectedPeriods: new Set<string>(),
+              lastClickedPeriod: null,
+              timelineStartKey: null,
+              timelineEndKey: null,
+              isPlaying: false,
+              labelCallouts: {},
+              selectedLabelId: null,
+              globalStats: null,
+              globalBreaks: [],
+            })
+            setGeoMode(isCoord ? 'coordinate' : 'admin')
+            setColorMode((!hasDate && !!mergedKeys.color) ? 'custom' : 'value')
             setDataKeys(guessedMapping)
             setRawRows(rows, {
               fileName: file.name,
@@ -449,10 +463,10 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
           }
         } else if (type === 'ERROR') { setLoading(false); notify('error', t('exp_load_failed', { msg: message })) }
       }
-      worker.postMessage({ type: 'LOAD', fileData: buf, fileName: file.name })
+      worker.postMessage({ type: 'LOAD', fileData: buf, fileName: file.name, language: useAppStore.getState().language })
     }
     reader.readAsArrayBuffer(file)
-  }, [setLoading, setRawRows, setDataKeys, setDictionary, setPeriods, notify, setIsMappingOpen, t])
+  }, [setLoading, setRawRows, setDataKeys, setDictionary, setPeriods, setGeoMode, setColorMode, notify, setIsMappingOpen, t])
 
   const period = periods[currentStep]
   const isStatic = periods.length === 1 && periods[0]?.key === STATIC_KEY
@@ -586,7 +600,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             </div>
 
             <div className="flex gap-1 justify-between items-center border-t border-spatio-border/20 pt-1.5">
-              <span className="text-[9px] text-spatio-muted font-bold pl-1 uppercase tracking-tight">พื้นหลังขาว</span>
+              <span className="text-[9px] text-spatio-muted font-bold pl-1 uppercase tracking-tight">{language === 'th' ? 'พื้นหลังขาว' : 'White Fill'}</span>
               <button
                 onClick={() => setShowZeroAreas(!showZeroAreas)}
                 className={clsx(
@@ -698,29 +712,31 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
           {(ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && periods.length > 0 && (
             <div className="spatio-glass p-1.5 border border-spatio-border/30 w-full">
               <div className="flex gap-1">
-                <select value={groupingMode} onChange={async (e) => {
-                  const newMode = e.target.value as any
-                  setGroupingMode(newMode)
-                  if (rawRows.length > 0) {
-                    const seq = ++dictBuildSeqRef.current
-                    setLoading(true, t('ana_running', { defaultValue: 'กำลังคำนวณใหม่...' }))
-                    try {
-                      const res = await buildDictionary(rawRows, dataKeys, newMode)
-                      if (seq !== dictBuildSeqRef.current) return
-                      setDictionary(res.dictionary); setPeriods(res.periods)
-                    } catch (err: any) {
-                      notify('error', t('exp_load_failed', { msg: err?.message || String(err) }))
-                    } finally {
-                      if (seq === dictBuildSeqRef.current) setLoading(false)
+                {!!dataKeys.date && (
+                  <select value={groupingMode} onChange={async (e) => {
+                    const newMode = e.target.value as any
+                    setGroupingMode(newMode)
+                    if (rawRows.length > 0 && dataKeys.date) {
+                      const seq = ++dictBuildSeqRef.current
+                      setLoading(true, t('ana_running', { defaultValue: 'กำลังคำนวณใหม่...' }))
+                      try {
+                        const res = await buildDictionary(rawRows, dataKeys, newMode)
+                        if (seq !== dictBuildSeqRef.current) return
+                        setDictionary(res.dictionary); setPeriods(res.periods)
+                      } catch (err: any) {
+                        notify('error', t('exp_load_failed', { msg: err?.message || String(err) }))
+                      } finally {
+                        if (seq === dictBuildSeqRef.current) setLoading(false)
+                      }
                     }
-                  }
-                }} className="flex-1 appearance-none rounded-md px-1.5 py-1 bg-spatio-surface border border-spatio-border text-[10px] text-spatio-text focus:outline-none cursor-pointer">
-                  {Object.entries(DATE_MODE_CONFIG).map(([value, config]) => (
-                    <option key={value} value={value}>{t(config.translationKey as any)}</option>
-                  ))}
-                </select>
+                  }} className="flex-1 appearance-none rounded-md px-1.5 py-1 bg-spatio-surface border border-spatio-border text-[10px] text-spatio-text focus:outline-none cursor-pointer">
+                    {Object.entries(DATE_MODE_CONFIG).map(([value, config]) => (
+                      <option key={value} value={value}>{t(config.translationKey as any)}</option>
+                    ))}
+                  </select>
+                )}
                 <button onClick={() => setIsCumulative(!isCumulative)}
-                  className={clsx('px-1.5 py-1 rounded-md text-[9px] font-bold border transition-all shrink-0 cursor-pointer text-center', isCumulative ? 'bg-spatio-primary border-spatio-primary text-white' : 'bg-spatio-surface border-spatio-border text-spatio-muted')}>
+                  className={clsx('px-1.5 py-1 rounded-md text-[9px] font-bold border transition-all cursor-pointer text-center', !dataKeys.date ? 'flex-1' : 'shrink-0', isCumulative ? 'bg-spatio-primary border-spatio-primary text-white' : 'bg-spatio-surface border-spatio-border text-spatio-muted')}>
                   Σ {t('exp_cumulative') === 'สะสม' ? 'สะสม' : 'Cum.'}
                 </button>
               </div>
@@ -851,7 +867,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                   </select>
                   {(groupingMode === 'weekly' || groupingMode === 'weekly_epi') && period && (
                     <div className="text-[10px] text-blue-500 dark:text-blue-400 leading-none pl-1">
-                      {getWeekRange(period.date, groupingMode === 'weekly_epi' ? 'epi' : 'iso')}
+                      {getWeekRange(period.date, groupingMode === 'weekly_epi' ? 'epi' : 'iso', language)}
                     </div>
                   )}
                   <div className="text-[9px] text-spatio-muted pl-1">
