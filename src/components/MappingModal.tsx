@@ -7,7 +7,8 @@ import { buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumul
 import {
   Upload, FileSpreadsheet, CheckCircle2, AlertCircle,
   RefreshCw, Download, ArrowRight, X, Sparkles,
-  MapPin, Activity, Users, Settings, Trash2
+  MapPin, Activity, Users, Settings, Trash2,
+  Rocket, FolderOpen
 } from 'lucide-react'
 let xlsxModule: any = null
 async function loadXlsx() {
@@ -631,7 +632,7 @@ export const MappingModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-[2000] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="bg-spatio-surface border border-spatio-border rounded-2xl shadow-2xl w-full max-w-5xl flex flex-col h-[85vh] overflow-hidden relative">
+      <div className="bg-spatio-surface border border-spatio-border rounded-2xl shadow-2xl w-full max-w-5xl flex flex-col h-[85vh] overflow-hidden relative isolate">
 
         {/* ── Modal Header ── */}
         <div className="px-6 py-4 border-b border-spatio-border flex justify-between items-start">
@@ -664,24 +665,26 @@ export const MappingModal: React.FC = () => {
                   <button
                     onClick={() => setUploadSubTab('new')}
                     className={clsx(
-                      'px-4 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer',
+                      'px-4 py-2 text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer',
                       uploadSubTab === 'new'
                         ? 'bg-blue-600 text-white shadow-md'
-                        : 'text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt'
+                        : 'text-spatio-muted hover:text-spatio-text hover:bg-black/5 dark:hover:bg-white/5'
                     )}
                   >
-                    {t('hub_new_import')}
+                    <Rocket size={13} className="shrink-0" />
+                    <span>{t('hub_new_import')}</span>
                   </button>
                   <button
                     onClick={() => setUploadSubTab('library')}
                     className={clsx(
-                      'px-4 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer',
+                      'px-4 py-2 text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer',
                       uploadSubTab === 'library'
                         ? 'bg-blue-600 text-white shadow-md'
-                        : 'text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt'
+                        : 'text-spatio-muted hover:text-spatio-text hover:bg-black/5 dark:hover:bg-white/5'
                     )}
                   >
-                    {t('hub_saved_library', { count: datasets.length })}
+                    <FolderOpen size={13} className="shrink-0" />
+                    <span>{t('hub_saved_library', { count: datasets.length })}</span>
                   </button>
                 </div>
                 {uploadSubTab === 'library' && (
