@@ -510,13 +510,13 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       {/* Control Panels */}
       <div className={clsx(
-        "absolute top-4 left-4 z-[1010] flex flex-col gap-2 w-[168px] transition-all duration-300",
+        "absolute top-4 left-4 z-[1010] flex flex-col gap-2 w-[216px] transition-all duration-300",
         isExportMode && "opacity-0 pointer-events-none -translate-x-12 scale-90"
       )}>
         {/* Collapsible Surrounding Control Panels */}
         <div className={clsx(
           "flex flex-col gap-2 transition-all duration-350 ease-out origin-top-left",
-          isZenMode ? "opacity-0 -translate-x-12 scale-90 pointer-events-none max-h-0 overflow-hidden" : "opacity-100 translate-x-0 scale-100 max-h-[80vh] overflow-y-auto"
+          isZenMode ? "opacity-0 -translate-x-12 scale-90 pointer-events-none max-h-0 overflow-hidden" : "opacity-100 translate-x-0 scale-100 max-h-[80vh] overflow-y-auto overflow-x-hidden"
         )}>
           {/* Header Buttons (Import / Manage Data) */}
           <div className="flex items-stretch shadow-md rounded-xl overflow-hidden border border-spatio-border/30 spatio-glass w-full shrink-0">
@@ -711,7 +711,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
           {(ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && periods.length > 0 && (
             <div className="spatio-glass p-1.5 border border-spatio-border/30 w-full">
-              <div className="flex gap-1">
+              <div className="flex items-center gap-1 min-w-0">
                 {!!dataKeys.date && (
                   <select value={groupingMode} onChange={async (e) => {
                     const newMode = e.target.value as any
@@ -729,14 +729,14 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                         if (seq === dictBuildSeqRef.current) setLoading(false)
                       }
                     }
-                  }} className="flex-1 appearance-none rounded-md px-1.5 py-1 bg-spatio-surface border border-spatio-border text-[10px] text-spatio-text focus:outline-none cursor-pointer">
+                  }} className="flex-1 min-w-0 w-full truncate appearance-none rounded-md px-1.5 py-1 bg-spatio-surface border border-spatio-border text-[10px] text-spatio-text focus:outline-none cursor-pointer">
                     {Object.entries(DATE_MODE_CONFIG).map(([value, config]) => (
                       <option key={value} value={value}>{t(config.translationKey as any)}</option>
                     ))}
                   </select>
                 )}
                 <button onClick={() => setIsCumulative(!isCumulative)}
-                  className={clsx('px-1.5 py-1 rounded-md text-[9px] font-bold border transition-all cursor-pointer text-center', !dataKeys.date ? 'flex-1' : 'shrink-0', isCumulative ? 'bg-spatio-primary border-spatio-primary text-white' : 'bg-spatio-surface border-spatio-border text-spatio-muted')}>
+                  className={clsx('px-1.5 py-1 rounded-md text-[9px] font-bold border transition-all cursor-pointer text-center whitespace-nowrap', !dataKeys.date ? 'flex-1' : 'shrink-0', isCumulative ? 'bg-spatio-primary border-spatio-primary text-white' : 'bg-spatio-surface border-spatio-border text-spatio-muted')}>
                   Σ {t('exp_cumulative') === 'สะสม' ? 'สะสม' : 'Cum.'}
                 </button>
               </div>
