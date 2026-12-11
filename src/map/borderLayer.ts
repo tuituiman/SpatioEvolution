@@ -156,6 +156,8 @@ export function destroyBorders(): void {
  */
 export function applyBorderScope(scopeProvinces: Set<string> | null, level: AppState['adminLevel']): void {
   _currentScopeProvinces = scopeProvinces
+    ? new Set(Array.from(scopeProvinces).map(p => cleanName(p)).filter(Boolean))
+    : null
   // สั่ง update ทันทีเพื่อให้ mask ทำงาน
   updateBorderVisibility(level)
 }

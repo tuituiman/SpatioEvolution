@@ -170,18 +170,18 @@ export function computeProvinceBounds(provinceName: string): L.LatLngBoundsExpre
 /** คำนวณ bounds ของอำเภอจาก registry */
 export function computeDistrictBounds(provinceName: string, districtName: string): L.LatLngBoundsExpression | null {
   const pName = cleanName(provinceName)
-  const dName = districtName // already cleaned/expanded
+  const dName = expandMueang(cleanName(districtName), pName)
 
   const features = registry.getFeatures('district')
-  const feature = features.find(f => {
+  const matching = features.filter(f => {
     const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
     const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
     const a = expandMueang(aRaw, p)
     return p === pName && a === dName
   })
-  if (!feature) return null
+  if (matching.length === 0) return null
 
-  const coords = extractCoords(feature.geometry)
+  const coords = matching.flatMap(f => extractCoords(f.geometry))
   const b = computeBoundsFromCoords(coords)
   if (!b) return null
   return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]
@@ -205,20 +205,20 @@ export function getDistrictsInProvince(provinceName: string): string[] {
 /** คำนวณ bounds ของตำบลจาก registry */
 export function computeSubdistrictBounds(provinceName: string, districtName: string, subdistrictName: string): L.LatLngBoundsExpression | null {
   const pName = cleanName(provinceName)
-  const dName = districtName
+  const dName = expandMueang(cleanName(districtName), pName)
   const tName = cleanName(subdistrictName)
 
   const features = registry.getFeatures('subdistrict')
-  const feature = features.find(f => {
+  const matching = features.filter(f => {
     const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
     const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
     const a = expandMueang(aRaw, p)
     const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? ''))
     return p === pName && a === dName && t === tName
   })
-  if (!feature) return null
+  if (matching.length === 0) return null
 
-  const coords = extractCoords(feature.geometry)
+  const coords = matching.flatMap(f => extractCoords(f.geometry))
   const b = computeBoundsFromCoords(coords)
   if (!b) return null
   return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]
@@ -227,7 +227,7 @@ export function computeSubdistrictBounds(provinceName: string, districtName: str
 /** ดึง list ตำบลทั้งหมดในอำเภอ ของจังหวัด จาก registry */
 export function getSubdistrictsInDistrict(provinceName: string, districtName: string): string[] {
   const pName = cleanName(provinceName)
-  const dName = districtName
+  const dName = expandMueang(cleanName(districtName), pName)
 
   const features = registry.getFeatures('subdistrict')
   const subdistricts = new Set<string>()
@@ -449,9 +449,10 @@ registry.onLoadCallbacks.push(() => {
 })
 
 function findProvinceFeature(pName: string): any | null {
+  const features = registry.getFeatures('province')
+  if (features.length === 0) return null
   if (_provFeatureCache.has(pName)) return _provFeatureCache.get(pName)!
 
-  const features = registry.getFeatures('province')
   for (const f of features) {
     const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
     if (p === pName) {
@@ -483,6 +484,8 @@ export function isPointInScope(
 
   // 0. กรองตามตำบล (Subdistrict) - เข้มงวดสูงสุด
   if (scope.province !== 'all' && scope.district !== 'all' && scope.subdistrict && scope.subdistrict !== 'all') {
+    const features = registry.getFeatures('subdistrict')
+    if (features.length === 0) return false
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
     const tName = cleanName(scope.subdistrict)
@@ -494,7 +497,6 @@ export function isPointInScope(
     }
 
     // fallback ค้นหาจาก features ตำบลทั้งหมดโดยตรง
-    const features = registry.getFeatures('subdistrict')
     const fallbackFeature = features.find(f => {
       const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
       const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
@@ -510,6 +512,8 @@ export function isPointInScope(
 
   // 1. กรองตามอำเภอ (District)
   if (scope.province !== 'all' && scope.district !== 'all') {
+    const features = registry.getFeatures('district')
+    if (features.length === 0) return false
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
     
@@ -520,7 +524,6 @@ export function isPointInScope(
     }
 
     // fallback ค้นหาจาก features อำเภอทั้งหมดโดยตรง
-    const features = registry.getFeatures('district')
     const fallbackFeature = features.find(f => {
       const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
       const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
@@ -535,6 +538,7 @@ export function isPointInScope(
 
   // 2. กรองตามจังหวัด (Province) — ค้นหาจาก province features โดยตรงเท่านั้น!
   if (scope.province !== 'all') {
+    if (registry.getFeatures('province').length === 0) return false
     const pName = cleanName(scope.province)
     const feature = findProvinceFeature(pName)
     if (feature) {

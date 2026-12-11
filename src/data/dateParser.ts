@@ -161,6 +161,7 @@ export interface PeriodBucket {
   key: string;
   label: string;
   date: Date;
+  labelMode?: DateMode | 'raw';
 }
 
 const MONTHS_FULL = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
@@ -321,12 +322,12 @@ export function generatePeriods(startDate: Date, endDate: Date, mode: DateMode, 
 function _validateDate(d: Date): Date | null {
   if (isNaN(d.getTime())) return null;
   // เช็คและซ่อมเฉพาะถ้าค่าปีถูกบันทึกมาตรงๆ เป็น พ.ศ. (ในแบบ CE context)
-  const yr = d.getFullYear();
-  if (yr > 2400) {
-    d.setFullYear(yr - 543);
+  let ceYear = getFullYearCE(d);
+  if (ceYear > 2400) {
+    setFullYearCE(d, ceYear - 543);
+    ceYear = getFullYearCE(d);
   }
   // ตรวจสอบและกรองปีที่กว้างเกินไป (เช่น พิมพ์ผิดเป็นปี 206 หรือ 2999)
-  const ceYear = getFullYearCE(d);
   if (ceYear < 1900 || ceYear > 2100) {
     return null;
   }
@@ -356,7 +357,9 @@ function _tryCompact(s: string): Date | null {
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   // แปลงปี พ.ศ. → ค.ศ. อัตโนมัติ
   if (y > 2400) y -= 543;
-  return _validateDate(createDateCE(y, mo - 1, d));
+  const dt = createDateCE(y, mo - 1, d);
+  if (getFullYearCE(dt) !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return _validateDate(dt);
 }
 
 function _tryYearStr(s: string): Date | null {
@@ -368,7 +371,7 @@ function _tryYearStr(s: string): Date | null {
 }
 
 function _tryISO(s: string): Date | null {
-  const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i);
   if (!m) return null;
   let y = parseInt(m[1]);
   const mo = parseInt(m[2]);
@@ -395,6 +398,7 @@ function _tryThai(s: string): Date | null {
 }
 
 function _tryNative(s: string): Date | null {
+  if (!/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i.test(s)) return null;
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : _validateDate(d);
 }
@@ -420,6 +424,7 @@ function _tryWeekStr(s: string): Date | null {
   } else {
     w = parseInt(m[1]);
   }
+  if (isNaN(w) || w < 1 || w > 53) return null;
   if (y > 2400) y -= 543;
   const d = createDateCE(y, 0, 4 + (w - 1) * 7);
   return _validateDate(d);
@@ -427,4 +432,53 @@ function _tryWeekStr(s: string): Date | null {
 
 function _localDateStr(d: Date): string {
   return `${getFullYearCE(d)}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface WideTimeHeaderInfo {
+  date: Date;
+  labelMode: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'raw';
+}
+
+/**
+ * ตรวจจับและแปลงชื่อคอลัมน์เวลาสำหรับ Wide Matrix อย่างเข้มงวด
+ * ป้องกันไม่ให้คอลัมน์ข้อความทั่วไป (เช่น "หมายเหตุ", "Station 1") ถูกตีความเป็นวันที่
+ */
+export function parseWideTimeHeader(col: string): WideTimeHeaderInfo | null {
+  const s = String(col || '').trim();
+  if (!s) return null;
+
+  // กรณีหัวคอลัมน์มีวงเล็บต่อท้าย เช่น "2026-05-01 (W01)" หรือ "01/05/2026 (W18)"
+  const parenMatch = s.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+  const candidate = parenMatch ? parenMatch[1].trim() : s;
+  const hasParenWeek = !!(parenMatch && /^W\d{1,2}$/i.test(parenMatch[2].trim()));
+
+  const dayDate =
+    _tryExcelSerial(candidate) ??
+    _tryISO(candidate) ??
+    _tryCompact(candidate) ??
+    _tryThai(candidate);
+  if (dayDate) {
+    return { date: dayDate, labelMode: hasParenWeek ? 'weekly' : 'daily' };
+  }
+
+  const monthDate = _tryMonthStr(candidate);
+  if (monthDate) {
+    return { date: monthDate, labelMode: 'monthly' };
+  }
+
+  const yearDate = _tryYearStr(candidate);
+  if (yearDate) {
+    return { date: yearDate, labelMode: 'yearly' };
+  }
+
+  const weekDate = _tryWeekStr(s) ?? (parenMatch ? _tryWeekStr(candidate) : null);
+  if (weekDate) {
+    return { date: weekDate, labelMode: 'raw' };
+  }
+
+  return null;
+}
+
+export function isValidWideTimeHeader(col: string): boolean {
+  return parseWideTimeHeader(col) !== null;
 }

@@ -66,7 +66,8 @@ export function mountBubbles(
     if (!centroid) return
 
     // 4. คำนวณขนาดและสร้าง Marker
-    const radius = Math.max(3, Math.sqrt(val / maxVal) * 20 * bubbleScale)
+    const safeRatio = (Number.isFinite(maxVal) && maxVal > 0 && Number.isFinite(val)) ? Math.max(0, val / maxVal) : 0
+    const radius = Math.max(3, Math.sqrt(safeRatio) * 20 * bubbleScale)
     
     // Use active breaks and palette to color the bubble
     const fillColor = getColor(val, activeBreaks, palette, customColors)

@@ -5,13 +5,15 @@ import { useAppStore } from '../../store/useAppStore'
 import type { CanvasWidget, MapWidgetConfig, ChartWidgetConfig, TitleWidgetConfig, LegendWidgetConfig, LogoWidgetConfig } from '../../store/useAppStore'
 import { EpiChart } from '../EpiChart'
 import { getMap } from '../../map/mapController'
+import type { PointShape } from '../../map/pointShapes'
+import { PointShapeIcon } from '../PointShapeIcon'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props {
   widget: CanvasWidget
   isSelected: boolean
   onSelect: () => void
-  bands: Array<{ color: string; label: string }>
+  bands: Array<{ color: string; label: string; shape?: PointShape }>
 }
 
 const hexToRgba = (hex: string, alpha: number) => {
@@ -386,7 +388,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                   </div>
                 ))}
               </div>
-            ) : colorMode === 'custom' ? (
+            ) : (bands.length === 0 && colorMode === 'custom') ? (
               <div className="flex items-center gap-1.5 py-0.5">
                 <div className="w-3.5 h-2.5 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
                 <span
@@ -406,7 +408,11 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                   const labelText = config.customLabels?.[i] || b.label
                   return (
                     <div key={i} className="flex items-center gap-1.5 py-0.5 font-sans">
-                      {renderSwatch(b.color, config.swatch)}
+                      {b.shape ? (
+                        <PointShapeIcon shape={b.shape} color={b.color} size={13} className="shrink-0" />
+                      ) : (
+                        renderSwatch(b.color, config.swatch)
+                      )}
                       <span
                         style={{
                           fontSize: `${config.labelFontSize ?? 10}px`,
@@ -498,7 +504,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
         top: `${widget.y}%`,
         width: `${widget.w}%`,
         height: `${widget.h}%`,
-        zIndex: isSelected ? 500 : widget.zIndex,
+        zIndex: widget.zIndex,
         borderRadius: widget.type === 'map'
           ? `${(widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.borderRadius ?? 12}px`
           : undefined,
@@ -510,12 +516,12 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
           : 'pointer-events-auto rounded-xl',
         isSelected
           ? widget.type === 'map'
-            ? 'border-2 border-blue-500 z-[500] shadow-[0_0_12px_rgba(59,130,246,0.35)] ring-1 ring-blue-500/20'
-            : 'border-2 border-blue-500 bg-blue-500/5 z-[500] shadow-[0_0_12px_rgba(59,130,246,0.35)] ring-1 ring-blue-500/20'
+            ? 'border-2 border-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.35)] ring-1 ring-blue-500/20'
+            : 'border-2 border-blue-500 bg-blue-500/5 shadow-[0_0_12px_rgba(59,130,246,0.35)] ring-1 ring-blue-500/20'
           : widget.type === 'map'
             ? 'border-transparent hover:border-slate-700/60 cursor-pointer'
             : 'border-transparent hover:border-slate-700/60 cursor-pointer',
-        canvasSettings.theme === 'dark' ? (widget.type !== 'map' && widget.type !== 'logo' && 'bg-slate-950/70') : (widget.type !== 'map' && widget.type !== 'logo' && 'bg-slate-100/90')
+        'bg-transparent'
       )}
       onPointerDown={widget.type !== 'map' || !isLocked ? handlePointerDownDrag : undefined}
       onClick={(e) => {
@@ -553,7 +559,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                 setIsWidgetInspectorOpen(true)
               }}
               onPointerDown={(e) => e.stopPropagation()} // Prevent drag on pointer down
-              className="settings-btn absolute -top-10 right-0 p-1.5 bg-slate-900 text-white rounded shadow-lg pointer-events-auto z-[200] hover:bg-slate-700 cursor-pointer no-export"
+              className="settings-btn absolute top-1.5 right-1.5 p-1.5 bg-slate-900 text-white rounded shadow-lg pointer-events-auto z-[200] hover:bg-slate-700 cursor-pointer no-export"
               title={isTh ? 'ตั้งค่า (Settings)' : 'Settings'}
             >
               <Settings size={14} />

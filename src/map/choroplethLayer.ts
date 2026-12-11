@@ -135,11 +135,12 @@ export function updateChoropleth(
     }
 
     // จัดการ Tooltip: ผูกเฉพาะเมื่อค่า/ภาษาเปลี่ยน เพื่อลด GC และ DOM churn ระหว่างเล่น Timeline
+    const hideValue = colorMode === 'custom' && !storeState.dataKeys.value && !!storeState.dataKeys.color
     const hasData = (val > 0) || !!directColor
-    const nextTooltipKey = (inScope && hasData) ? `${val}_${directColor ? 1 : 0}_${language}` : ''
+    const nextTooltipKey = (inScope && hasData) ? `${val}_${directColor ? 1 : 0}_${hideValue ? 1 : 0}_${language}` : ''
     if (l._lastTooltipKey !== nextTooltipKey) {
       if (nextTooltipKey) {
-        l.bindTooltip(makeTooltip(p, a, t, val, level), { sticky: true, className: 'spatio-tooltip', opacity: 1 })
+        l.bindTooltip(makeTooltip(p, a, t, val, level, hideValue), { sticky: true, className: 'spatio-tooltip', opacity: 1 })
       } else if (l._lastTooltipKey) {
         try { l.unbindTooltip() } catch { }
       }

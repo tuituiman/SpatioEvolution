@@ -44,6 +44,9 @@ class LocationResolver {
   private _provByName = new Map<string, string>()
   private _distByCompound = new Map<string, string>() // "pCode|aName" -> aCode
   private _subByCompound = new Map<string, string>()  // "aCode|tName" -> tCode
+  private _provEnByName = new Map<string, string>()
+  private _distEnByCompound = new Map<string, string>()
+  private _subEnByCompound = new Map<string, string>()
 
   private _codeToFull = new Map<string, ResolvedLocation>()
 
@@ -140,19 +143,23 @@ class LocationResolver {
   addEnglishName(code: string, nameEn: string): void {
     const info = this._codeToFull.get(code)
     if (info) {
+      const cleaned = cleanEnglishName(nameEn, code.length === 2 ? 'P' : code.length === 4 ? 'A' : 'T').toLowerCase()
       if (code.length === 2) {
         info.pNameEn = nameEn
+        if (cleaned) this._provEnByName.set(cleaned, code)
       } else if (code.length === 4) {
         info.aNameEn = nameEn
+        if (cleaned && info.pCode) this._distEnByCompound.set(`${info.pCode}|${cleaned}`, code)
       } else if (code.length === 6) {
         info.tNameEn = nameEn
+        if (cleaned && info.aCode) this._subEnByCompound.set(`${info.aCode}|${cleaned}`, code)
       }
     }
   }
 
   /** 
    * Resolve พื้นที่แบบ Hybrid (ฉลาดพิเศษ)
-   * รองรับ: ชื่อไทย, รหัสเต็ม (2,4,6 หลัก), หรือรหัสย่อย (2+2+2 หลัก)
+   * รองรับ: ชื่อไทย/อังกฤษ, รหัสเต็ม (2,4,6 หลัก), หรือรหัสย่อย (2+2+2 หลัก)
    */
   resolve(p: string, a: string, t: string): ResolvedLocation | null {
     if (!this._isReady) return null
@@ -169,7 +176,6 @@ class LocationResolver {
       const cleaned = cleanName(rawP)
       pCode = this._provByName.get(cleaned) || ''
       if (!pCode) {
-        // ลองค้นหาแบบ substring เผื่อชื่อสถานที่ครอบคลุมจังหวัด เช่น "สถานีเชียงใหม่" -> "เชียงใหม่"
         for (const [provName, code] of this._provByName.entries()) {
           if (cleaned.includes(provName)) {
             pCode = code
@@ -177,6 +183,22 @@ class LocationResolver {
           }
         }
       }
+      if (!pCode) {
+        const cleanedEn = cleanEnglishName(rawP, 'P').toLowerCase()
+        pCode = this._provEnByName.get(cleanedEn) || ''
+        if (!pCode && cleanedEn) {
+          for (const [provEn, code] of this._provEnByName.entries()) {
+            if (cleanedEn.includes(provEn)) {
+              pCode = code
+              break
+            }
+          }
+        }
+      }
+    } else if (/^\d{4}$/.test(rawA)) {
+      pCode = rawA.slice(0, 2)
+    } else if (/^\d{6}$/.test(rawT)) {
+      pCode = rawT.slice(0, 2)
     }
     if (!pCode) return null
 
@@ -188,7 +210,6 @@ class LocationResolver {
       aCode = pCode + rawA.padStart(2, '0') // รหัสย่อย 2 หลัก ต่อท้ายจังหวัด
     } else if (rawA) {
       aCode = this._distByCompound.get(`${pCode}|${cleanName(rawA)}`) || ''
-      // ลองแก้ปัญหา "อำเภอเมือง"
       if (!aCode) {
         const pInfo = this._codeToFull.get(pCode)
         if (pInfo) {
@@ -196,6 +217,17 @@ class LocationResolver {
           aCode = this._distByCompound.get(`${pCode}|${cleanName(mueangName)}`) || ''
         }
       }
+      if (!aCode) {
+        const cleanedEn = cleanEnglishName(rawA, 'A').toLowerCase()
+        aCode = this._distEnByCompound.get(`${pCode}|${cleanedEn}`) || ''
+        if (!aCode && cleanedEn.startsWith('mueang')) {
+          const pInfo = this._codeToFull.get(pCode)
+          const pEn = pInfo?.pNameEn ? cleanEnglishName(pInfo.pNameEn, 'P').toLowerCase() : ''
+          if (pEn) aCode = this._distEnByCompound.get(`${pCode}|mueang ${pEn}`) || ''
+        }
+      }
+    } else if (/^\d{6}$/.test(rawT)) {
+      aCode = rawT.slice(0, 4)
     }
 
     // 3. Resolve Subdistrict
@@ -206,6 +238,10 @@ class LocationResolver {
       tCode = aCode + rawT.padStart(2, '0') // รหัสย่อย 2 หลัก ต่อท้ายอำเภอ
     } else if (rawT && aCode) {
       tCode = this._subByCompound.get(`${aCode}|${cleanName(rawT)}`) || ''
+      if (!tCode) {
+        const cleanedEn = cleanEnglishName(rawT, 'T').toLowerCase()
+        tCode = this._subEnByCompound.get(`${aCode}|${cleanedEn}`) || ''
+      }
     }
 
     // คืนค่าระดับที่ลึกที่สุดที่หาเจอ

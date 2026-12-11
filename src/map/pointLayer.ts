@@ -4,15 +4,113 @@
  * สัมพันธ์กับมิติเวลารายวัน/สัปดาห์ (Timeline) และการสะสมความถี่
  */
 import L from 'leaflet'
-import { useAppStore } from '../store/useAppStore'
-import { parseDate, toDateKey } from '../data/dateParser'
+import { useAppStore, type DataKeys, type IngestionMode, type PeriodBucket } from '../store/useAppStore'
+import { parseDate, toDateKey, isValidWideTimeHeader } from '../data/dateParser'
 import { STATIC_KEY } from '../data/aggregator'
-import { PANES, COLOR_PALETTES, getMap, getColor } from './mapController'
+import { PANES, getMap, getColor } from './mapController'
 import { escapeHtml } from './layerUtils'
 import { isPointInScope } from '../data/healthZones'
+import { createPointMarker, isExplicitCssColor, POINT_SHAPES, type PointShape } from './pointShapes'
+
+export { isExplicitCssColor, POINT_SHAPES, type PointShape }
 
 // Module-level layer groups to keep track of Leaflet point overlays
 let _pointLayerGroup: L.LayerGroup | null = null
+
+export const POINT_CATEGORY_PALETTE = [
+  '#3b82f6', // Blue
+  '#ef4444', // Red
+  '#10b981', // Emerald
+  '#f59e0b', // Amber
+  '#8b5cf6', // Violet
+  '#ec4899', // Pink
+  '#06b6d4', // Cyan
+  '#84cc16', // Lime
+  '#f97316', // Orange
+  '#6366f1', // Indigo
+]
+
+export interface PointCategoryEntry {
+  label: string
+  color: string
+  shape: PointShape
+}
+
+export function isWideCoordinateDataset(
+  rawRows: Record<string, unknown>[],
+  dataKeys: DataKeys,
+  periods: PeriodBucket[],
+  ingestionMode: IngestionMode
+): boolean {
+  if (rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng || !!dataKeys.date) return false
+  if (ingestionMode === 'admin_static' || ingestionMode === 'coord_static') return false
+  if (periods.length === 1 && periods[0]?.key === STATIC_KEY) return false
+  const geoCols = new Set([
+    dataKeys.lat,
+    dataKeys.lng,
+    dataKeys.province,
+    dataKeys.district,
+    dataKeys.subdistrict,
+    dataKeys.color,
+    dataKeys.value,
+  ].filter(Boolean))
+  return Object.keys(rawRows[0] || {}).some(c => !geoCols.has(c) && isValidWideTimeHeader(c))
+}
+
+export function hasNumericPointValues(state: {
+  rawRows: Record<string, unknown>[]
+  dataKeys: DataKeys
+  periods: PeriodBucket[]
+  ingestionMode: IngestionMode
+}): boolean {
+  if (state.dataKeys.value) return true
+  return isWideCoordinateDataset(state.rawRows, state.dataKeys, state.periods, state.ingestionMode)
+}
+
+export function buildPointCategoryColorMap(rawColors: (string | undefined)[]): Map<string, string> {
+  const categories = new Set<string>()
+  rawColors.forEach(c => {
+    const s = (c || '').trim()
+    if (s && !isExplicitCssColor(s)) {
+      categories.add(s)
+    }
+  })
+  const sorted = Array.from(categories).sort((a, b) => a.localeCompare(b))
+  const map = new Map<string, string>()
+  sorted.forEach((cat, idx) => {
+    map.set(cat, POINT_CATEGORY_PALETTE[idx % POINT_CATEGORY_PALETTE.length])
+  })
+  return map
+}
+
+export function getPointCategoryEntries(
+  rawRows: Record<string, unknown>[],
+  dataKeys: DataKeys,
+  overrides?: Record<string, { color?: string; shape?: PointShape }>
+): PointCategoryEntry[] {
+  if (!dataKeys.color || rawRows.length === 0) return []
+  const categories = new Set<string>()
+  rawRows.forEach(r => {
+    const s = String(r[dataKeys.color] ?? '').trim()
+    if (s && !isExplicitCssColor(s)) {
+      categories.add(s)
+    }
+  })
+  const sorted = Array.from(categories).sort((a, b) => a.localeCompare(b))
+  return sorted.map((label, idx) => {
+    const ov = overrides?.[label]
+    return {
+      label,
+      color: ov?.color || POINT_CATEGORY_PALETTE[idx % POINT_CATEGORY_PALETTE.length],
+      shape: ov?.shape || POINT_SHAPES[idx % POINT_SHAPES.length],
+    }
+  })
+}
+
+export function getPointCategoryLegend(): PointCategoryEntry[] {
+  const { rawRows, dataKeys, pointCategoryStyles } = useAppStore.getState()
+  return getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
+}
 
 export interface PointRecord {
   lat: number
@@ -21,6 +119,7 @@ export interface PointRecord {
   label?: string
   dateKey?: string
   color?: string
+  category?: string
 }
 
 /** เคลียร์เลเยอร์จุดพิกัดทั้งหมดออกจากแผนที่ */
@@ -40,7 +139,7 @@ export function destroyPointLayer(): void {
  */
 export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointRecord[] {
   const store = useAppStore.getState()
-  const { rawRows, dataKeys, periods, currentStep, isCumulative, selectedPeriods, groupingMode, ingestionMode, scope, language } = store
+  const { rawRows, dataKeys, periods, currentStep, isCumulative, selectedPeriods, groupingMode, ingestionMode, scope, language, timelineStartKey } = store
   const isTh = language === 'th'
 
   if (rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) return []
@@ -59,25 +158,27 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
   } else if (isMultiSelect) {
     selectedPeriods.forEach(k => activeKeysSet.add(k))
   } else if (isCumulative && activePeriod) {
-    // สะสมตั้งแต่สเตทแรกถึงปัจจุบัน
-    periods.slice(0, currentStep + 1).forEach(p => activeKeysSet.add(p.key))
+    // สะสมตั้งแต่จุดเริ่มต้นช่วงเวลา (หรือสเตทแรก) ถึงปัจจุบัน
+    const rawStart = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+    const startIdx = rawStart >= 0 && rawStart <= currentStep ? rawStart : 0
+    periods.slice(startIdx, currentStep + 1).forEach(p => activeKeysSet.add(p.key))
   } else if (activePeriod) {
     activeKeysSet.add(activePeriod.key)
   }
 
   // แยกแยะรูปแบบข้อมูลอนุกรมเวลา
   // 1. แบบพิกัดคงที่-ค่าเปลี่ยน (Fixed points, changing values)
-  // หากไม่มีคอลัมน์วันที่ในไฟล์ หรือข้อมูลเป็นแบบ Wide Format (ไม่มีคอลัมน์วันที่เดี่ยว)
-  const isFixedStations = ingestionMode === 'admin_static' || !hasDateCol
+  // หากไม่มีคอลัมน์วันที่ในไฟล์ หรือข้อมูลเป็นแบบ Wide Format / Static
+  const isFixedStations = ingestionMode === 'admin_static' || ingestionMode === 'coord_static' || !hasDateCol
 
   if (isFixedStations) {
     // จัดกลุ่มหาจุดพิกัดคงที่
     const stationsMap = new Map<string, { lat: number; lng: number; label: string; vals: Record<string, number>; color?: string }>()
     
-    // ค้นหาคอลัมน์มิติเวลาในกรณี Wide format (คอลัมน์อื่นๆ ที่ไม่ใช่ lat, lng, value...)
-    const geoCols = [dataKeys.lat, dataKeys.lng, dataKeys.province, dataKeys.district, dataKeys.subdistrict, dataKeys.color, dataKeys.value].filter(Boolean) as string[]
-    const rawTimeCols = Object.keys(rawRows[0] || {}).filter(c => !geoCols.includes(c))
-    const isStaticMode = ingestionMode === 'admin_static' || (periods.length === 1 && periods[0]?.key === STATIC_KEY) || rawTimeCols.length === 0
+    // ค้นหาคอลัมน์มิติเวลาในกรณี Wide format (ตัดคอลัมน์ที่ไม่ใช่วันที่/สัปดาห์ออกอัตโนมัติ)
+    const geoCols = new Set([dataKeys.lat, dataKeys.lng, dataKeys.province, dataKeys.district, dataKeys.subdistrict, dataKeys.color, dataKeys.value].filter(Boolean))
+    const rawTimeCols = Object.keys(rawRows[0] || {}).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c))
+    const isStaticMode = ingestionMode === 'admin_static' || ingestionMode === 'coord_static' || (periods.length === 1 && periods[0]?.key === STATIC_KEY) || rawTimeCols.length === 0
     const timeCols = isStaticMode ? [] : rawTimeCols
 
     rawRows.forEach((row: any) => {
@@ -88,9 +189,12 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       // กรองพื้นที่นอกขอบเขตการดู (Bounding Box Check)
       if (!isPointInScope(lat, lng, scope)) return
 
-      const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
-      const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'สถานีตรวจวัด' : 'Station'))
-      const color = hasColorCol ? String(row[dataKeys.color] || '') : undefined
+      const rawColor = hasColorCol ? String(row[dataKeys.color] ?? '').trim() : ''
+      const key = rawColor
+        ? `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
+        : `${lat.toFixed(5)},${lng.toFixed(5)}`
+      const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดพิกัด' : 'Point'))
+      const color = rawColor || undefined
 
       if (!stationsMap.has(key)) {
         stationsMap.set(key, { lat, lng, label, vals: {}, color })
@@ -105,9 +209,13 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
           item.vals[col] = (item.vals[col] || 0) + (isNaN(val) ? 0 : val)
         })
       } else {
-        // Static: ค่าคงที่ปกติ
-        const val = hasValCol ? parseFloat(String(row[dataKeys.value] || '').replace(/,/g, '').trim()) : 1
-        item.vals['static'] = (item.vals['static'] || 0) + (isNaN(val) ? 0 : val)
+        // Static: ค่าคงที่ปกติ (ถ้าไม่มีคอลัมน์ value และมีสี/หมวดหมู่ให้ถือเป็น 1 จุด)
+        let val = 1
+        if (hasValCol) {
+          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+          val = isNaN(parsed) ? 0 : parsed
+        }
+        item.vals['static'] = (item.vals['static'] || 0) + val
       }
     })
 
@@ -118,10 +226,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       
       if (timeCols.length > 0) {
         // รวมยอดตามช่วงเวลาแอกทีฟ
-        // หัวคอลัมน์เวลานำมาจับคู่ตรงๆ
         timeCols.forEach(col => {
-          // เพื่อความยืดหยุ่น จับคู่รหัสสัปดาห์ตรงกับ Label หรือ Key
-          // ค้นหาช่วงเวลาที่ตรงกัน
           const matchedPeriod = periods.find(p => p.key === col || p.label === col)
           if (matchedPeriod && activeKeysSet.has(matchedPeriod.key)) {
             finalVal += station.vals[col] || 0
@@ -129,24 +234,28 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
             finalVal += station.vals[col] || 0
           }
         })
+        if (finalVal <= 0) return
       } else {
         finalVal = station.vals['static'] || 0
+        if (hasValCol && finalVal <= 0 && !station.color) return
       }
 
+      const category = (station.color && !isExplicitCssColor(station.color)) ? station.color : undefined
       slice.push({
         lat: station.lat,
         lng: station.lng,
         value: finalVal,
         label: station.label,
-        color: station.color
+        color: station.color,
+        category,
       })
     })
 
     return slice
   } else {
     // 2. แบบพิกัดเปลี่ยนตำแหน่งขยับย้ายที่ตามช่วงเวลา (Moving coordinates event-based)
-    // ทุกแถวมีพิกัด Lat, Lng และมีวันที่ระบุ
-    const slice: PointRecord[] = []
+    // ทุกแถวมีพิกัด Lat, Lng และมีวันที่ระบุ — รวมยอดจุดพิกัด/สีซ้ำกันในช่วงเวลาแอกทีฟ
+    const aggMap = new Map<string, PointRecord>()
 
     rawRows.forEach((row: any) => {
       const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
@@ -165,21 +274,38 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
 
       // กรองเฉพาะแถวข้อมูลที่ตรงกับช่วงเวลาแอกทีฟของ Timeline
       if (activeKeysSet.has(periodKey)) {
-        const val = hasValCol ? parseFloat(String(row[dataKeys.value] || '').replace(/,/g, '').trim()) : 1
-        const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดเสี่ยง' : 'Point'))
-        const color = hasColorCol ? String(row[dataKeys.color] || '') : undefined
+        let val = 1
+        if (hasValCol) {
+          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+          val = isNaN(parsed) ? 0 : parsed
+        }
+        const rawColor = hasColorCol ? String(row[dataKeys.color] ?? '').trim() : ''
+        const color = rawColor || undefined
+        if (hasValCol && val <= 0 && !color) return
 
-        slice.push({
-          lat,
-          lng,
-          value: isNaN(val) ? 1 : val,
-          label,
-          color
-        })
+        const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดพิกัด' : 'Point'))
+        const category = (color && !isExplicitCssColor(color)) ? color : undefined
+        const aggKey = rawColor
+          ? `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
+          : `${lat.toFixed(5)},${lng.toFixed(5)}`
+
+        const existing = aggMap.get(aggKey)
+        if (existing) {
+          existing.value += val
+        } else {
+          aggMap.set(aggKey, {
+            lat,
+            lng,
+            value: val,
+            label,
+            color,
+            category,
+          })
+        }
       }
     })
 
-    return slice
+    return Array.from(aggMap.values())
   }
 }
 
@@ -194,8 +320,24 @@ export function mountPointLayer(): void {
   destroyPointLayer()
 
   const store = useAppStore.getState()
-  const { pointStyle, palette, globalBreaks, colorMode, customColors, pointRadiusBuffer, language } = store
+  const {
+    pointStyle,
+    palette,
+    globalBreaks,
+    colorMode,
+    customColors,
+    pointRadiusBuffer,
+    language,
+    dataKeys,
+    rawRows,
+    periods,
+    ingestionMode,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    pointSize,
+  } = store
   const isTh = language === 'th'
+  const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
 
   const sliceData = getActiveCoordinatesSlice()
   if (sliceData.length === 0) return
@@ -203,45 +345,75 @@ export function mountPointLayer(): void {
   // สร้าง LayerGroup ใหม่ใส่ใน Bubble Pane (มี Z-index 450 อยู่หน้าขอบเขตพื้นที่)
   _pointLayerGroup = L.layerGroup([], { pane: PANES.BUBBLE.name })
 
-  const colors = COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd
-  
-  // หาช่วงค่าขอบเขตความกว้างตัวเลข (Breaks)
-  const values = sliceData.map(d => d.value).filter(v => v > 0)
   const breaks = globalBreaks.length > 0 ? globalBreaks : [1, 5, 10, 50, 100]
+  const categoryEntries = getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
+  const categoryMap = new Map(categoryEntries.map(e => [e.label, e]))
+
+  const resolvePointShape = (pt: PointRecord): PointShape => {
+    if (pt.category && (pointCategoryVisual === 'shape' || pointCategoryVisual === 'both')) {
+      return categoryMap.get(pt.category)?.shape ?? 'circle'
+    }
+    return 'circle'
+  }
+
+  const resolvePointColor = (pt: PointRecord, fallbackColor: string): string => {
+    if (pt.color && isExplicitCssColor(pt.color)) {
+      return pt.color
+    }
+    if (pt.category && (pointCategoryVisual === 'color' || pointCategoryVisual === 'both')) {
+      return categoryMap.get(pt.category)?.color ?? fallbackColor
+    }
+    if (hasNumericVal && pt.value > 0 && (colorMode === 'value' || pointCategoryVisual === 'shape')) {
+      return getColor(pt.value, breaks, palette, customColors)
+    }
+    return fallbackColor
+  }
+
+  const buildPointTooltip = (pt: PointRecord, densityMode = false): string => {
+    const title = escapeHtml(pt.label ?? (isTh ? 'จุดพิกัด' : 'Point'))
+    const catHtml = pt.category
+      ? `<div>${escapeHtml(dataKeys.color || (isTh ? 'หมวดหมู่' : 'Category'))}: <span class="text-emerald-400 font-bold">${escapeHtml(pt.category)}</span></div>`
+      : ''
+    const valLabel = densityMode
+      ? (isTh ? 'ความหนาแน่น:' : 'Density:')
+      : escapeHtml(dataKeys.value || (isTh ? 'ค่าตัวเลข:' : 'Value:'))
+    const valHtml = hasNumericVal
+      ? `<div>${valLabel} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>`
+      : ''
+    const coordsHtml = `<div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>`
+    return `
+      <div class="p-1 text-slate-100 text-xs font-semibold">
+        <div class="font-bold border-b border-slate-700 pb-1 mb-1">${title}</div>
+        ${catHtml}
+        ${valHtml}
+        ${coordsHtml}
+      </div>
+    `
+  }
 
   if (pointStyle === 'proportional') {
-    // ── 1. Proportional Proportional Circles (ขนาดวงกลมระบายสถิติ) ──
+    // ── 1. Proportional Markers (ขนาดแปรผันตามค่าสถิติ + รูปร่างตามหมวดหมู่) ──
     sliceData.forEach(pt => {
-      if (pt.value <= 0) return
+      if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
-      // คำนวณสี
-      const color = (colorMode === 'custom' && pt.color)
-        ? pt.color
-        : getColor(pt.value, breaks, palette, customColors)
+      const color = resolvePointColor(pt, '#3b82f6')
+      const shape = resolvePointShape(pt)
+      const baseRadius = Math.max(4, pointSize - 1)
+      const scaleFactor = Math.sqrt(Math.max(0, pt.value)) * 2.5
+      const radius = hasNumericVal ? Math.min(65, Math.max(baseRadius, baseRadius + scaleFactor)) : pointSize
 
-      // คำนวณรัศมี (แปรผันตามรากที่สองของค่าสถิติเพื่อความแม่นยำด้านพื้นที่วงกลม)
-      const baseRadius = 6
-      const scaleFactor = Math.sqrt(pt.value) * 2.5
-      const radius = Math.min(65, Math.max(6, baseRadius + scaleFactor))
-
-      const marker = L.circleMarker([pt.lat, pt.lng], {
+      const marker = createPointMarker([pt.lat, pt.lng], {
         pane: PANES.BUBBLE.name,
+        shape,
         radius,
         fillColor: color,
-        fillOpacity: 0.65,
+        fillOpacity: 0.7,
         color: '#ffffff',
         weight: 1.5,
         opacity: 0.9,
       })
 
-      // ติดตั้ง Tooltip สวยงาม
-      marker.bindTooltip(`
-        <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'จุดพิกัด' : 'Point'))}</div>
-          <div>${isTh ? 'ค่าตัวเลขสถิติ:' : 'Value:'} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>
-          <div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
-        </div>
-      `, {
+      marker.bindTooltip(buildPointTooltip(pt), {
         direction: 'top',
         className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm'
       })
@@ -265,36 +437,33 @@ export function mountPointLayer(): void {
     })
   } else if (pointStyle === 'heatmap') {
     // ── 2. Heatmap Density Layer (แผนที่ความร้อนแสดงจุดหนาแน่นระบาด) ──
-    // เราจะวาดวงกลมไล่ระดับเฉดสีโปร่งแสงและทับซ้อนกันแบบเบลอ เพื่อสร้างแผนที่ความร้อนที่เบาและทรงพลัง
     sliceData.forEach(pt => {
-      if (pt.value <= 0) return
+      if (hasNumericVal && pt.value <= 0) return
 
-      // รัศมีกระจายความร้อน
       const heatRadius = 2500 // 2.5 กิโลเมตร
-      
+      const heatColor = pt.color ? resolvePointColor(pt, '#ef4444') : '#ef4444'
+
       const marker = L.circle([pt.lat, pt.lng], {
         pane: PANES.BUBBLE.name,
         radius: heatRadius,
-        fillColor: '#ef4444', // สีแดงความร้อน
-        fillOpacity: Math.min(0.2, 0.02 * pt.value), // ยิ่งทับกันยิ่งแดงเข้ม
-        color: '#ef4444',
-        weight: 0, // ปิดเส้นขอบเพื่อเอฟเฟกต์เบลอทับซ้อน
+        fillColor: heatColor,
+        fillOpacity: Math.min(0.2, 0.02 * Math.max(1, pt.value)),
+        color: heatColor,
+        weight: 0,
         opacity: 0
       })
 
-      marker.bindTooltip(`
-        <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'จุดพิกัดระบาด' : 'Outbreak Point'))}</div>
-          <div>${isTh ? 'ความหนาแน่นเคส:' : 'Case Density:'} <span class="text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
-        </div>
-      `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
+      marker.bindTooltip(buildPointTooltip(pt, true), {
+        direction: 'top',
+        className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2'
+      })
 
       _pointLayerGroup!.addLayer(marker)
     })
 
     // ใส่พิกัดจุดเล็กตรงกลางไว้ชี้ตำแหน่งจริงด้วย
     sliceData.forEach(pt => {
-      if (pt.value <= 0) return
+      if (hasNumericVal && pt.value <= 0) return
       const marker = L.circleMarker([pt.lat, pt.lng], {
         pane: PANES.BUBBLE.name,
         radius: 3,
@@ -306,38 +475,37 @@ export function mountPointLayer(): void {
       _pointLayerGroup!.addLayer(marker)
     })
   } else {
-    // ── 3. Marker Clusters / Circle Groups (กลุ่มหมุดอัจฉริยะ) ──
-    // พล็อตหมุดทรงพรีเมียมเรเดียลปักตำแหน่ง
+    // ── 3. Point Markers (รองรับสีและรูปร่างตามหมวดหมู่ / Hex / ค่าสถิติ) ──
     sliceData.forEach(pt => {
-      if (pt.value <= 0) return
+      if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
-      // รัศมีขนาดกะทัดรัด
-      const marker = L.circleMarker([pt.lat, pt.lng], {
+      const fillColor = resolvePointColor(pt, '#3b82f6')
+      const shape = resolvePointShape(pt)
+
+      const marker = createPointMarker([pt.lat, pt.lng], {
         pane: PANES.BUBBLE.name,
-        radius: 8,
-        fillColor: '#3b82f6', // สีน้ำเงิน
-        fillOpacity: 0.8,
+        shape,
+        radius: pointSize,
+        fillColor,
+        fillOpacity: 0.85,
         color: '#ffffff',
-        weight: 2,
+        weight: 1.5,
         opacity: 1
       })
 
-      marker.bindTooltip(`
-        <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(pt.label ?? (isTh ? 'ตำแหน่งผู้ป่วย' : 'Case Location'))}</div>
-          <div>${isTh ? 'จำนวนเคสในจุดนี้:' : 'Cases:'} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()} ${isTh ? 'เคส' : 'cases'}</span></div>
-          <div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัดจริง:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
-        </div>
-      `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
+      marker.bindTooltip(buildPointTooltip(pt), {
+        direction: 'top',
+        className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2'
+      })
 
       // ── Draw Faded Community Radius Circle (in meters) ──
       if (pointRadiusBuffer > 0) {
         const bufferCircle = L.circle([pt.lat, pt.lng], {
           pane: PANES.BUBBLE.name,
           radius: pointRadiusBuffer,
-          fillColor: '#3b82f6',
+          fillColor,
           fillOpacity: 0.15,
-          color: '#3b82f6',
+          color: fillColor,
           weight: 1,
           opacity: 0.4,
           dashArray: '4, 4'

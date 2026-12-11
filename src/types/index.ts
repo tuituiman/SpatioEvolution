@@ -48,6 +48,7 @@ export interface DatasetMeta {
   rowCount: number
   keys: DataKeys
   loadedAt: Date
+  flowType?: 'static' | 'dynamic' | 'linelist'
   fileBytes?: Uint8Array
   sheetNames?: string[]
   selectedSheet?: string

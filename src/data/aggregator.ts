@@ -2,7 +2,8 @@ import { cleanName, expandMueang, findProvinceInProps, PROVINCE_CODE_MAP } from 
 import { getProvincesInZone, isPointInScope, resolveLocationByCoordinates } from './healthZones'
 import { registry } from './registry'
 import { locationResolver } from './locationResolver'
-import { parseDate, toDateKey, getPeriodLabel, generatePeriods, getFullYearCE, createDateCE, type DateMode, type PeriodBucket } from './dateParser'
+import { parseDate, toDateKey, getPeriodLabel, generatePeriods, parseWideTimeHeader, isValidWideTimeHeader, getFullYearCE, createDateCE, type DateMode, type PeriodBucket } from './dateParser'
+import { isExplicitCssColor } from '../map/pointShapes'
 import { useAppStore } from '../store/useAppStore'
 import { type DateDictionary } from '../types'
 
@@ -11,10 +12,10 @@ export const STATIC_KEY = '__static__'
 /** ดึงกุญแจสถานที่แบบใหม่: ใช้รหัสมาตรฐานจาก LocationResolver */
 export function getLocKeys(props: any, level: 'province' | 'district' | 'subdistrict') {
   const language = useAppStore.getState().language
-  const cacheKey = `_spatioKeys_${language}`
+  const cacheKey = `_spatioKeys_${language}_${level}_${registry.version}`
 
   // 1. ถ้าเคยแกะแล้ว (Cache) ให้คืนค่าทันที
-  if (props[cacheKey] && props._spatioKeysLevel === level) {
+  if (props[cacheKey]) {
     return props[cacheKey]
   }
 
@@ -68,7 +69,6 @@ export function getLocKeys(props: any, level: 'province' | 'district' | 'subdist
   // 2. ฝัง Cache ไว้ในตัวข้อมูลเลย
   try {
     props[cacheKey] = result
-    props._spatioKeysLevel = level
   } catch { /* ignore */ }
 
   return result
@@ -132,7 +132,10 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
     const rawA = String(row[keys.district] || '')
     const rawT = String(row[keys.subdistrict] || '')
     
-    let val = 1
+    const isCoordDataset = !!(keys.lat && keys.lng)
+    const rawColor = keys.color ? String(row[keys.color] ?? '').trim() : ''
+    const hasExplicitColor = !!(rawColor && isExplicitCssColor(rawColor))
+    let val = (!isCoordDataset && keys.color && hasExplicitColor) ? 0 : 1
     if (keys.value) {
       const rawVal = row[keys.value]
       if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
@@ -171,7 +174,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
       }
     }
 
-    if (val <= 0 && !(keys.color && row[keys.color])) return
+    if (val <= 0 && !hasExplicitColor) return
 
     if (!dict[key]) dict[key] = {}
     if (!dict[key][pKey]) dict[key][pKey] = { _total: 0, districts: {} }
@@ -187,7 +190,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
 
     if (keys.color && row[keys.color]) {
       const colorVal = String(row[keys.color]).trim()
-      if (colorVal) {
+      if (colorVal && isExplicitCssColor(colorVal)) {
         dict[key][pKey].color = colorVal
         if (aKey && dict[key][pKey].districts[aKey]) {
           dict[key][pKey].districts[aKey].color = colorVal
@@ -229,33 +232,18 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
     ])
   }
 
-  // Parse time headers first
+  // Parse time headers strictly — คอลัมน์แปลกปลอมที่ไม่ใช่วันที่/สัปดาห์จะถูกตัดทิ้งอัตโนมัติ
+  const yearFormat = useAppStore.getState().yearFormat || 'ce'
+  const language = useAppStore.getState().language || 'th'
+  const validTimeCols: string[] = []
   timeCols.forEach(col => {
-    // Try parsing as standard date
-    const d = parseDate(col)
-    if (d && !isNaN(d.getTime())) {
-      const key = toDateKey(d, 'weekly')
-      const yearFormat = useAppStore.getState().yearFormat || 'ce'
-      const language = useAppStore.getState().language || 'th'
-      const label = getPeriodLabel(d, 'weekly', yearFormat, language)
-      periodsMap.set(col, { key: col, label, date: d })
-    } else {
-      // Handle week formatting W01, 2026-W05, 2567-W05
-      const mWeek = col.match(/(\d{4})[-_]W(\d{1,2})/i) || col.match(/W(\d{1,2})/i)
-      let y = getFullYearCE(new Date())
-      let w = 1
-      if (mWeek) {
-        if (mWeek.length === 3) {
-          y = parseInt(mWeek[1])
-          w = parseInt(mWeek[2])
-        } else {
-          w = parseInt(mWeek[1])
-        }
-      }
-      if (y > 2400) y -= 543
-      const date = createDateCE(y, 0, 4 + (w - 1) * 7)
-      periodsMap.set(col, { key: col, label: col, date })
-    }
+    const parsed = parseWideTimeHeader(col)
+    if (!parsed) return
+    validTimeCols.push(col)
+    const label = parsed.labelMode !== 'raw'
+      ? getPeriodLabel(parsed.date, parsed.labelMode, yearFormat, language)
+      : col
+    periodsMap.set(col, { key: col, label, date: parsed.date, labelMode: parsed.labelMode })
   })
 
   rows.forEach(row => {
@@ -291,7 +279,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
       }
     }
 
-    timeCols.forEach(col => {
+    validTimeCols.forEach(col => {
       const bucket = periodsMap.get(col)
       if (!bucket) return
       const key = bucket.key
@@ -341,7 +329,10 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
     const rawA = String(row[keys.district] || '')
     const rawT = String(row[keys.subdistrict] || '')
     
-    let val = 1
+    const isCoordDataset = !!(keys.lat && keys.lng)
+    const rawColor = keys.color ? String(row[keys.color] ?? '').trim() : ''
+    const hasExplicitColor = !!(rawColor && isExplicitCssColor(rawColor))
+    let val = (!isCoordDataset && keys.color && hasExplicitColor) ? 0 : 1
     if (keys.value) {
       const rawVal = row[keys.value]
       if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
@@ -380,7 +371,7 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
       }
     }
 
-    if (val <= 0 && !(keys.color && row[keys.color])) return
+    if (val <= 0 && !hasExplicitColor) return
 
     if (!dict[STATIC_KEY][pKey]) dict[STATIC_KEY][pKey] = { _total: 0, districts: {} }
     dict[STATIC_KEY][pKey]._total += val
@@ -395,7 +386,7 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
 
     if (keys.color && row[keys.color]) {
       const colorVal = String(row[keys.color]).trim()
-      if (colorVal) {
+      if (colorVal && isExplicitCssColor(colorVal)) {
         dict[STATIC_KEY][pKey].color = colorVal
         if (aKey && dict[STATIC_KEY][pKey].districts[aKey]) {
           dict[STATIC_KEY][pKey].districts[aKey].color = colorVal
@@ -482,7 +473,7 @@ function escapeHtmlInline(str: string): string {
 }
 
 /** สร้างเนื้อหา Tooltip มาตรฐาน */
-export function makeTooltip(p: string, a: string, t: string, val: number, level: string): string {
+export function makeTooltip(p: string, a: string, t: string, val: number, level: string, hideValue: boolean = false): string {
   const language = useAppStore.getState().language
   
   let title = ''
@@ -497,6 +488,14 @@ export function makeTooltip(p: string, a: string, t: string, val: number, level:
     title = `จ.${cp}`
     if (level === 'district') title = `อ.${ca}, ${title}`
     if (level === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
+  }
+
+  if (hideValue) {
+    return `
+      <div class="flex flex-col gap-1 font-sans">
+        <div class="font-bold text-spatio-text">${escapeHtmlInline(title)}</div>
+      </div>
+    `
   }
 
   return `
@@ -529,18 +528,20 @@ let _cumulativeCache = new WeakMap<DateDictionary, Map<string, any>>()
 export function clearCumulativeCache() { _cumulativeCache = new WeakMap<DateDictionary, Map<string, any>>() }
 
 /** 4. Accumulate data (พร้อมระบบ Memoization เพื่อความเร็วสูง) */
-export function buildCumulativeSlice(dict: DateDictionary, periods: PeriodBucket[], stepIndex: number) {
+export function buildCumulativeSlice(dict: DateDictionary, periods: PeriodBucket[], stepIndex: number, startIndex: number = 0) {
   if (stepIndex < 0 || !periods[stepIndex]) {
     return { '__cumulative__': {} }
   }
+  const safeStart = Math.max(0, Math.min(startIndex, stepIndex))
 
-  // สร้าง Unique Key สำหรับการ Cache (อ้างอิงจากรหัสเวลาเริ่มต้น-ปัจจุบัน และจำนวน Period)
-  const cacheKey = `${periods[0]?.key ?? ''}_${periods[stepIndex].key}_${periods.length}`
+  // สร้าง Unique Key สำหรับการ Cache (อ้างอิงจากช่วงเวลาที่เลือกทั้งหมด เพื่อป้องกันการชนกันของ Subset)
+  const slicedKeys = periods.slice(safeStart, stepIndex + 1).map(p => p.key).join('|')
+  const cacheKey = `${slicedKeys}__${periods.length}`
   let dictCache = _cumulativeCache.get(dict)
   if (dictCache?.has(cacheKey)) return dictCache.get(cacheKey)
 
   const merged: any = {}
-  for (let i = 0; i <= stepIndex; i++) {
+  for (let i = safeStart; i <= stepIndex; i++) {
     const p = periods[i]
     const slice = dict[p.key] || {}
     for (const [pk, pData] of Object.entries(slice)) {
@@ -622,6 +623,177 @@ export function calculateGlobalStats(
   let gMax = 0
   let gPeak = { value: 0, location: '—', date: '—' }
 
+  // ── โหมดจุดพิกัด: คำนวณสถิติและ Breaks จากค่ารายจุดจริง ไม่ใช้ยอดรวมระดับอำเภอ/จังหวัด ──
+  if (geoMode === 'coordinate' && rawRows && rawRows.length > 0 && dataKeys?.lat && dataKeys?.lng) {
+    const hasDateCol = !!dataKeys.date
+    const hasValCol = !!dataKeys.value
+    const isStatic = periods.length === 1 && periods[0]?.key === STATIC_KEY
+    const geoCols = new Set(
+      [
+        dataKeys.lat,
+        dataKeys.lng,
+        dataKeys.province,
+        dataKeys.district,
+        dataKeys.subdistrict,
+        dataKeys.color,
+        dataKeys.value,
+      ].filter(Boolean)
+    )
+    const wideTimeCols = !hasDateCol && !isStatic
+      ? Object.keys(rawRows[0] || {}).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c))
+      : []
+    const isWide = wideTimeCols.length > 0
+
+    const periodKeySet = new Set(periods.map(p => p.key))
+    const periodLabelByKey = new Map(periods.map(p => [p.key, p.label]))
+    const lastPeriodLabel = periods[periods.length - 1]?.label || '—'
+    const modeToUse: DateMode = groupingMode || 'weekly'
+
+    const recordValue = (val: number, locLabel: string, dateLabel: string) => {
+      if (val <= 0) return
+      allValues.push(val)
+      if (val > gMax) {
+        gMax = val
+        gPeak = { value: val, location: locLabel, date: dateLabel }
+      }
+    }
+
+    if (isWide) {
+      const matchedCols = wideTimeCols
+        .map(col => {
+          const matched = periods.find(p => p.key === col || p.label === col)
+          const pKey = matched ? matched.key : col
+          return periodKeySet.has(pKey)
+            ? { col, label: matched?.label || periodLabelByKey.get(pKey) || col }
+            : null
+        })
+        .filter((x): x is { col: string; label: string } => x !== null)
+
+      const stationCumMap = isCumulative ? new Map<string, { val: number; label: string }>() : null
+      const stationPerColMap = !isCumulative ? new Map<string, { label: string; cols: Map<string, { val: number; label: string }> }>() : null
+
+      rawRows.forEach(row => {
+        const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
+        const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
+        if (isNaN(lat) || isNaN(lng) || !isPointInScope(lat, lng, scope)) return
+
+        const stationKey = `${lat.toFixed(5)},${lng.toFixed(5)}`
+        const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
+        if (stationCumMap) {
+          let sum = 0
+          matchedCols.forEach(({ col }) => {
+            const parsed = parseFloat(String(row[col] ?? '').replace(/,/g, '').trim())
+            if (!isNaN(parsed) && parsed > 0) sum += parsed
+          })
+          if (sum > 0) {
+            const prev = stationCumMap.get(stationKey)
+            if (prev) prev.val += sum
+            else stationCumMap.set(stationKey, { val: sum, label: locLabel })
+          }
+        } else if (stationPerColMap) {
+          let entry = stationPerColMap.get(stationKey)
+          if (!entry) {
+            entry = { label: locLabel, cols: new Map() }
+            stationPerColMap.set(stationKey, entry)
+          }
+          matchedCols.forEach(({ col, label }) => {
+            const parsed = parseFloat(String(row[col] ?? '').replace(/,/g, '').trim())
+            if (!isNaN(parsed) && parsed > 0) {
+              const prev = entry!.cols.get(col)
+              if (prev) prev.val += parsed
+              else entry!.cols.set(col, { val: parsed, label })
+            }
+          })
+        }
+      })
+
+      if (stationCumMap) {
+        stationCumMap.forEach(({ val, label }) => recordValue(val, label, lastPeriodLabel))
+      } else if (stationPerColMap) {
+        stationPerColMap.forEach(({ label, cols }) => {
+          matchedCols.forEach(({ col }) => {
+            const cell = cols.get(col)
+            if (cell) recordValue(cell.val, label, cell.label)
+          })
+        })
+      }
+    } else if (isStatic || !hasDateCol) {
+      const stationMap = new Map<string, { val: number; label: string }>()
+      rawRows.forEach(row => {
+        const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
+        const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
+        if (isNaN(lat) || isNaN(lng) || !isPointInScope(lat, lng, scope)) return
+
+        let val = 1
+        if (hasValCol) {
+          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+          val = isNaN(parsed) ? 0 : parsed
+        }
+        if (val <= 0) return
+
+        const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
+        const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
+        const prev = stationMap.get(key)
+        if (prev) {
+          prev.val += val
+        } else {
+          stationMap.set(key, { val, label: locLabel })
+        }
+      })
+      stationMap.forEach(({ val, label }) => recordValue(val, label, lastPeriodLabel))
+    } else {
+      const cumMap = isCumulative ? new Map<string, { val: number; label: string }>() : null
+      rawRows.forEach(row => {
+        const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
+        const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
+        if (isNaN(lat) || isNaN(lng) || !isPointInScope(lat, lng, scope)) return
+
+        const d = parseDate(row[dataKeys.date])
+        if (!d || isNaN(d.getTime())) return
+        const pKey = toDateKey(d, modeToUse)
+        if (!periodKeySet.has(pKey)) return
+
+        let val = 1
+        if (hasValCol) {
+          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+          val = isNaN(parsed) ? 0 : parsed
+        }
+        if (val <= 0) return
+
+        const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
+        if (cumMap) {
+          const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
+          const prev = cumMap.get(key)
+          if (prev) {
+            prev.val += val
+          } else {
+            cumMap.set(key, { val, label: locLabel })
+          }
+        } else {
+          recordValue(val, locLabel, periodLabelByKey.get(pKey) || pKey)
+        }
+      })
+      if (cumMap) {
+        cumMap.forEach(({ val, label }) => recordValue(val, label, lastPeriodLabel))
+      }
+    }
+
+    const sorted = [...allValues].sort((a, b) => a - b)
+    const count = sorted.length
+    return {
+      allValues,
+      max: gMax,
+      peak: gPeak,
+      count,
+      min: count > 0 ? sorted[0] : 0,
+      mean: count > 0 ? allValues.reduce((a, b) => a + b, 0) / count : 0,
+      median: calcQuantile(sorted, 0.5),
+      p25: calcQuantile(sorted, 0.25),
+      p75: calcQuantile(sorted, 0.75),
+      sum: allValues.reduce((a, b) => a + b, 0),
+    }
+  }
+
   // เตรียม Scope Filter เพื่อความเร็ว
   let scopePCodes: Set<string> | null = null
   let scopeACode: string | null = null
@@ -673,6 +845,7 @@ export function calculateGlobalStats(
   const processSlice = (slice: any, dateLabel: string) => {
     if (!slice) return
     for (const [pCode, pData] of Object.entries(slice)) {
+      if (pCode === '99') continue
       if (scopePCodes && !scopePCodes.has(pCode)) continue
       const pd = pData as any
       const pRes = locationResolver.getByCode(pCode)
@@ -753,9 +926,20 @@ export function calculateGlobalStats(
     allValues, max: gMax, peak: gPeak, count,
     min: count > 0 ? sorted[0] : 0,
     mean: count > 0 ? allValues.reduce((a, b) => a + b, 0) / count : 0,
-    median: count > 0 ? sorted[Math.floor(count * 0.5)] : 0,
-    p25: count > 0 ? sorted[Math.floor(count * 0.25)] : 0,
-    p75: count > 0 ? sorted[Math.floor(count * 0.75)] : 0,
+    median: calcQuantile(sorted, 0.5),
+    p25: calcQuantile(sorted, 0.25),
+    p75: calcQuantile(sorted, 0.75),
     sum: allValues.reduce((a, b) => a + b, 0)
   }
+}
+
+function calcQuantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0
+  if (sorted.length === 1) return sorted[0]
+  const pos = (sorted.length - 1) * q
+  const base = Math.floor(pos)
+  const rest = pos - base
+  return sorted[base + 1] !== undefined
+    ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
+    : sorted[base]
 }

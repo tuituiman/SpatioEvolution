@@ -19,8 +19,8 @@ export function escapeHtml(value: unknown): string {
 }
 
 /** สร้างเนื้อหา Tooltip มาตรฐาน */
-export function makeTooltip(p: string, a: string, t: string, val: number, level: AppState['adminLevel']): string {
-  return makeTooltipRaw(p, a, t, val, level)
+export function makeTooltip(p: string, a: string, t: string, val: number, level: AppState['adminLevel'], hideValue: boolean = false): string {
+  return makeTooltipRaw(p, a, t, val, level, hideValue)
 }
 
 /** หาจุดกึ่งกลางของพื้นที่ (พร้อมระบบ Cache) */

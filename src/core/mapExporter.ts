@@ -8,13 +8,13 @@ import { updateBaseMapVisibility } from '../map/mapController'
  * คืนค่า true = รวม, false = ไม่รวม
  */
 function createExportFilter(el: Node): boolean {
-  if (!(el instanceof HTMLElement)) return true
+  if (!(el instanceof Element)) return true
 
   // Ignore elements with no-export class
   if (el.classList.contains('no-export')) return false
 
   // Ignore buttons
-  if (el.tagName === 'BUTTON') return false
+  if (el.tagName?.toUpperCase() === 'BUTTON') return false
 
   // Ignore settings buttons
   if (el.classList.contains('settings-btn')) return false
@@ -63,10 +63,11 @@ export async function exportMapAsImage(mapElementId: string, scale: number = 2):
     // รอให้ font โหลดเสร็จก่อน
     await waitForFonts()
 
+    const bgColor = store.canvasSettings.theme === 'light' ? '#ffffff' : '#0f172a'
     // ใช้ modern-screenshot (domToPng) แทน html2canvas
     const dataUrl = await domToPng(element, {
       scale: scale,
-      backgroundColor: '#0f172a', // Slate 900 base background color
+      backgroundColor: bgColor,
       filter: createExportFilter,
       style: {
         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
@@ -157,6 +158,7 @@ export interface ExportVideoOptions {
   resolution?: VideoResolution
   startStepIndex?: number
   endStepIndex?: number
+  signal?: AbortSignal
   onProgress?: (current: number, total: number, phase: 'capture' | 'record') => void
   onMemoryWarning?: (estimatedMB: number) => void
 }
@@ -183,6 +185,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     resolution = '1080p',
     startStepIndex = 0,
     endStepIndex,
+    signal,
     onProgress,
     onMemoryWarning
   } = options
@@ -240,6 +243,8 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
   const originalTimelineStartKey = store.timelineStartKey
   const originalTimelineEndKey = store.timelineEndKey
   const originalCropChartToRange = store.cropChartToRange
+  const originalSelectedPeriods = new Set(store.selectedPeriods)
+  const bgColor = store.canvasSettings.theme === 'light' ? '#ffffff' : '#0f172a'
 
   const capturedFrames: HTMLCanvasElement[] = []
   let recordingCanvas: HTMLCanvasElement | null = null
@@ -253,6 +258,9 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     store.setTimelineStartKey(exportStartKey)
     store.setTimelineEndKey(exportEndKey)
     store.setCropChartToRange(true)
+    if (originalSelectedPeriods.size > 0) {
+      useAppStore.setState({ selectedPeriods: new Set<string>() })
+    }
 
     // Pause live playback
     store.setIsPlaying(false)
@@ -284,6 +292,9 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     // PHASE 1: Pre-capture all frames offline
     // ==========================================
     for (let i = startIdx; i <= endIdx; i++) {
+      if (signal?.aborted) {
+        throw new DOMException('Video export aborted', 'AbortError')
+      }
       // Update state to render this step in the background
       store.setCurrentStep(i)
       const currentProgress = i - startIdx + 1
@@ -291,11 +302,14 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
 
       // Wait for React re-render & Leaflet layer updates
       await new Promise((resolve) => setTimeout(resolve, stepDurationMs))
+      if (signal?.aborted) {
+        throw new DOMException('Video export aborted', 'AbortError')
+      }
 
       // Capture map container using modern-screenshot (domToCanvas) at scale
       const capturedCanvas = await domToCanvas(element, {
         scale: scale,
-        backgroundColor: '#0f172a',
+        backgroundColor: bgColor,
         filter: createExportFilter,
         style: {
           fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
@@ -318,7 +332,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     if (capturedFrames.length > 0) {
       ctx.drawImage(capturedFrames[0], 0, 0, targetWidth, targetHeight)
     } else {
-      ctx.fillStyle = '#0f172a'
+      ctx.fillStyle = bgColor
       ctx.fillRect(0, 0, targetWidth, targetHeight)
     }
 
@@ -371,13 +385,18 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     recorder.start()
 
     // Time in milliseconds each frame should remain on screen
-    const frameDurationMs = 1000 / fps
+    const frameDurationMs = stepDurationMs > 0 ? stepDurationMs : (1000 / fps)
 
     for (let i = 0; i < capturedFrames.length; i++) {
+      if (signal?.aborted) {
+        throw new DOMException('Video export aborted', 'AbortError')
+      }
       if (onProgress) onProgress(i + 1, capturedFrames.length, 'record')
 
-      // Draw the pre-captured canvas frame instantly
-      ctx.drawImage(capturedFrames[i], 0, 0, targetWidth, targetHeight)
+      // Draw the pre-captured canvas frame instantly (frame 0 is already drawn before recorder.start)
+      if (i > 0) {
+        ctx.drawImage(capturedFrames[i], 0, 0, targetWidth, targetHeight)
+      }
 
       // Clear memory of the frame canvas immediately
       capturedFrames[i].width = 0
@@ -415,6 +434,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
     store.setTimelineStartKey(originalTimelineStartKey)
     store.setTimelineEndKey(originalTimelineEndKey)
     store.setCropChartToRange(originalCropChartToRange)
+    useAppStore.setState({ selectedPeriods: originalSelectedPeriods })
     store.setCurrentStep(originalStep)
     store.setIsPlaying(wasPlaying)
     store.setSelectedWidgetId(originalSelectedWidgetId)

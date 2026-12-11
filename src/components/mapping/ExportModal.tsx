@@ -13,6 +13,9 @@ interface ExportModalProps {
   setExportAdminFormat: (format: 'thai' | 'code') => void
   exportLayoutFormat: 'wide' | 'long'
   setExportLayoutFormat: (format: 'wide' | 'long') => void
+  geoMode: 'admin' | 'coordinate'
+  exportAdminLevel: 'province' | 'district' | 'subdistrict'
+  setExportAdminLevel: (level: 'province' | 'district' | 'subdistrict') => void
   isExporting: boolean
   handleExportLineListing: () => void
 }
@@ -26,6 +29,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   setExportAdminFormat,
   exportLayoutFormat,
   setExportLayoutFormat,
+  geoMode,
+  exportAdminLevel,
+  setExportAdminLevel,
   isExporting,
   handleExportLineListing
 }) => {
@@ -73,6 +79,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               ))}
             </div>
           </div>
+
+          {/* Admin Level (for Coordinate mode) */}
+          {geoMode === 'coordinate' && (
+            <div>
+              <label className="text-[11px] text-spatio-muted block mb-1.5 font-semibold">{t('ex_admin_level')}</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['province', 'district', 'subdistrict'] as const).map(lvl => (
+                  <button
+                    key={lvl}
+                    onClick={() => setExportAdminLevel(lvl)}
+                    className={clsx(
+                      'py-1.5 text-center rounded border font-medium transition-all cursor-pointer',
+                      exportAdminLevel === lvl
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow'
+                        : 'bg-spatio-surface border-spatio-border text-spatio-muted hover:text-spatio-text'
+                    )}
+                  >
+                    {lvl === 'province' ? t('level_province') : lvl === 'district' ? t('level_district') : t('level_subdistrict')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Administrative name format */}
           <div>

@@ -7,6 +7,7 @@ import { registry, type GeoFeature } from '../data/registry'
 import { clsx } from 'clsx'
 import { locationResolver } from '../data/locationResolver'
 import { buildSelectionSlice, buildCumulativeSlice } from '../data/aggregator'
+import { parseToKey } from '../data/dateParser'
 import { getActiveCoordinatesSlice } from '../map/pointLayer'
 
 interface MapCalloutsProps {
@@ -40,6 +41,9 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     widgetConfigs,
     showLocationPrefix,
     geoMode,
+    groupingMode,
+    ingestionMode,
+    timelineStartKey,
   } = useAppStore()
 
   const mapWidget = canvasWidgets?.find(w => w.type === 'map')
@@ -56,6 +60,16 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 
   // Track map moves and zooms to re-project centroid coordinates to screen coordinates
   const [, setMapVersion] = useState(0)
+  const [geoTick, setGeoTick] = useState(0)
+
+  useEffect(() => {
+    const onGeoLoad = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(onGeoLoad)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(onGeoLoad)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
 
   useEffect(() => {
     if (!map) return
@@ -74,10 +88,12 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     if (selectedPeriods.size > 1) {
       return buildSelectionSlice(dictionary, periods, selectedPeriods).__selection__ || {}
     } else if (isCumulative) {
-      return buildCumulativeSlice(dictionary, periods, currentStep).__cumulative__ || {}
+      const rawStartIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+      const startIdx = rawStartIdx >= 0 && rawStartIdx <= currentStep ? rawStartIdx : 0
+      return buildCumulativeSlice(dictionary, periods, currentStep, startIdx).__cumulative__ || {}
     }
     return dictionary[period.key] || {}
-  }, [dictionary, periods, currentStep, isCumulative, selectedPeriods])
+  }, [dictionary, periods, currentStep, isCumulative, selectedPeriods, timelineStartKey])
 
   // ─── Helper: ดึงค่าจาก slice ตาม adminLevel ───
   const lookupValue = (
@@ -115,7 +131,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     if (geoMode === 'coordinate') {
       const sliceData = getActiveCoordinatesSlice()
       sliceData.forEach(pt => {
-        if (pt.value <= 0) return
+        if (pt.value <= 0 && !pt.color) return
 
         const id = `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
         
@@ -150,6 +166,44 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     } else {
       const features = registry.getFeatures(adminLevel)
       const filters = getScopeFilters(scope)
+
+      // Pre-index custom column by resolved area code (filtered by active period slice if date column exists)
+      const customByCode = new Map<string, string>()
+      if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0 && locationResolver.isReady()) {
+        let activeKeys: Set<string> | null = null
+        if (dataKeys.date && periods.length > 0) {
+          if (selectedPeriods.size > 1) {
+            activeKeys = selectedPeriods
+          } else if (isCumulative) {
+            const rawStartIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+            const startIdx = rawStartIdx >= 0 && rawStartIdx <= currentStep ? rawStartIdx : 0
+            activeKeys = new Set(periods.slice(startIdx, currentStep + 1).map(p => p.key))
+          } else if (periods[currentStep]) {
+            activeKeys = new Set([periods[currentStep].key])
+          }
+        }
+        rawRows.forEach(row => {
+          if (activeKeys && dataKeys.date) {
+            const k = parseToKey(row[dataKeys.date], groupingMode)
+            if (!activeKeys.has(k)) return
+          }
+          const resolvedRow = locationResolver.resolve(
+            dataKeys.province ? String(row[dataKeys.province] || '') : '',
+            dataKeys.district ? String(row[dataKeys.district] || '') : '',
+            dataKeys.subdistrict ? String(row[dataKeys.subdistrict] || '') : ''
+          )
+          if (!resolvedRow) return
+          const codeKey = adminLevel === 'province'
+            ? resolvedRow.pCode
+            : adminLevel === 'district'
+              ? resolvedRow.aCode
+              : resolvedRow.tCode
+          if (codeKey) {
+            const valStr = String(row[mapLabelColumn] ?? '').trim()
+            if (valStr) customByCode.set(codeKey, valStr)
+          }
+        })
+      }
 
       features.forEach((f: GeoFeature) => {
         const p = f.properties
@@ -208,24 +262,10 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         if (!latLng || isNaN(latLng[0]) || isNaN(latLng[1])) return
 
         // Resolve custom column value if source is custom-column
-        const hasProvKey = !!dataKeys.province
-        const hasDistKey = !!dataKeys.district
-        const hasSubKey = !!dataKeys.subdistrict
         let customVal = ''
-        if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0) {
-          const matchedRow = rawRows.find(row => {
-            if (hasProvKey && String(row[dataKeys.province]).includes(pName)) {
-              if (adminLevel === 'province') return true
-              if (hasDistKey && String(row[dataKeys.district]).includes(aName)) {
-                if (adminLevel === 'district') return true
-                if (hasSubKey && String(row[dataKeys.subdistrict]).includes(tName)) return true
-              }
-            }
-            return false
-          })
-          if (matchedRow) {
-            customVal = String(matchedRow[mapLabelColumn] || '')
-          }
+        if (mapLabelSource === 'custom-column' && mapLabelColumn) {
+          const codeKey = adminLevel === 'province' ? pCode : adminLevel === 'district' ? aCode : tCode
+          customVal = customByCode.get(codeKey) || ''
         }
 
         // Calculate featureValue & resolvedValue for the current active frame (periodSlice)
@@ -280,7 +320,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     }
 
     return list
-  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelNameLevel, adminLevel, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode])
+  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelNameLevel, adminLevel, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode, geoTick, groupingMode, ingestionMode, selectedPeriods, isCumulative, currentStep, timelineStartKey])
 
   // ─── 3) ข้อมูล label สุดท้าย ───
   const labelData = useMemo(() => {
@@ -459,6 +499,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
             {/* Reset position button if dragged */}
             {(dx !== 0 || dy !== 0) && (
               <button
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation()
                   useAppStore.getState().resetLabelOffset(item.id)
@@ -478,7 +519,10 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 }
 
 function hexToRgb(hex: string): string {
-  const c = hex.replace('#', '')
+  let c = hex.replace('#', '').trim()
+  if (c.length === 3) {
+    c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2]
+  }
   const r = parseInt(c.substring(0, 2), 16)
   const g = parseInt(c.substring(2, 4), 16)
   const b = parseInt(c.substring(4, 6), 16)

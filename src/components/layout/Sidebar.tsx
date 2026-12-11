@@ -11,6 +11,9 @@ import { useAppStore } from '../../store/useAppStore'
 import type { ColorPalette } from '../../store/useAppStore'
 import { useTranslation } from '../../hooks/useTranslation'
 import { COLOR_PALETTES, getNextStartValue } from '../../map/mapController'
+import { getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
+import { POINT_SHAPES, POINT_SHAPE_LABELS, type PointShape } from '../../map/pointShapes'
+import { PointShapeIcon } from '../PointShapeIcon'
 
 interface NavItem {
   id: PageId
@@ -33,11 +36,13 @@ interface SidebarProps {
 }
 
 export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: SidebarProps) {
-  const { datasets, activeDatasetId, rawRows, periods, isZenMode, palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses, customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart, showZeroAreas, setShowZeroAreas, showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, bubbleScale, setBubbleScale, geoMode, pointRadiusBuffer, setPointRadiusBuffer } = useAppStore(useShallow(s => ({
+  const { datasets, activeDatasetId, rawRows, dataKeys, periods, ingestionMode, isZenMode, palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses, customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart, showZeroAreas, setShowZeroAreas, showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, bubbleScale, setBubbleScale, geoMode, pointStyle, pointCategoryVisual, setPointCategoryVisual, pointCategoryStyles, setPointCategoryStyle, resetPointCategoryStyles, pointSize, setPointSize, pointRadiusBuffer, setPointRadiusBuffer } = useAppStore(useShallow(s => ({
     datasets: s.datasets,
     activeDatasetId: s.activeDatasetId,
     rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
     periods: s.periods,
+    ingestionMode: s.ingestionMode,
     isZenMode: s.isZenMode,
     palette: s.palette,
     setPalette: s.setPalette,
@@ -60,12 +65,29 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
     bubbleScale: s.bubbleScale,
     setBubbleScale: s.setBubbleScale,
     geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    pointCategoryVisual: s.pointCategoryVisual,
+    setPointCategoryVisual: s.setPointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    setPointCategoryStyle: s.setPointCategoryStyle,
+    resetPointCategoryStyles: s.resetPointCategoryStyles,
+    pointSize: s.pointSize,
+    setPointSize: s.setPointSize,
     pointRadiusBuffer: s.pointRadiusBuffer,
     setPointRadiusBuffer: s.setPointRadiusBuffer,
   })))
   const { t, language } = useTranslation()
   const isTh = language === 'th'
   const activeDataset = datasets.find(d => d.id === activeDatasetId) || datasets[datasets.length - 1]
+  const hasNumericPointVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+  const categoryEntries = geoMode === 'coordinate' && dataKeys.color
+    ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
+    : []
+  const usesPointValueColor = geoMode === 'coordinate'
+    && hasNumericPointVal
+    && pointStyle !== 'heatmap'
+    && (categoryEntries.length === 0 || pointCategoryVisual === 'shape')
+    && !(dataKeys.color && categoryEntries.length === 0 && colorMode === 'custom')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(true)
   const paletteContainerRef = useRef<HTMLDivElement>(null)
@@ -223,7 +245,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
         </nav>
 
       {/* Class Interval Settings (อันตภาคชั้น) */}
-      {!collapsed && rawRows.length > 0 && colorMode !== 'custom' && geoMode === 'admin' && (displayMode === 'choropleth' || displayMode === 'bubble') && (
+      {!collapsed && rawRows.length > 0 && ((geoMode === 'admin' && colorMode !== 'custom' && (displayMode === 'choropleth' || displayMode === 'bubble')) || usesPointValueColor) && (
         <div className="mx-2.5 my-1 p-3 rounded-xl border border-slate-300/40 bg-slate-100/35 dark:bg-slate-950/60 dark:border-slate-800/35 backdrop-blur-md flex flex-col gap-3 select-none animate-fade-in shrink-0">
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-indigo-400" />
@@ -415,8 +437,9 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                           step="any"
                           value={breaksStart}
                           onChange={(e) => {
+                            if (e.target.value.trim() === '') return
                             const n = Number(e.target.value)
-                            if (Number.isFinite(n)) setBreaksStart(n)
+                            if (Number.isFinite(n) && n >= 0) setBreaksStart(n)
                           }}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"
                         />
@@ -437,8 +460,9 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                         step="any"
                         value={b}
                         onChange={(e) => {
+                          if (e.target.value.trim() === '') return
                           const n = Number(e.target.value)
-                          if (!Number.isFinite(n)) return
+                          if (!Number.isFinite(n) || n < 0) return
                           const newBreaks = [...globalBreaks]
                           newBreaks[i] = n
                           setGlobalBreaks(newBreaks)
@@ -492,18 +516,129 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
         </div>
       )}
 
-      {/* Community Radius Settings for Coordinate Mode */}
+      {/* Point Styling & Community Radius Settings for Coordinate Mode */}
       {!collapsed && rawRows.length > 0 && geoMode === 'coordinate' && (
         <div className="mx-2.5 my-1 p-3 rounded-xl border border-slate-300/40 bg-slate-100/35 dark:bg-slate-950/60 dark:border-slate-800/35 backdrop-blur-md flex flex-col gap-3 select-none animate-fade-in shrink-0">
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-blue-400" />
             <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              {t('settings_radius') || (isTh ? 'รัศมีรอบพิกัด' : 'Point Radius')} / {isTh ? 'ขอบเขตชุมชน' : 'Community Buffer'}
+              {isTh ? 'รูปแบบจุดพิกัด' : 'Point Styling'}
             </span>
           </div>
 
           <div className="flex flex-col gap-2.5">
-            <div className="flex flex-col gap-1.5">
+            {/* Point Size Slider */}
+            {pointStyle !== 'heatmap' && (
+              <div className="flex flex-col gap-1">
+                <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                  <span>{isTh ? 'ขนาดจุด:' : 'Point Size:'}</span>
+                  <span className="font-mono font-bold text-indigo-500">{pointSize}px</span>
+                </div>
+                <div className="flex items-center pr-1.5 min-w-0">
+                  <input
+                    type="range"
+                    min="4"
+                    max="16"
+                    step="1"
+                    value={pointSize}
+                    onChange={(e) => setPointSize(Number(e.target.value))}
+                    className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Category Style Controls */}
+            {categoryEntries.length > 0 && (
+              <div className="flex flex-col gap-2 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9.5px] font-bold text-slate-700 dark:text-slate-200 truncate" title={dataKeys.color}>
+                    {isTh ? `หมวดหมู่: ${dataKeys.color}` : `Category: ${dataKeys.color}`}
+                  </span>
+                  {Object.keys(pointCategoryStyles).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetPointCategoryStyles}
+                      className="text-[9px] font-semibold text-indigo-500 hover:text-indigo-400 cursor-pointer border-0 bg-transparent p-0 shrink-0"
+                    >
+                      {isTh ? 'รีเซ็ต' : 'Reset'}
+                    </button>
+                  )}
+                </div>
+
+                {/* 3-Mode Toggle: Color / Shape / Both */}
+                <div className="grid grid-cols-3 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                  {([
+                    { id: 'color', th: 'สี', en: 'Color' },
+                    { id: 'shape', th: 'รูปร่าง', en: 'Shape' },
+                    { id: 'both', th: 'สี+รูปร่าง', en: 'Both' },
+                  ] as const).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPointCategoryVisual(opt.id)}
+                      className={clsx(
+                        'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                        pointCategoryVisual === opt.id
+                          ? 'bg-indigo-500 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      )}
+                    >
+                      {isTh ? opt.th : opt.en}
+                    </button>
+                  ))}
+                </div>
+
+                {hasNumericPointVal && pointCategoryVisual === 'shape' && (
+                  <p className="text-[9px] text-indigo-600 dark:text-indigo-400 leading-snug">
+                    {isTh ? 'รูปร่างตามหมวดหมู่ + สีไล่ระดับตามค่าตัวเลข' : 'Shape by category + color by numeric value'}
+                  </p>
+                )}
+
+                {/* Per-category User Overrides */}
+                <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto pr-0.5">
+                  {categoryEntries.map(entry => (
+                    <div key={entry.label} className="flex items-center gap-1.5 bg-white/60 dark:bg-slate-900/60 border border-slate-300/40 dark:border-slate-800 rounded px-1.5 py-1">
+                      <PointShapeIcon
+                        shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
+                        color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : entry.color}
+                        size={14}
+                        className="shrink-0"
+                      />
+                      <span className="text-[10px] text-slate-700 dark:text-slate-200 truncate flex-1 min-w-0" title={entry.label}>
+                        {entry.label}
+                      </span>
+                      {pointCategoryVisual !== 'shape' && (
+                        <input
+                          type="color"
+                          value={entry.color}
+                          onChange={(e) => setPointCategoryStyle(entry.label, { color: e.target.value })}
+                          title={isTh ? 'เปลี่ยนสี' : 'Change color'}
+                          className="w-4 h-4 p-0 border-0 rounded cursor-pointer shrink-0 bg-transparent"
+                        />
+                      )}
+                      {pointCategoryVisual !== 'color' && (
+                        <select
+                          value={entry.shape}
+                          onChange={(e) => setPointCategoryStyle(entry.label, { shape: e.target.value as PointShape })}
+                          title={isTh ? 'เปลี่ยนรูปร่าง' : 'Change shape'}
+                          className="text-[9.5px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-0.5 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 focus:outline-none"
+                        >
+                          {POINT_SHAPES.map(sh => (
+                            <option key={sh} value={sh}>
+                              {POINT_SHAPE_LABELS[sh].symbol} {isTh ? POINT_SHAPE_LABELS[sh].th : POINT_SHAPE_LABELS[sh].en}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Buffer Radius */}
+            <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
               <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
                 <span>{isTh ? 'รัศมีขอบเขต:' : 'Buffer Radius:'}</span>
                 <span className="font-mono font-bold text-indigo-500">

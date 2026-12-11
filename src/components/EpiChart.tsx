@@ -6,6 +6,7 @@ import type { ChartWidgetConfig } from '../store/useAppStore'
 import { ZoomIn, ZoomOut, Maximize2, Trash2 } from 'lucide-react'
 import { getScopeFilters } from '../map/layerUtils'
 import { isPointInScope } from '../data/healthZones'
+import { registry } from '../data/registry'
 import { parseDate, toDateKey } from '../data/dateParser'
 import { useTranslation } from '../hooks/useTranslation'
 import { clsx } from 'clsx'
@@ -17,6 +18,15 @@ const MONTHS_SHORT_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug',
 
 export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidgetConfig }> = ({ isExportPreview = false, config }) => {
   const { t, language } = useTranslation()
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    const onGeoLoad = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(onGeoLoad)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(onGeoLoad)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
   const padding = isExportPreview ? 25 : 40
   // Resolved config values (with defaults)
   const barColor = config?.barColor ?? '#4f46e5'
@@ -219,7 +229,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       if (isNaN(lat) || isNaN(lng)) return false
       return isPointInScope(lat, lng, scope)
     })
-  }, [rawRows, scope, dataKeys.lat, dataKeys.lng, geoMode])
+  }, [rawRows, scope, dataKeys.lat, dataKeys.lng, geoMode, geoTick])
 
   // 2. Prepare data
   const chartData = useMemo(() => {
@@ -269,8 +279,12 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
           periodKey = toDateKey(parsedDate, groupingMode)
         }
 
-        const val = hasValCol ? parseFloat(String(row[dataKeys.value] || '').replace(/,/g, '').trim()) : 1
-        const weight = isNaN(val) ? 1 : val
+        let weight = 1
+        if (hasValCol) {
+          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+          weight = isNaN(parsed) ? 0 : parsed
+        }
+        if (weight <= 0) return
 
         periodCounts.set(periodKey, (periodCounts.get(periodKey) || 0) + weight)
       })
@@ -792,7 +806,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               const isMax = v === chartData.maxVal && v > 0
 
               const origIdx = periods.findIndex(p => p.key === key)
-              const isInRange = (timelineStartKey || timelineEndKey)
+              const isInRange = !isExportPreview && (timelineStartKey || timelineEndKey)
                 ? (origIdx >= startIdx && origIdx <= endIdx)
                 : false
 

@@ -23,6 +23,7 @@ export interface PersistedDataset {
   loadedAt: Date
   rows: Record<string, unknown>[]     // rawRows ทั้งหมด
   retentionDays: number | null        // null = ไม่หมดอายุ
+  flowType?: 'static' | 'dynamic' | 'linelist'
   fileBytes?: Uint8Array
   sheetNames?: string[]
   selectedSheet?: string

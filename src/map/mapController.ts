@@ -296,7 +296,16 @@ export function fitToScope(
 }
 
 export function getNextStartValue(v: number): number {
+  if (!Number.isFinite(v)) return v
   const str = v.toString()
+  if (/[eE]/.test(str)) {
+    const [mantissa, expStr] = str.toLowerCase().split('e')
+    const exp = parseInt(expStr, 10)
+    const fracLen = (mantissa.split('.')[1] || '').length
+    const numDecimals = Math.min(15, Math.max(0, fracLen - exp))
+    const increment = Math.pow(10, -numDecimals)
+    return Number((v + increment).toFixed(numDecimals))
+  }
   const dotIdx = str.indexOf('.')
   if (dotIdx === -1) {
     return v + 1

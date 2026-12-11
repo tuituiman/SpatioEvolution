@@ -1,6 +1,7 @@
 import { logger } from '../utils/logger'
 import { create } from 'zustand'
-import { getPeriodLabel, type DateMode } from '../data/dateParser'
+import { getPeriodLabel, isValidWideTimeHeader, type DateMode } from '../data/dateParser'
+import { isExplicitCssColor, type PointShape } from '../map/pointShapes'
 import { calculateGlobalStats, buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumulativeCache } from '../data/aggregator'
 import { calcBreaks } from '../map/mapController'
 import { clearScopeCheckCache } from '../data/healthZones'
@@ -16,15 +17,45 @@ import {
 } from '../data/persistence'
 
 // ── Debounce utility (ไม่ต้องพึ่ง lodash) ──
-function debounce<T extends (...args: Parameters<T>) => void>(fn: T, delay: number): T {
+type Debounced<T extends (...args: any[]) => void> = T & { cancel: () => void }
+function debounce<T extends (...args: Parameters<T>) => void>(fn: T, delay: number): Debounced<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
-  return ((...args: Parameters<T>) => {
+  const debounced = ((...args: Parameters<T>) => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
       fn(...args)
     }, delay)
-  }) as T
+  }) as Debounced<T>
+  debounced.cancel = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  return debounced
+}
+
+function relabelPeriods(
+  periods: PeriodBucket[],
+  groupingMode: DateMode,
+  yearFormat: 'be' | 'ce',
+  language: 'th' | 'en',
+  isWide: boolean
+): PeriodBucket[] {
+  return periods.map(p => {
+    if (p.key === '__static__') {
+      return { ...p, label: language === 'en' ? 'All Data' : 'ข้อมูลทั้งหมด' }
+    }
+    if (p.labelMode) {
+      if (p.labelMode === 'raw') return p
+      return { ...p, label: getPeriodLabel(p.date, p.labelMode, yearFormat, language) }
+    }
+    if (!isWide) {
+      return { ...p, label: getPeriodLabel(p.date, groupingMode, yearFormat, language) }
+    }
+    return p
+  })
 }
 
 const debouncedSaveCanvasWidgets = debounce((widgets: CanvasWidget[]) => {
@@ -225,6 +256,17 @@ export type {
 // ──────────────────────────────────────────
 // Store Definition
 // ──────────────────────────────────────────
+export interface PendingImport {
+  fileName: string
+  rows: Record<string, unknown>[]
+  columns: string[]
+  guessedMapping: Partial<DataKeys>
+  sheetNames: string[]
+  fileBytes?: Uint8Array
+  inferredFlow: 'static' | 'dynamic' | 'linelist'
+  inferredDynamicLayout: 'wide' | 'long'
+}
+
 export interface AppState {
   datasets: DatasetMeta[]
   activeDatasetId: string | null
@@ -268,8 +310,12 @@ export interface AppState {
   lastClickedPeriod: string | null
   colorMode: 'value' | 'custom'
   mappingModalTab: 'upload' | 'mapping'
+  pendingImport: PendingImport | null
   geoMode: 'admin' | 'coordinate'
   pointStyle: 'cluster' | 'heatmap' | 'proportional'
+  pointCategoryVisual: 'color' | 'shape' | 'both'
+  pointCategoryStyles: Record<string, { color?: string; shape?: PointShape }>
+  pointSize: number
   bubbleScale: number
   pointRadiusBuffer: number
   baseMapStyle: 'dark' | 'street' | 'satellite'
@@ -390,8 +436,13 @@ export interface AppActions {
   setSelectedPeriods: (keys: Set<string>) => void
   setColorMode: (mode: 'value' | 'custom') => void
   setMappingModalTab: (tab: 'upload' | 'mapping') => void
+  setPendingImport: (pending: PendingImport | null) => void
   setGeoMode: (mode: 'admin' | 'coordinate') => void
   setPointStyle: (style: 'cluster' | 'heatmap' | 'proportional') => void
+  setPointCategoryVisual: (mode: 'color' | 'shape' | 'both') => void
+  setPointCategoryStyle: (category: string, patch: { color?: string; shape?: PointShape }) => void
+  resetPointCategoryStyles: () => void
+  setPointSize: (size: number) => void
   setBubbleScale: (scale: number) => void
   setPointRadiusBuffer: (radius: number) => void
   setBaseMapStyle: (style: 'dark' | 'street' | 'satellite') => void
@@ -510,13 +561,26 @@ const DEFAULT_KEYS: DataKeys = {
   lat: '', lng: '', value: '', color: ''
 }
 
+function detectCoordVisualSettings(rows: Record<string, unknown>[], keys: DataKeys) {
+  const hasValCol = !!keys.value
+  const geoCols = new Set([keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color, keys.value].filter(Boolean))
+  const isWide = !keys.date && rows.length > 0 && Object.keys(rows[0]).some(c => !geoCols.has(c) && isValidWideTimeHeader(c))
+  const hasNumeric = hasValCol || isWide
+  const hasNonHexCat = !!keys.color && rows.some(r => {
+    const v = String(r[keys.color] ?? '').trim()
+    return !!v && !isExplicitCssColor(v)
+  })
+  return { hasNumeric, hasNonHexCat }
+}
+
 const DEFAULT_SCOPE: Scope = {
   region: 'all', province: 'all', district: 'all', subdistrict: 'all'
 }
 
 // Debounced syncStats — created once at module level (shared across all store calls)
 // ป้องกัน calculateGlobalStats() ถูกเรียกซ้ำเมื่อ user เปลี่ยน setting หลายอย่างติดต่อกัน
-let _debouncedSyncStats: (() => void) | null = null
+let _debouncedSyncStats: Debounced<() => void> | null = null
+let _datasetLoadSeq = 0
 function getDebouncedSyncStats(syncFn: () => void) {
   if (!_debouncedSyncStats) {
     _debouncedSyncStats = debounce(syncFn, 120)
@@ -568,8 +632,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   lastClickedPeriod: null,
   colorMode: 'value',
   mappingModalTab: 'upload',
+  pendingImport: null,
   geoMode: 'admin',
   pointStyle: 'cluster',
+  pointCategoryVisual: 'both',
+  pointCategoryStyles: {},
+  pointSize: 7,
   bubbleScale: 1.0,
   pointRadiusBuffer: 0,
   baseMapStyle: 'dark',
@@ -638,6 +706,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       const clampedStart = startIdx === -1 ? 0 : startIdx
       const clampedEnd = endIdx === -1 ? periods.length - 1 : endIdx
       periodsToCalculate = periods.slice(clampedStart, clampedEnd + 1)
+    } else if (isCumulative && timelineStartKey) {
+      const startIdx = periods.findIndex(p => p.key === timelineStartKey)
+      if (startIdx > 0) {
+        periodsToCalculate = periods.slice(startIdx)
+      }
     }
 
     if (periodsToCalculate.length === 0) {
@@ -684,6 +757,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   setRawRows: (rows, meta) => {
+    ++_datasetLoadSeq
     clearScopeCheckCache()
     clearCumulativeCache()
     const id = meta.id || crypto.randomUUID()
@@ -695,6 +769,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       rowCount: meta.rowCount,
       keys: meta.keys,
       loadedAt,
+      flowType: meta.flowType,
       fileBytes: (meta as any).fileBytes,
       sheetNames: (meta as any).sheetNames,
       selectedSheet: (meta as any).selectedSheet,
@@ -713,7 +788,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         activeDatasetId: id,
         ingestionMode: currentIngestionMode,
         isBreaksCustomized: false,
-        breaksStart: 1
+        breaksStart: 1,
+        pointCategoryStyles: {},
+        labelCallouts: {},
+        selectedLabelId: null,
       }
     })
     // Persist to IndexedDB (fire and forget)
@@ -724,6 +802,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       keys: meta.keys,
       ingestionMode: currentIngestionMode,
       loadedAt,
+      flowType: meta.flowType,
       fileBytes: (meta as any).fileBytes,
       sheetNames: (meta as any).sheetNames,
       selectedSheet: (meta as any).selectedSheet,
@@ -735,7 +814,15 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setDataKeys: (keys) => set(s => ({ dataKeys: { ...s.dataKeys, ...keys } })),
   setDictionary: (dict) => set({ dictionary: dict }),
   setPeriods: (p) => {
-    set({ periods: p, currentStep: 0, timelineStartKey: null, timelineEndKey: null })
+    set({
+      periods: p,
+      currentStep: 0,
+      timelineStartKey: null,
+      timelineEndKey: null,
+      selectedPeriods: new Set<string>(),
+      lastClickedPeriod: null,
+      isPlaying: false,
+    })
     get().syncStats()
   },
   clearStats: () => set({ globalStats: null, globalBreaks: [] }),
@@ -797,10 +884,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   setTimelineStartKey: (key) => {
     set(s => {
+      if (s.periods.length === 0) {
+        return { timelineStartKey: key, currentStep: 0 }
+      }
+      const lastIdx = s.periods.length - 1
       const startIdx = key ? s.periods.findIndex(p => p.key === key) : 0
       const clampedStart = startIdx === -1 ? 0 : startIdx
-      const endIdx = s.timelineEndKey ? s.periods.findIndex(p => p.key === s.timelineEndKey) : s.periods.length - 1
-      let clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+      const endIdx = s.timelineEndKey ? s.periods.findIndex(p => p.key === s.timelineEndKey) : lastIdx
+      let clampedEnd = endIdx === -1 ? lastIdx : endIdx
       let nextEndKey = s.timelineEndKey
 
       if (key && s.timelineEndKey && clampedStart > clampedEnd) {
@@ -819,10 +910,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   setTimelineEndKey: (key) => {
     set(s => {
+      if (s.periods.length === 0) {
+        return { timelineEndKey: key, currentStep: 0 }
+      }
+      const lastIdx = s.periods.length - 1
       const startIdx = s.timelineStartKey ? s.periods.findIndex(p => p.key === s.timelineStartKey) : 0
       let clampedStart = startIdx === -1 ? 0 : startIdx
-      const endIdx = key ? s.periods.findIndex(p => p.key === key) : s.periods.length - 1
-      const clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+      const endIdx = key ? s.periods.findIndex(p => p.key === key) : lastIdx
+      const clampedEnd = endIdx === -1 ? lastIdx : endIdx
       let nextStartKey = s.timelineStartKey
 
       if (key && s.timelineStartKey && clampedEnd < clampedStart) {
@@ -840,16 +935,19 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   nextStep: () => set(s => {
+    if (s.periods.length === 0) return { currentStep: 0 }
+    const lastIdx = s.periods.length - 1
     const startIdx = s.timelineStartKey ? s.periods.findIndex(p => p.key === s.timelineStartKey) : 0
     const clampedStart = startIdx === -1 ? 0 : startIdx
-    const endIdx = s.timelineEndKey ? s.periods.findIndex(p => p.key === s.timelineEndKey) : s.periods.length - 1
-    const clampedEnd = endIdx === -1 ? s.periods.length - 1 : endIdx
+    const endIdx = s.timelineEndKey ? s.periods.findIndex(p => p.key === s.timelineEndKey) : lastIdx
+    const clampedEnd = endIdx === -1 ? lastIdx : endIdx
 
     const next = s.currentStep + 1
     if (next <= clampedEnd && next >= clampedStart) return { currentStep: next }
     return { currentStep: clampedStart }
   }),
   prevStep: () => set(s => {
+    if (s.periods.length === 0) return { currentStep: 0 }
     const startIdx = s.timelineStartKey ? s.periods.findIndex(p => p.key === s.timelineStartKey) : 0
     const clampedStart = startIdx === -1 ? 0 : startIdx
     return { currentStep: Math.max(clampedStart, s.currentStep - 1) }
@@ -889,12 +987,39 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setMapReady: (v) => set({ mapReady: v }),
   setColorMode: (m) => set({ colorMode: m }),
   setMappingModalTab: (tab) => set({ mappingModalTab: tab }),
+  setPendingImport: (pendingImport) => set({ pendingImport }),
   setGeoMode: (mode) => {
-    set({ geoMode: mode })
+    const { colorMode, dataKeys, rawRows } = get()
+    const { hasNumeric, hasNonHexCat } = detectCoordVisualSettings(rawRows, dataKeys)
+    const patch: Partial<AppState> = { geoMode: mode }
+    if (mode === 'admin') {
+      if (colorMode === 'custom' && hasNonHexCat) {
+        patch.colorMode = 'value'
+      }
+    } else if (mode === 'coordinate') {
+      if (dataKeys.color && !hasNumeric) {
+        patch.colorMode = 'custom'
+      } else if (dataKeys.color && hasNumeric && hasNonHexCat) {
+        patch.colorMode = 'value'
+      }
+    }
+    set(patch)
     saveUIState('geoMode', mode).catch(() => { })
-    getDebouncedSyncStats(get().syncStats)()
+    get().syncStats()
   },
   setPointStyle: (style) => set({ pointStyle: style }),
+  setPointCategoryVisual: (mode) => set({ pointCategoryVisual: mode }),
+  setPointCategoryStyle: (category, patch) => set(s => ({
+    pointCategoryStyles: {
+      ...s.pointCategoryStyles,
+      [category]: {
+        ...s.pointCategoryStyles[category],
+        ...patch,
+      },
+    },
+  })),
+  resetPointCategoryStyles: () => set({ pointCategoryStyles: {} }),
+  setPointSize: (size) => set({ pointSize: size }),
   setBubbleScale: (scale) => set({ bubbleScale: scale }),
   setPointRadiusBuffer: (radius) => set({ pointRadiusBuffer: radius }),
   setBaseMapStyle: (style) => set({ baseMapStyle: style }),
@@ -914,7 +1039,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setArrows: (arrows) => { set({ arrows }); saveUIState('arrows', arrows).catch(() => { }) },
   setIncludeEpiCurve: (includeEpiCurve) => set({ includeEpiCurve }),
 
-  setRetentionDays: (retentionDays) => set({ retentionDays }),
+  setRetentionDays: (retentionDays) => {
+    set({ retentionDays })
+    saveUIState('retentionDays', retentionDays).catch(() => { })
+  },
   setTheme: (theme) => {
     set({ theme })
     saveUIState('theme', theme).catch(() => { })
@@ -936,12 +1064,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     const { periods, groupingMode, yearFormat, ingestionMode, dataKeys, exportTitle, widgetConfigs } = get()
     const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
     const patch: Partial<AppState> = {}
-    if (periods.length > 0 && !isWide) {
-      patch.periods = periods.map(p => (
-        p.key === '__static__'
-          ? { ...p, label: language === 'en' ? 'All Data' : 'ข้อมูลทั้งหมด' }
-          : { ...p, label: getPeriodLabel(p.date, groupingMode, yearFormat, language) }
-      ))
+    if (periods.length > 0) {
+      patch.periods = relabelPeriods(periods, groupingMode, yearFormat, language, isWide)
     }
     if (language === 'en' && exportTitle === 'สรุปสถานการณ์การระบาดสะสม') {
       patch.exportTitle = 'Cumulative Outbreak Summary'
@@ -986,13 +1110,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     saveUIState('yearFormat', yearFormat).catch(() => { })
     const { periods, groupingMode, language, ingestionMode, dataKeys } = get()
     const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
-    if (periods.length > 0 && !isWide) {
-      const updatedPeriods = periods.map(p => (
-        p.key === '__static__'
-          ? p
-          : { ...p, label: getPeriodLabel(p.date, groupingMode, yearFormat, language) }
-      ))
-      set({ periods: updatedPeriods })
+    if (periods.length > 0) {
+      set({ periods: relabelPeriods(periods, groupingMode, yearFormat, language, isWide) })
     }
     get().syncStats()
   },
@@ -1003,9 +1122,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   hydrateFromDB: async () => {
+    const seq = ++_datasetLoadSeq
     try {
       // โหลด UI state ก่อนเสมอ (แม้ยังไม่มี dataset เพื่อไม่ให้ Settings เช่น theme/language หายตอน reload)
       const ui = await loadAllUIState()
+      if (seq !== _datasetLoadSeq) return
       const savedGroupingMode = (ui.groupingMode as DateMode) || get().groupingMode
       const savedGeoMode = (ui.geoMode as 'admin' | 'coordinate') || get().geoMode
       const savedActiveId = ui.activeDatasetId as string | undefined
@@ -1030,11 +1151,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       if (ui.cropChartToRange !== undefined) patch.cropChartToRange = ui.cropChartToRange as boolean
       if (savedGeoMode) patch.geoMode = savedGeoMode
       if (ui.yearFormat) patch.yearFormat = ui.yearFormat as AppState['yearFormat']
+      if (ui.retentionDays !== undefined) patch.retentionDays = ui.retentionDays as number | null
 
       if (Object.keys(patch).length > 0) set(patch)
 
       const datasets = await loadAllDatasets()
-      if (datasets.length === 0) return
+      if (seq !== _datasetLoadSeq || datasets.length === 0) return
 
       // โหลด dataset ที่ควรจะเป็น Active จริง
       let latest = datasets.find(d => d.id === savedActiveId)
@@ -1049,34 +1171,67 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
       const hasColorKey = !!latest.keys.color
       const isStatic = latest.ingestionMode === 'admin_static' || latest.ingestionMode === 'coord_static'
-      const determinedColorMode = (hasColorKey && isStatic) ? 'custom' : 'value'
-
-      const hasCoords = !!(latest.keys.lat && latest.keys.lng)
       const isCoordMode = latest.ingestionMode === 'coord_static' || latest.ingestionMode === 'coord_dynamic'
+      const hasCoords = !!(latest.keys.lat && latest.keys.lng)
       const resolvedGeoMode: 'admin' | 'coordinate' =
         (savedGeoMode === 'coordinate' && hasCoords) ? 'coordinate'
           : (isCoordMode && hasCoords) ? 'coordinate'
             : 'admin'
+      const { hasNumeric, hasNonHexCat } = detectCoordVisualSettings(latest.rows, latest.keys)
+      let determinedColorMode: 'value' | 'custom' = (hasColorKey && isStatic) ? 'custom' : 'value'
+      let determinedCategoryVisual: 'color' | 'shape' | 'both' = 'both'
+      if (resolvedGeoMode === 'coordinate') {
+        if (hasNumeric && hasNonHexCat) {
+          determinedCategoryVisual = 'shape'
+          determinedColorMode = 'value'
+        } else if (hasColorKey) {
+          determinedCategoryVisual = 'both'
+          determinedColorMode = 'custom'
+        } else {
+          determinedColorMode = 'value'
+        }
+      } else if (hasColorKey && hasNonHexCat) {
+        determinedColorMode = 'value'
+      }
 
-      set(s => ({
-        rawRows: latest.rows,
-        activeDatasetId: latest.id,
-        datasets: datasets.map(ds => ({
-          id: ds.id,
-          fileName: ds.fileName,
-          rowCount: ds.rowCount,
-          keys: ds.keys,
-          loadedAt: new Date(ds.loadedAt),
-          fileBytes: ds.fileBytes,
-          sheetNames: ds.sheetNames,
-          selectedSheet: ds.selectedSheet,
-        })),
-        dataKeys: latest.keys,
-        ingestionMode: latest.ingestionMode,
-        retentionDays: latest.retentionDays ?? s.retentionDays,
-        colorMode: determinedColorMode,
-        geoMode: resolvedGeoMode,
-      }))
+      set(s => {
+        let nextAdminLevel = s.adminLevel
+        if (resolvedGeoMode === 'admin') {
+          if (nextAdminLevel === 'subdistrict' && !latest.keys.subdistrict) {
+            nextAdminLevel = latest.keys.district ? 'district' : 'province'
+          } else if (nextAdminLevel === 'district' && !latest.keys.district && !latest.keys.subdistrict) {
+            nextAdminLevel = 'province'
+          }
+        }
+        return {
+          rawRows: latest.rows,
+          activeDatasetId: latest.id,
+          datasets: datasets.map(ds => ({
+            id: ds.id,
+            fileName: ds.fileName,
+            rowCount: ds.rowCount,
+            keys: ds.keys,
+            loadedAt: new Date(ds.loadedAt),
+            flowType: ds.flowType,
+            fileBytes: ds.fileBytes,
+            sheetNames: ds.sheetNames,
+            selectedSheet: ds.selectedSheet,
+          })),
+          dataKeys: latest.keys,
+          ingestionMode: latest.ingestionMode,
+          retentionDays: latest.retentionDays ?? s.retentionDays,
+          adminLevel: nextAdminLevel,
+          colorMode: determinedColorMode,
+          geoMode: resolvedGeoMode,
+          pointCategoryVisual: determinedCategoryVisual,
+          pointCategoryStyles: {},
+          labelCallouts: {},
+          selectedLabelId: null,
+          selectedPeriods: new Set<string>(),
+          lastClickedPeriod: null,
+          isPlaying: false,
+        }
+      })
 
       // ── สร้าง dictionary + periods ใหม่จาก rawRows (เหมือนตอน import ครั้งแรก) ──
       const keys = latest.keys
@@ -1090,9 +1245,9 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
           // Long format dynamic (daily / weekly / monthly / yearly)
           result = await buildDictionary(latest.rows, keys, savedGroupingMode)
         } else {
-          // Wide format dynamic — infer time columns from all non-geo columns
-          const geoCols = [keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color].filter(Boolean)
-          const timeCols = latest.rows.length > 0 ? Object.keys(latest.rows[0]).filter(c => !geoCols.includes(c)) : []
+          // Wide format dynamic — infer valid time columns from all non-geo columns
+          const geoCols = new Set([keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color, keys.value].filter(Boolean))
+          const timeCols = latest.rows.length > 0 ? Object.keys(latest.rows[0]).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c)) : []
           if (timeCols.length > 0) {
             result = await buildWideDictionary(latest.rows, keys, timeCols)
           }
@@ -1101,6 +1256,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         logger.warn('[Store] hydrateFromDB: rebuild dictionary failed:', buildErr)
       }
 
+      if (seq !== _datasetLoadSeq) return
       if (result) {
         set({ dictionary: result.dictionary, periods: result.periods, currentStep: 0 })
         get().syncStats()
@@ -1115,6 +1271,9 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   clearAllData: async () => {
+    ++_datasetLoadSeq
+    _debouncedSyncStats?.cancel()
+    debouncedSaveCanvasWidgets.cancel()
     await clearAllPersistence()
     clearScopeCheckCache()
     clearCumulativeCache()
@@ -1129,12 +1288,20 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       annotations: [],
       arrows: [],
       storageUsageBytes: 0,
+      pointCategoryStyles: {},
+      labelCallouts: {},
+      selectedLabelId: null,
+      selectedPeriods: new Set<string>(),
+      lastClickedPeriod: null,
+      isPlaying: false,
     })
   },
 
   loadDatasetById: async (id) => {
+    const seq = ++_datasetLoadSeq
     try {
       const datasets = await loadAllDatasets()
+      if (seq !== _datasetLoadSeq) return
       const ds = datasets.find(d => d.id === id)
       if (!ds) return
 
@@ -1143,45 +1310,74 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
       const hasColorKey = !!ds.keys.color
       const isStatic = ds.ingestionMode === 'admin_static' || ds.ingestionMode === 'coord_static'
-      const determinedColorMode = (hasColorKey && isStatic) ? 'custom' : 'value'
-
-      const hasCoords = !!(ds.keys.lat && ds.keys.lng)
       const isCoordMode = ds.ingestionMode === 'coord_static' || ds.ingestionMode === 'coord_dynamic'
+      const hasCoords = !!(ds.keys.lat && ds.keys.lng)
       const resolvedGeoMode: 'admin' | 'coordinate' = (isCoordMode && hasCoords) ? 'coordinate' : 'admin'
+      const { hasNumeric, hasNonHexCat } = detectCoordVisualSettings(ds.rows, ds.keys)
+      let determinedColorMode: 'value' | 'custom' = (hasColorKey && isStatic) ? 'custom' : 'value'
+      let determinedCategoryVisual: 'color' | 'shape' | 'both' = 'both'
+      if (resolvedGeoMode === 'coordinate') {
+        if (hasNumeric && hasNonHexCat) {
+          determinedCategoryVisual = 'shape'
+          determinedColorMode = 'value'
+        } else if (hasColorKey) {
+          determinedCategoryVisual = 'both'
+          determinedColorMode = 'custom'
+        } else {
+          determinedColorMode = 'value'
+        }
+      } else if (hasColorKey && hasNonHexCat) {
+        determinedColorMode = 'value'
+      }
 
-      set(s => ({
-        rawRows: ds.rows,
-        dataKeys: ds.keys,
-        activeDatasetId: id,
-        ingestionMode: ds.ingestionMode,
-        retentionDays: ds.retentionDays ?? s.retentionDays,
-        isBreaksCustomized: false,
-        breaksStart: 1,
-        selectedLabelId: null,
-        labelCallouts: {},
-        selectedPeriods: new Set<string>(),
-        lastClickedPeriod: null,
-        timelineStartKey: null,
-        timelineEndKey: null,
-        isPlaying: false,
-        colorMode: determinedColorMode,
-        geoMode: resolvedGeoMode,
-        datasets: datasets.map(d => ({
-          id: d.id,
-          fileName: d.fileName,
-          rowCount: d.rowCount,
-          keys: d.keys,
-          loadedAt: new Date(d.loadedAt),
-          fileBytes: d.fileBytes,
-          sheetNames: d.sheetNames,
-          selectedSheet: d.selectedSheet,
-        }))
-      }))
+      set(s => {
+        let nextAdminLevel = s.adminLevel
+        if (resolvedGeoMode === 'admin') {
+          if (nextAdminLevel === 'subdistrict' && !ds.keys.subdistrict) {
+            nextAdminLevel = ds.keys.district ? 'district' : 'province'
+          } else if (nextAdminLevel === 'district' && !ds.keys.district && !ds.keys.subdistrict) {
+            nextAdminLevel = 'province'
+          }
+        }
+        return {
+          rawRows: ds.rows,
+          dataKeys: ds.keys,
+          activeDatasetId: id,
+          ingestionMode: ds.ingestionMode,
+          retentionDays: ds.retentionDays ?? s.retentionDays,
+          adminLevel: nextAdminLevel,
+          isBreaksCustomized: false,
+          breaksStart: 1,
+          selectedLabelId: null,
+          labelCallouts: {},
+          selectedPeriods: new Set<string>(),
+          lastClickedPeriod: null,
+          timelineStartKey: null,
+          timelineEndKey: null,
+          isPlaying: false,
+          colorMode: determinedColorMode,
+          geoMode: resolvedGeoMode,
+          pointCategoryVisual: determinedCategoryVisual,
+          pointCategoryStyles: {},
+          datasets: datasets.map(d => ({
+            id: d.id,
+            fileName: d.fileName,
+            rowCount: d.rowCount,
+            keys: d.keys,
+            loadedAt: new Date(d.loadedAt),
+            flowType: d.flowType,
+            fileBytes: d.fileBytes,
+            sheetNames: d.sheetNames,
+            selectedSheet: d.selectedSheet,
+          }))
+        }
+      })
       saveUIState('activeDatasetId', id).catch(logger.warn)
       saveUIState('geoMode', resolvedGeoMode).catch(() => { })
 
       // Rebuild dictionary + periods
       const ui = await loadAllUIState()
+      if (seq !== _datasetLoadSeq) return
       const savedGroupingMode = (ui.groupingMode as DateMode) || get().groupingMode
 
       const keys = ds.keys
@@ -1194,8 +1390,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         } else if (keys.date) {
           result = await buildDictionary(ds.rows, keys, savedGroupingMode)
         } else {
-          const geoCols = [keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color].filter(Boolean)
-          const timeCols = ds.rows.length > 0 ? Object.keys(ds.rows[0]).filter(c => !geoCols.includes(c)) : []
+          const geoCols = new Set([keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color, keys.value].filter(Boolean))
+          const timeCols = ds.rows.length > 0 ? Object.keys(ds.rows[0]).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c)) : []
           if (timeCols.length > 0) {
             result = await buildWideDictionary(ds.rows, keys, timeCols)
           }
@@ -1204,6 +1400,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         logger.warn('[Store] loadDatasetById: rebuild dictionary failed:', buildErr)
       }
 
+      if (seq !== _datasetLoadSeq) return
       if (result) {
         set({ dictionary: result.dictionary, periods: result.periods, currentStep: 0 })
         get().syncStats()
@@ -1258,6 +1455,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   clearAllDatasets: async () => {
+    ++_datasetLoadSeq
+    _debouncedSyncStats?.cancel()
     try {
       await clearAllDatasetsInDB()
       clearScopeCheckCache()
@@ -1270,6 +1469,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         globalStats: null,
         globalBreaks: [],
         activeDatasetId: null,
+        pointCategoryStyles: {},
+        labelCallouts: {},
+        selectedLabelId: null,
+        selectedPeriods: new Set<string>(),
+        lastClickedPeriod: null,
+        isPlaying: false,
       })
       saveUIState('activeDatasetId', null).catch(logger.warn)
       get().refreshStorageUsage()
@@ -1474,6 +1679,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   }),
 
   loadCanvasTemplate: (template) => set((state) => {
+    debouncedSaveCanvasWidgets.cancel()
     const t = Date.now()
     const isEn = state.language === 'en'
     if (template === 'blank') {

@@ -6,7 +6,9 @@ import { getMap, getColor, COLOR_PALETTES, getNextStartValue, getDecimalPlaces, 
 import { getLocKeys, isInScope, getScopeFilters, getCentroid, escapeHtml } from '../map/layerUtils'
 import { getDictValue, getDictColor, buildCumulativeSlice } from '../data/aggregator'
 import { registry } from '../data/registry'
-import { getActiveCoordinatesSlice } from '../map/pointLayer'
+import { getActiveCoordinatesSlice, getPointCategoryEntries, hasNumericPointValues, isExplicitCssColor, type PointRecord } from '../map/pointLayer'
+import { createPointMarker, type PointShape } from '../map/pointShapes'
+import { PointShapeIcon } from './PointShapeIcon'
 import { useTranslation } from '../hooks/useTranslation'
 import { X, Grid } from 'lucide-react'
 import clsx from 'clsx'
@@ -34,6 +36,9 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     showBorders,
     geoMode,
     pointStyle,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    pointSize,
     displayMode,
     showBoundaries,
     customColors,
@@ -41,7 +46,10 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     timelineStartKey,
     timelineEndKey,
     breaksStart,
-    bubbleScale
+    bubbleScale,
+    rawRows,
+    dataKeys,
+    ingestionMode,
   } = useAppStore(useShallow(s => ({
     periods: s.periods,
     dictionary: s.dictionary,
@@ -58,6 +66,9 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     showBorders: s.showBorders,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    pointSize: s.pointSize,
     displayMode: s.displayMode,
     showBoundaries: s.showBoundaries,
     customColors: s.customColors,
@@ -66,6 +77,9 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     timelineEndKey: s.timelineEndKey,
     breaksStart: s.breaksStart,
     bubbleScale: s.bubbleScale,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    ingestionMode: s.ingestionMode,
   })))
 
   const [geoTick, setGeoTick] = useState(0)
@@ -229,7 +243,17 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     return () => {
       destroyMaps()
     }
-  }, [isOpen, count, adminLevel, baseMapStyle, showBaseMap, scope, showZeroAreas, showBorders, geoMode, pointStyle, displayMode, showBoundaries])
+  }, [isOpen, count])
+
+  // ซิงค์ Tile Layer เมื่อเปลี่ยนแผนที่ฐานโดยไม่ทำลายแผนที่ย่อย
+  useEffect(() => {
+    if (!isOpen || periods.length === 0) return
+    for (let i = 0; i < count; i++) {
+      if (compareMapsRef.current[i]) {
+        updateTileLayer(i, baseMapStyle, showBaseMap)
+      }
+    }
+  }, [isOpen, count, baseMapStyle, showBaseMap])
 
   // ฟังก์ชันคำนวณปรับขนาดและตำแหน่งกล้องแผนที่ให้ Fit ขอบเขตจังหวัด/อำเภอ/ตำบล ที่เลือกโดยอัตโนมัติ
   const fitAllMapBounds = () => {
@@ -271,7 +295,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         renderMapData(idx, periodKey)
       }
     })
-  }, [isOpen, count, scope, bubbleScale, periods, language, selectedPeriods, dictionary, palette, globalBreaks, colorMode, geoMode, pointStyle, displayMode, showBoundaries, customColors, showZeroAreas, showBorders, adminLevel, isCumulative, geoTick])
+  }, [isOpen, count, scope, bubbleScale, periods, language, selectedPeriods, dictionary, palette, globalBreaks, colorMode, geoMode, pointStyle, pointCategoryVisual, pointCategoryStyles, pointSize, displayMode, showBoundaries, customColors, showZeroAreas, showBorders, adminLevel, isCumulative, geoTick, baseMapStyle, showBaseMap])
 
   function updateTileLayer(idx: number, style: 'dark' | 'street' | 'satellite', show: boolean) {
     const map = compareMapsRef.current[idx]
@@ -314,47 +338,75 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     const sliceData = getActiveCoordinatesSlice(keysToUse)
     if (sliceData.length === 0) return
 
+    const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+    const categoryEntries = getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
+    const categoryMap = new Map(categoryEntries.map(e => [e.label, e]))
+
     const pointGroup = L.layerGroup([])
-    const colors = (palette === 'Custom' && customColors && customColors.length > 0)
-      ? customColors
-      : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
     const breaks = globalBreaks.length > 0 ? globalBreaks : [1, 5, 10, 50, 100]
+
+    const resolvePtShape = (pt: PointRecord): PointShape => {
+      if (pt.category && (pointCategoryVisual === 'shape' || pointCategoryVisual === 'both')) {
+        return categoryMap.get(pt.category)?.shape ?? 'circle'
+      }
+      return 'circle'
+    }
+
+    const resolvePtColor = (pt: PointRecord, fallback: string) => {
+      if (pt.color && isExplicitCssColor(pt.color)) return pt.color
+      if (pt.category && (pointCategoryVisual === 'color' || pointCategoryVisual === 'both')) {
+        return categoryMap.get(pt.category)?.color ?? fallback
+      }
+      if (hasNumericVal && pt.value > 0 && (colorMode === 'value' || pointCategoryVisual === 'shape')) {
+        return getColor(pt.value, breaks, palette, customColors)
+      }
+      return fallback
+    }
 
     const textStatVal = language === 'th' ? 'ค่าตัวเลขสถิติ:' : 'Statistical value:'
     const textCoords = language === 'th' ? 'พิกัด:' : 'Coords:'
     const textOutbreakCoords = language === 'th' ? 'จุดพิกัดระบาด' : 'Outbreak coordinates'
-    const textCaseDensity = language === 'th' ? 'ความหนาแน่นเคส:' : 'Case density:'
-    const textPatientLocation = language === 'th' ? 'ตำแหน่งผู้ป่วย' : 'Patient location'
-    const textCasesHere = language === 'th' ? 'จำนวนเคสในจุดนี้:' : 'Cases count here:'
+    const textCaseDensity = language === 'th' ? 'ความหนาแน่น:' : 'Density:'
+    const textPatientLocation = language === 'th' ? 'จุดพิกัด' : 'Point'
+
+    const buildCompareTooltip = (pt: PointRecord, defaultTitle: string, densityMode = false) => {
+      const catHtml = pt.category
+        ? `<div>${escapeHtml(dataKeys.color || (language === 'th' ? 'หมวดหมู่' : 'Category'))}: <span class="text-emerald-500 font-bold">${escapeHtml(pt.category)}</span></div>`
+        : ''
+      const valHtml = hasNumericVal
+        ? `<div>${densityMode ? textCaseDensity : textStatVal} <span class="text-indigo-600 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()}</span></div>`
+        : ''
+      return `
+        <div class="p-1 text-spatio-text text-xs font-semibold">
+          <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? defaultTitle)}</div>
+          ${catHtml}
+          ${valHtml}
+          <div class="text-[10px] text-spatio-muted mt-0.5">${textCoords} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
+        </div>
+      `
+    }
 
     if (pointStyle === 'proportional') {
       sliceData.forEach(pt => {
-        if (pt.value <= 0) return
+        if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
-        const color = (colorMode === 'custom' && pt.color)
-          ? pt.color
-          : getColor(pt.value, breaks, palette, customColors)
+        const color = resolvePtColor(pt, '#3b82f6')
+        const shape = resolvePtShape(pt)
+        const baseRadius = Math.max(4, pointSize - 1)
+        const scaleFactor = Math.sqrt(Math.max(0, pt.value)) * 2.5
+        const radius = hasNumericVal ? Math.min(65, Math.max(baseRadius, baseRadius + scaleFactor)) : pointSize
 
-        const baseRadius = 6
-        const scaleFactor = Math.sqrt(pt.value) * 2.5
-        const radius = Math.min(65, Math.max(6, baseRadius + scaleFactor))
-
-        const marker = L.circleMarker([pt.lat, pt.lng], {
+        const marker = createPointMarker([pt.lat, pt.lng], {
+          shape,
           radius,
           fillColor: color,
-          fillOpacity: 0.65,
+          fillOpacity: 0.7,
           color: '#ffffff',
           weight: 1.5,
           opacity: 0.9,
         })
 
-        marker.bindTooltip(`
-          <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? (language === 'th' ? 'จุดพิกัด' : 'Coordinates'))}</div>
-            <div>${textStatVal} <span class="text-indigo-600 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()}</span></div>
-            <div class="text-[10px] text-spatio-muted mt-0.5">${textCoords} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
-          </div>
-        `, {
+        marker.bindTooltip(buildCompareTooltip(pt, textPatientLocation), {
           direction: 'top',
           className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm'
         })
@@ -363,30 +415,29 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       })
     } else if (pointStyle === 'heatmap') {
       sliceData.forEach(pt => {
-        if (pt.value <= 0) return
+        if (hasNumericVal && pt.value <= 0) return
 
         const heatRadius = 2500 // 2.5 กิโลเมตร
+        const heatColor = pt.color ? resolvePtColor(pt, '#ef4444') : '#ef4444'
         const marker = L.circle([pt.lat, pt.lng], {
           radius: heatRadius,
-          fillColor: '#ef4444',
-          fillOpacity: Math.min(0.2, 0.02 * pt.value),
-          color: '#ef4444',
+          fillColor: heatColor,
+          fillOpacity: Math.min(0.2, 0.02 * Math.max(1, pt.value)),
+          color: heatColor,
           weight: 0,
           opacity: 0
         })
 
-        marker.bindTooltip(`
-          <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? textOutbreakCoords)}</div>
-            <div>${textCaseDensity} <span class="text-rose-650 dark:text-rose-400 font-bold">${pt.value.toLocaleString()}</span></div>
-          </div>
-        `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2' })
+        marker.bindTooltip(buildCompareTooltip(pt, textOutbreakCoords, true), {
+          direction: 'top',
+          className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2'
+        })
 
         pointGroup.addLayer(marker)
       })
 
       sliceData.forEach(pt => {
-        if (pt.value <= 0) return
+        if (hasNumericVal && pt.value <= 0) return
         const marker = L.circleMarker([pt.lat, pt.lng], {
           radius: 3,
           fillColor: '#ffffff',
@@ -398,24 +449,24 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       })
     } else {
       sliceData.forEach(pt => {
-        if (pt.value <= 0) return
+        if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
-        const marker = L.circleMarker([pt.lat, pt.lng], {
-          radius: 8,
-          fillColor: '#4f46e5',
-          fillOpacity: 0.8,
+        const fillColor = resolvePtColor(pt, '#4f46e5')
+        const shape = resolvePtShape(pt)
+        const marker = createPointMarker([pt.lat, pt.lng], {
+          shape,
+          radius: pointSize,
+          fillColor,
+          fillOpacity: 0.85,
           color: '#ffffff',
-          weight: 2,
+          weight: 1.5,
           opacity: 1
         })
 
-        marker.bindTooltip(`
-          <div class="p-1 text-spatio-text text-xs font-semibold">
-            <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(pt.label ?? textPatientLocation)}</div>
-            <div>${textCasesHere} <span class="text-indigo-650 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()} ${language === 'th' ? 'เคส' : 'cases'}</span></div>
-            <div class="text-[10px] text-spatio-muted mt-0.5">${language === 'th' ? 'พิกัดจริง:' : 'True coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>
-          </div>
-        `, { direction: 'top', className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2' })
+        marker.bindTooltip(buildCompareTooltip(pt, textPatientLocation), {
+          direction: 'top',
+          className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2'
+        })
 
         pointGroup.addLayer(marker)
       })
@@ -623,7 +674,12 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
               if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
             }
 
-            layer.bindTooltip(`
+            const hideCompareValue = colorMode === 'custom' && !dataKeys.value && !!dataKeys.color
+            layer.bindTooltip(hideCompareValue ? `
+              <div class="flex flex-col gap-0.5 font-sans">
+                <div class="font-bold text-spatio-text text-[10px]">${escapeHtml(title)}</div>
+              </div>
+            ` : `
               <div class="flex flex-col gap-0.5 font-sans">
                 <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${escapeHtml(title)}</div>
                 <div class="flex items-center justify-between gap-3 text-[9px]">
@@ -649,9 +705,10 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
     if (!showBorders) return
 
-    const provColor = '#0f172a' // จังหวัด: ดำเข้มชัดเจน
-    const distColor = '#334155' // อำเภอ: Slate-700 เทาเข้มจัด
-    const subColor = '#64748b'  // ตำบล: Slate-500 เทากลางเข้ม
+    const isWhiteBg = (showBoundaries && showZeroAreas) || (showBaseMap && baseMapStyle === 'street')
+    const provColor = isWhiteBg ? '#0f172a' : '#ffffff'
+    const distColor = isWhiteBg ? '#334155' : '#cbd5e1'
+    const subColor = isWhiteBg ? '#64748b' : '#94a3b8'
 
     // 1. เส้นขอบจังหวัด (หนา: 2.5)
     const provFeatures = registry.getFeatures('province').filter((f: any) => {
@@ -736,9 +793,66 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
   // 3. แนบตำนานสีสะสมแบบกระชับ (Compact Legend Panel)
   const renderLegend = () => {
+    const isCoord = geoMode === 'coordinate'
+    const catEntries = isCoord && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
+    const hasNumericPointVal = isCoord && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+
+    if (isCoord) {
+      const showNumeric = globalBreaks.length > 0 && hasNumericPointVal && pointStyle !== 'heatmap' && (catEntries.length === 0 || pointCategoryVisual === 'shape') && !(dataKeys.color && catEntries.length === 0 && colorMode === 'custom')
+      if (catEntries.length === 0 && !showNumeric) return null
+
+      const colors = (palette === 'Custom' && customColors && customColors.length > 0)
+        ? customColors
+        : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
+      const allValues: number[] = [breaksStart]
+      globalBreaks.forEach((b, i) => {
+        allValues.push(b)
+        if (i > 0) allValues.push(getNextStartValue(globalBreaks[i - 1]))
+      })
+      const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
+      const numBands: { color: string; label: string }[] = showNumeric
+        ? [
+            ...globalBreaks.map((b, i) => {
+              const startVal = i === 0 ? breaksStart : getNextStartValue(globalBreaks[i - 1])
+              return {
+                color: colors[i] ?? colors[colors.length - 1],
+                label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}–${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`,
+              }
+            }),
+            {
+              color: colors[globalBreaks.length] ?? colors[colors.length - 1],
+              label: `>${globalBreaks[globalBreaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`,
+            },
+          ]
+        : []
+
+      return (
+        <div className="flex flex-wrap gap-x-3 gap-y-1.5 p-2 bg-spatio-surface border border-spatio-border rounded-xl max-w-lg select-none">
+          <span className="text-[9px] font-bold text-spatio-muted uppercase tracking-widest self-center pr-1 border-r border-spatio-border mr-1.5">{t('info_legend')}:</span>
+          {catEntries.map((entry, idx) => (
+            <div key={`cat-${idx}`} className="flex items-center gap-1">
+              <PointShapeIcon
+                shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
+                color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : entry.color}
+                size={12}
+                className="shrink-0"
+              />
+              <span className="text-[9px] text-spatio-text font-medium">{entry.label}</span>
+            </div>
+          ))}
+          {numBands.map((b, idx) => (
+            <div key={`num-${idx}`} className="flex items-center gap-1">
+              <div className="w-3.5 h-2.5 rounded-sm shadow-inner" style={{ background: b.color }} />
+              <span className="text-[9px] text-spatio-text font-medium">{b.label}</span>
+            </div>
+          ))}
+        </div>
+      )
+    }
+
     if (!showBoundaries) return null
     if (globalBreaks.length === 0 || colorMode === 'custom') return null
-    if (geoMode !== 'admin' || displayMode !== 'choropleth') return null
+    if (displayMode !== 'choropleth' && displayMode !== 'bubble') return null
     const colors = (palette === 'Custom' && customColors && customColors.length > 0)
       ? customColors
       : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)

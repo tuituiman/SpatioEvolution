@@ -178,7 +178,9 @@ export function ExportStudio() {
 
   // Handle Video timeline recording
   const handleExportVideo = async () => {
-    if (startStepIndex > endStepIndex) {
+    const safeStart = Math.max(0, Math.min(startStepIndex, Math.max(0, periods.length - 1)))
+    const safeEnd = Math.max(0, Math.min(endStepIndex, Math.max(0, periods.length - 1)))
+    if (safeStart > safeEnd) {
       notify('error', isTh ? 'ช่วงเริ่มต้นต้องน้อยกว่าช่วงสิ้นสุด' : 'Start period must be before end period')
       return
     }
@@ -187,7 +189,7 @@ export function ExportStudio() {
     setVideoExportSuccess(false)
 
     const { stepDurationMs, fps } = getSpeedSettings(localSpeedPreset)
-    const stepsToRecord = endStepIndex - startStepIndex + 1
+    const stepsToRecord = safeEnd - safeStart + 1
     setVideoProgress({ current: 0, total: stepsToRecord, phase: 'capture' })
 
     try {
@@ -196,8 +198,8 @@ export function ExportStudio() {
         fps,
         stepDurationMs,
         resolution: videoResolution,
-        startStepIndex,
-        endStepIndex,
+        startStepIndex: safeStart,
+        endStepIndex: safeEnd,
         onProgress: (current, total, phase) => {
           setVideoProgress({ current, total, phase })
         }
@@ -205,13 +207,13 @@ export function ExportStudio() {
 
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
-      const startLabel = periods[startStepIndex]?.label.replace(/\s+/g, '_') || 'Start'
-      const endLabel = periods[endStepIndex]?.label.replace(/\s+/g, '_') || 'End'
+      const startLabel = periods[safeStart]?.label.replace(/\s+/g, '_') || 'Start'
+      const endLabel = periods[safeEnd]?.label.replace(/\s+/g, '_') || 'End'
       link.download = `SpatioTimeline_${startLabel}_to_${endLabel}_${videoResolution}.${filenameExtension}`
       link.href = url
       link.click()
 
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setTimeout(() => URL.revokeObjectURL(url), 60_000)
 
       setLastSavedFormat(filenameExtension.toUpperCase())
       setVideoExportSuccess(true)
@@ -256,7 +258,7 @@ export function ExportStudio() {
 
       {/* Export Settings Floating Window */}
       {isExportPanelOpen && (
-        <div className="fixed top-16 right-4 z-[1400] w-80 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl overflow-hidden font-sans text-slate-200 animate-fade-in">
+        <div className="absolute top-16 right-4 z-[1400] w-80 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl overflow-hidden font-sans text-slate-200 animate-fade-in">
           {/* Header */}
           <div className="p-3 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between select-none">
             <h3 className="text-sm font-bold flex items-center gap-2">
@@ -419,7 +421,11 @@ export function ExportStudio() {
                     <span className="text-[11px] font-bold text-slate-400">{isTh ? 'เริ่มจากรอบเวลาที่' : 'From Period'}</span>
                     <select
                       value={startStepIndex}
-                      onChange={(e) => setStartStepIndex(Number(e.target.value))}
+                      onChange={(e) => {
+                        const nextStart = Number(e.target.value)
+                        setStartStepIndex(nextStart)
+                        if (nextStart > endStepIndex) setEndStepIndex(nextStart)
+                      }}
                       disabled={isRecordingVideo}
                       className="bg-slate-800 border border-slate-700 text-slate-200 rounded px-2 py-1.5 text-xs"
                     >
@@ -486,7 +492,7 @@ export function ExportStudio() {
 
       {/* Widget Inspector Panel Floating Window */}
       {isWidgetInspectorOpen && selectedWidgetId && (
-        <div className="fixed top-16 left-4 z-[1400] w-80 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl overflow-hidden font-sans text-slate-200 animate-fade-in">
+        <div className="absolute top-16 left-4 z-[1400] w-80 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl overflow-hidden font-sans text-slate-200 animate-fade-in">
           {/* Header */}
           <div className="p-3 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between select-none">
             <h3 className="text-sm font-bold flex items-center gap-2">

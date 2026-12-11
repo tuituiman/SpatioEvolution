@@ -15,6 +15,15 @@ import type { DataKeys, IngestionMode } from '../store/useAppStore'
 // Dataset Persistence
 // ──────────────────────────────────────────
 
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; message?: string; inner?: { name?: string; message?: string } }
+  const names = [e.name, e.inner?.name].filter(Boolean)
+  if (names.some(n => n === 'QuotaExceededError' || n === 'NS_ERROR_DOM_QUOTA_REACHED')) return true
+  const msg = `${e.message || ''} ${e.inner?.message || ''}`.toLowerCase()
+  return msg.includes('quota') && msg.includes('exceeded')
+}
+
 /** บันทึก dataset ลง IndexedDB */
 export async function saveDataset(
   id: string,
@@ -25,6 +34,7 @@ export async function saveDataset(
     keys: DataKeys
     ingestionMode: IngestionMode
     loadedAt: Date
+    flowType?: 'static' | 'dynamic' | 'linelist'
     fileBytes?: Uint8Array
     sheetNames?: string[]
     selectedSheet?: string
@@ -41,13 +51,14 @@ export async function saveDataset(
       loadedAt: meta.loadedAt,
       rows,
       retentionDays,
+      flowType: meta.flowType,
       fileBytes: meta.fileBytes,
       sheetNames: meta.sheetNames,
       selectedSheet: meta.selectedSheet,
     })
   } catch (err) {
     // ตรวจจับ Storage Quota Exceeded — แจ้ง user แทน silent fail
-    if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')) {
+    if (isQuotaError(err)) {
       logger.warn('[Persistence] Storage quota exceeded!')
       // ส่ง custom event ให้ App รับและแสดง notification (หลีกเลี่ยง circular import)
       window.dispatchEvent(new CustomEvent('spatio:storage-quota', {
@@ -74,7 +85,12 @@ export async function loadAllDatasets(): Promise<PersistedDataset[]> {
       if (ds.retentionDays == null) {
         valid.push(ds)
       } else {
-        const ageMs = now - new Date(ds.loadedAt).getTime()
+        const loadedTime = new Date(ds.loadedAt).getTime()
+        if (isNaN(loadedTime)) {
+          valid.push(ds)
+          continue
+        }
+        const ageMs = now - loadedTime
         const ageDays = ageMs / (1000 * 60 * 60 * 24)
         if (ageDays <= ds.retentionDays) {
           valid.push(ds)
@@ -133,7 +149,7 @@ export async function saveUIState(key: string, value: unknown): Promise<void> {
   try {
     await db.uiState.put({ key, value, updatedAt: new Date() })
   } catch (err) {
-    if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')) {
+    if (isQuotaError(err)) {
       logger.warn(`[Persistence] saveUIState(${key}): Storage quota exceeded`)
       return
     }

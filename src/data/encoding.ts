@@ -1,6 +1,8 @@
 /**
  * encoding.ts - Utility for detecting and decoding text encodings (specifically for Thai CSV files)
  */
+import { repairMojibake } from './thaiNormalizer'
+
 export function detectEncoding(bytes: Uint8Array): string {
   // Check for UTF-8 BOM: 0xEF, 0xBB, 0xBF
   if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
@@ -24,7 +26,10 @@ export function detectEncoding(bytes: Uint8Array): string {
 
     // 2-byte sequence: 110xxxxx 10xxxxxx
     if ((b1 & 0xE0) === 0xC0) {
-      if (i + 1 >= sampleSize) break
+      if (i + 1 >= sampleSize) {
+        if (sampleSize === bytes.length) isUtf8 = false
+        break
+      }
       const b2 = bytes[i + 1]
       if ((b2 & 0xC0) !== 0x80) {
         isUtf8 = false
@@ -34,7 +39,10 @@ export function detectEncoding(bytes: Uint8Array): string {
     }
     // 3-byte sequence: 1110xxxx 10xxxxxx 10xxxxxx
     else if ((b1 & 0xF0) === 0xE0) {
-      if (i + 2 >= sampleSize) break
+      if (i + 2 >= sampleSize) {
+        if (sampleSize === bytes.length) isUtf8 = false
+        break
+      }
       const b2 = bytes[i + 1]
       const b3 = bytes[i + 2]
       if ((b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80) {
@@ -45,7 +53,10 @@ export function detectEncoding(bytes: Uint8Array): string {
     }
     // 4-byte sequence: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
     else if ((b1 & 0xF8) === 0xF0) {
-      if (i + 3 >= sampleSize) break
+      if (i + 3 >= sampleSize) {
+        if (sampleSize === bytes.length) isUtf8 = false
+        break
+      }
       const b2 = bytes[i + 1]
       const b3 = bytes[i + 2]
       const b4 = bytes[i + 3]
@@ -80,5 +91,24 @@ export function readCsvToWorkbook(bytes: Uint8Array, XLSX: any): any {
     cleanBytes = bytes.subarray(3)
   }
   const decoded = new TextDecoder(encoding).decode(cleanBytes)
-  return XLSX.read(decoded, { type: 'string', cellDates: true })
+  return XLSX.read(decoded, { type: 'string', raw: true })
+}
+
+// ──────────────────────────────────────────
+// Thai Mojibake & Unicode NFC Repair
+// ──────────────────────────────────────────
+export const repairThai = repairMojibake
+
+export function repairRow(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const k in row) {
+    const cleanKey = repairThai(k.toString().normalize('NFC').trim())
+    const val = row[k]
+    out[cleanKey] = typeof val === 'string' ? repairThai(val.normalize('NFC')) : val
+  }
+  return out
+}
+
+export function repairRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map(repairRow)
 }

@@ -5,8 +5,11 @@
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
+import { getPointCategoryLegend, hasNumericPointValues } from '../map/pointLayer'
+import { PointShapeIcon } from './PointShapeIcon'
 import { useTranslation } from '../hooks/useTranslation'
 import { MapPin } from 'lucide-react'
+import { locationResolver } from '../data/locationResolver'
 
 // ──────────────────────────────────────────
 // Statistics Calculator
@@ -99,14 +102,26 @@ function handlePeakLocationClick(locationStr: string) {
   let subdistrict = 'all'
 
   if (parts.length === 3) {
-    subdistrict = parts[0].replace(/^(ตำบล|ต\.)/, '').trim()
-    district = parts[1].replace(/^(อำเภอ|อ\.)/, '').trim()
-    province = parts[2].replace(/^(จังหวัด|จ\.)/, '').trim()
+    subdistrict = parts[0].replace(/^(ตำบล|ต\.|แขวง|Tambon\s+|Khwaeng\s+)/i, '').trim()
+    district = parts[1].replace(/^(อำเภอ|อ\.|เขต|Amphoe\s+|Khet\s+)/i, '').trim()
+    province = parts[2].replace(/^(จังหวัด|จ\.|Changwat\s+)/i, '').trim()
   } else if (parts.length === 2) {
-    district = parts[0].replace(/^(อำเภอ|อ\.)/, '').trim()
-    province = parts[1].replace(/^(จังหวัด|จ\.)/, '').trim()
+    district = parts[0].replace(/^(อำเภอ|อ\.|เขต|Amphoe\s+|Khet\s+)/i, '').trim()
+    province = parts[1].replace(/^(จังหวัด|จ\.|Changwat\s+)/i, '').trim()
   } else if (parts.length === 1) {
-    province = parts[0].replace(/^(จังหวัด|จ\.)/, '').trim()
+    province = parts[0].replace(/^(จังหวัด|จ\.|Changwat\s+)/i, '').trim()
+  }
+
+  // Convert English or variant area names to canonical Thai names expected by Scope/Registry
+  const resolved = locationResolver.resolve(
+    province === 'all' ? '' : province,
+    district === 'all' ? '' : district,
+    subdistrict === 'all' ? '' : subdistrict
+  )
+  if (resolved) {
+    if (resolved.pName) province = resolved.pName.replace(/^(จังหวัด|จ\.)/, '').trim()
+    if (district !== 'all' && resolved.aName) district = resolved.aName.replace(/^(อำเภอ|อ\.|เขต)/, '').trim()
+    if (subdistrict !== 'all' && resolved.tName) subdistrict = resolved.tName.replace(/^(ตำบล|ต\.|แขวง)/, '').trim()
   }
 
   import('../map/mapController').then(({ fitToScope }) => {
@@ -185,28 +200,68 @@ export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
   periodsReady: boolean
   isColorOnly?: boolean
 }) {
-  const { palette, colorMode, globalBreaks, displayMode, geoMode } = useAppStore(useShallow(s => ({
+  const { palette, colorMode, globalBreaks, displayMode, geoMode, pointStyle, dataKeys, rawRows, periods, ingestionMode, pointCategoryVisual, pointCategoryStyles } = useAppStore(useShallow(s => ({
     palette: s.palette,
     colorMode: s.colorMode,
     globalBreaks: s.globalBreaks,
     displayMode: s.displayMode,
     geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    dataKeys: s.dataKeys,
+    rawRows: s.rawRows,
+    periods: s.periods,
+    ingestionMode: s.ingestionMode,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
   })))
   const { t } = useTranslation()
   const breaks = globalBreaks
+  void pointCategoryStyles
 
   const isCustomColor = colorMode === 'custom'
-  const isShowableMode = geoMode === 'admin' && (displayMode === 'choropleth' || displayMode === 'bubble')
+  const isAdminShowable = geoMode === 'admin' && (displayMode === 'choropleth' || displayMode === 'bubble')
+  const isCoordShowable = geoMode === 'coordinate'
+  const categoryLegend = isCoordShowable && dataKeys.color ? getPointCategoryLegend() : []
+  const hasNumericPointVal = isCoordShowable && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
 
-  // color-only mode: ไม่แสดง legend (ไม่มี breaks) และไม่แสดงสถิติ
-  const showLegend = periodsReady && !isColorOnly && !isCustomColor && breaks.length > 0 && isShowableMode
-  const showStats = periodsReady && !isColorOnly && isShowableMode
-  const showCustomColor = isCustomColor && isShowableMode
+  const showCategoryLegend = isCoordShowable && categoryLegend.length > 0
+  const usesPointValueColor = isCoordShowable
+    && hasNumericPointVal
+    && pointStyle !== 'heatmap'
+    && (categoryLegend.length === 0 || pointCategoryVisual === 'shape')
+    && !(dataKeys.color && categoryLegend.length === 0 && isCustomColor)
 
-  if (!showLegend && !showStats && !showCustomColor) return null
+  // color-only mode: ไม่แสดง legend ช่วงตัวเลขและไม่แสดงสถิติ
+  const showLegend = periodsReady && !isColorOnly && breaks.length > 0 && (
+    (isAdminShowable && !isCustomColor) || usesPointValueColor
+  )
+  const showStats = periodsReady && !isColorOnly && isAdminShowable
+  const showCustomColor = isCustomColor && (isAdminShowable || (isCoordShowable && !!dataKeys.color && categoryLegend.length === 0))
+
+  if (!showLegend && !showStats && !showCustomColor && !showCategoryLegend) return null
 
   return (
     <div className="flex flex-col gap-1.5 w-[180px]">
+      {showCategoryLegend && (
+        <div className="spatio-glass p-2 min-w-[180px] w-[180px]">
+          <span className="block text-[10px] text-spatio-muted uppercase tracking-wider mb-1.5 truncate" title={dataKeys.color}>
+            {dataKeys.color || t('info_legend')}
+          </span>
+          <div className="flex flex-col gap-1 max-h-40 overflow-y-auto">
+            {categoryLegend.map(item => (
+              <div key={item.label} className="flex items-center gap-1.5">
+                <PointShapeIcon
+                  shape={pointCategoryVisual === 'color' ? 'circle' : item.shape}
+                  color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : item.color}
+                  size={14}
+                  className="shrink-0"
+                />
+                <span className="text-[10.5px] text-spatio-text truncate" title={item.label}>{item.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {showCustomColor && (
         <div className="spatio-glass p-2 min-w-[180px] w-[180px]">
           <span className="block text-[10px] text-spatio-muted uppercase tracking-wider mb-1.5">

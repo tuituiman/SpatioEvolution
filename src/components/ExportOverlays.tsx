@@ -2,6 +2,8 @@ import React, { useRef, useEffect } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
+import { getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
+import { PointShapeIcon } from './PointShapeIcon'
 import { clsx } from 'clsx'
 import { EpiChart } from './EpiChart'
 import { useTranslation } from '../hooks/useTranslation'
@@ -30,6 +32,13 @@ export function ExportOverlays() {
     setArrows,
     canvasWidgets,
     widgetConfigs,
+    geoMode,
+    pointStyle,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    rawRows,
+    dataKeys,
+    ingestionMode,
   } = store
 
   const dragCleanupRef = useRef<(() => void) | null>(null)
@@ -216,32 +225,58 @@ export function ExportOverlays() {
       </div>
 
       {/* 3. Custom Color Legend Box */}
-      {((breaks.length > 0 && !isCustomColor) || isCustomColor) && (
-        <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-slate-700/50 shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
-          <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 border-b border-slate-800 pb-1">
-            {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
-          </span>
-          {isCustomColor ? (
-            <div className="flex items-center gap-2 py-0.5">
-              <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
-              <span className="text-[10px] text-slate-200">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
-            </div>
-          ) : (
-            <>
-              {bands.map((b, i) => (
-                <div key={i} className="flex items-center gap-2 mb-0.5 last:mb-0">
-                  <div className="w-4 h-2.5 rounded-sm shrink-0 border border-slate-950/20" style={{ background: b.color }} />
-                  <span className="text-[10px] text-slate-200 font-medium">{b.label}</span>
-                </div>
-              ))}
-              <div className="flex items-center gap-2 mt-1 pt-1.5 border-t border-slate-850/60">
-                <div className="w-4 h-2.5 rounded-sm shrink-0 bg-slate-900 border border-slate-700/30" />
-                <span className="text-[10px] text-slate-400">{isTh ? 'ไม่มีข้อมูล / 0' : 'No data / 0'}</span>
+      {(() => {
+        const isCoord = geoMode === 'coordinate'
+        const catEntries = isCoord && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
+        const hasNumericVal = isCoord && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+        const showNumeric = breaks.length > 0 && (!isCustomColor || (isCoord && pointCategoryVisual === 'shape' && hasNumericVal && pointStyle !== 'heatmap'))
+        const showCustom = isCustomColor && catEntries.length === 0
+        if (!showNumeric && !showCustom && catEntries.length === 0) return null
+        return (
+          <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-slate-700/50 shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
+            <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 border-b border-slate-800 pb-1">
+              {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
+            </span>
+            {catEntries.length > 0 && (
+              <div className="flex flex-col gap-1 mb-1.5">
+                {catEntries.map(entry => (
+                  <div key={entry.label} className="flex items-center gap-2">
+                    <PointShapeIcon
+                      shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
+                      color={pointCategoryVisual === 'shape' ? (hasNumericVal ? '#94a3b8' : '#3b82f6') : entry.color}
+                      size={13}
+                      className="shrink-0"
+                    />
+                    <span className="text-[10px] text-slate-200 font-medium truncate">{entry.label}</span>
+                  </div>
+                ))}
               </div>
-            </>
-          )}
-        </div>
-      )}
+            )}
+            {showCustom && (
+              <div className="flex items-center gap-2 py-0.5">
+                <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
+                <span className="text-[10px] text-slate-200">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
+              </div>
+            )}
+            {showNumeric && (
+              <>
+                {bands.map((b, i) => (
+                  <div key={i} className="flex items-center gap-2 mb-0.5 last:mb-0">
+                    <div className="w-4 h-2.5 rounded-sm shrink-0 border border-slate-950/20" style={{ background: b.color }} />
+                    <span className="text-[10px] text-slate-200 font-medium">{b.label}</span>
+                  </div>
+                ))}
+                {!isCoord && (
+                  <div className="flex items-center gap-2 mt-1 pt-1.5 border-t border-slate-850/60">
+                    <div className="w-4 h-2.5 rounded-sm shrink-0 bg-slate-900 border border-slate-700/30" />
+                    <span className="text-[10px] text-slate-400">{isTh ? 'ไม่มีข้อมูล / 0' : 'No data / 0'}</span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )
+      })()}
 
       {/* 4. Text Annotations Layer */}
       {annotations.map(ann => (

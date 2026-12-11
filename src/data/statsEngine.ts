@@ -10,12 +10,13 @@ import { getDictValue } from './aggregator'
  * คำนวณค่าสถิติจากชุดตัวเลข
  */
 export function calculateArrayStats(values: number[]): Omit<StatsRecord, 'maxAreas' | 'totalCount'> {
-  if (values.length === 0) {
+  const finite = values.filter(v => Number.isFinite(v))
+  if (finite.length === 0) {
     return { min: 0, max: 0, mean: 0, median: 0, p25: 0, p75: 0 }
   }
 
   // เรียงลำดับเพื่อหา Median / Quantiles
-  const sorted = [...values].sort((a, b) => a - b)
+  const sorted = [...finite].sort((a, b) => a - b)
   const sum = sorted.reduce((a, b) => a + b, 0)
   const mean = sum / sorted.length
 
@@ -64,8 +65,8 @@ const PROVINCE_TO_ZONE: Record<string, string> = {
 export function calculateGlobalBreaks(allValues: number[]): number[] {
   if (allValues.length === 0) return [1, 5, 10, 50, 100]
 
-  // กรองค่า > 0 และเรียงลำดับเพื่อหา Percentile
-  const sorted = [...allValues].filter(v => v > 0).sort((a, b) => a - b)
+  // กรองค่า > 0 ที่เป็น finite และเรียงลำดับเพื่อหา Percentile
+  const sorted = [...allValues].filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b)
   if (sorted.length === 0) return [1, 5, 10, 50, 100]
 
   const len = sorted.length
@@ -80,7 +81,11 @@ export function calculateGlobalBreaks(allValues: number[]): number[] {
   // ป้องกันค่าซ้ำ (เช่น ข้อมูล 0 เยอะมากจน P20-P40 เป็นค่าเดียวกัน)
   const unique = [...new Set(breaks)].sort((a, b) => a - b)
   while (unique.length < 5) {
-    unique.push((unique[unique.length - 1] || 0) + 10)
+    const last = unique[unique.length - 1] || 0
+    const step = last > 0 && last < 1
+      ? Math.max(0.01, Number((last * 0.25).toFixed(4)))
+      : 10
+    unique.push(Number((last + step).toFixed(4)))
   }
   return unique
 }

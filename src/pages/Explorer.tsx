@@ -17,6 +17,7 @@ import { ScopeFilter } from '../components/ScopeFilter'
 import { MapInfoPanel } from '../components/MapInfoPanel'
 import { MapComparisonModal } from '../components/MapComparisonModal'
 import { buildDictionary, buildCumulativeSlice, buildStaticDictionary, STATIC_KEY, clearCumulativeCache, buildSelectionSlice } from '../data/aggregator'
+import { isExplicitCssColor } from '../map/pointShapes'
 import { registry } from '../data/registry'
 import { getWeekRange } from '../data/dateParser'
 import { EpiChart } from '../components/EpiChart'
@@ -96,8 +97,10 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     setRawRows, setDataKeys, setDictionary, setPeriods,
     setCurrentStep, setIsPlaying, nextStep, setDisplayMode, setIsCumulative,
     setLoading, notify, mapReady, mapVersion, setAdminLevel, setIsMappingOpen, setMapReady,
-    setGroupingMode, colorMode, setColorMode, setMappingModalTab,
-    geoMode, setGeoMode, pointStyle, setPointStyle, baseMapStyle, setBaseMapStyle,
+    setGroupingMode, colorMode, setColorMode, setMappingModalTab, setPendingImport,
+    geoMode, setGeoMode, pointStyle, setPointStyle,
+    pointCategoryVisual, pointCategoryStyles, pointSize,
+    baseMapStyle, setBaseMapStyle,
     bubbleScale, pointRadiusBuffer,
     showBoundaries, showBaseMap, setShowBaseMap, showBorders,
     showZeroAreas, setShowZeroAreas, isZenMode, includeEpiCurve,
@@ -146,10 +149,14 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     colorMode: s.colorMode,
     setColorMode: s.setColorMode,
     setMappingModalTab: s.setMappingModalTab,
+    setPendingImport: s.setPendingImport,
     geoMode: s.geoMode,
     setGeoMode: s.setGeoMode,
     pointStyle: s.pointStyle,
     setPointStyle: s.setPointStyle,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    pointSize: s.pointSize,
     baseMapStyle: s.baseMapStyle,
     setBaseMapStyle: s.setBaseMapStyle,
     bubbleScale: s.bubbleScale,
@@ -341,7 +348,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             dictToUse = buildSelectionSlice(dictionary, periods, selectedPeriods)
             keyToUse = '__selection__'
           } else if (isCumulative) {
-            dictToUse = buildCumulativeSlice(dictionary, periods, currentStep)
+            const rawStartIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+            const clampedStart = rawStartIdx >= 0 && rawStartIdx <= currentStep ? rawStartIdx : 0
+            dictToUse = buildCumulativeSlice(dictionary, periods, currentStep, clampedStart)
             keyToUse = '__cumulative__'
           }
 
@@ -365,7 +374,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
         destroyBubbles()
       }
     }
-  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, scope, dictionary, periods, currentStep, isCumulative, globalBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
+  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, scope, dictionary, periods, currentStep, isCumulative, timelineStartKey, globalBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, pointCategoryVisual, pointCategoryStyles, pointSize, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
   // ── 2.5 Auto-sync Single Period Selection to Map Timeline ──
   useEffect(() => {
     if (selectedPeriods.size === 1) {
@@ -414,21 +423,51 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       }
       worker.onmessage = async (msg) => {
         if (seq !== dictBuildSeqRef.current) return
-        const { type, rows, guessedMapping, rowCount, message } = msg.data
+        const { type, rows, columns, guessedMapping, rowCount, message, sheetNames, wideTimeColsCount } = msg.data
         if (type === 'PROGRESS') setLoading(true, `${msg.data.msg} (${msg.data.percent}%)`)
         else if (type === 'DONE') {
           try {
-            const mergedKeys = { ...useAppStore.getState().dataKeys, ...guessedMapping }
-            const isCoord = !!(mergedKeys.lat && mergedKeys.lng)
-            const hasDate = !!mergedKeys.date
+            const freshKeys: DataKeys = {
+              date: guessedMapping.date || '',
+              province: guessedMapping.province || '',
+              district: guessedMapping.district || '',
+              subdistrict: guessedMapping.subdistrict || '',
+              lat: guessedMapping.lat || '',
+              lng: guessedMapping.lng || '',
+              value: guessedMapping.value || '',
+              color: guessedMapping.color || '',
+            }
+            const isCoord = !!(freshKeys.lat && freshKeys.lng)
+            const hasDate = !!freshKeys.date
+            const isMultiSheet = Array.isArray(sheetNames) && sheetNames.length > 1
+            const isWideMatrix = !hasDate && (wideTimeColsCount ?? 0) >= 2
+            const isIncompleteMapping = !freshKeys.province && !isCoord
+
+            // ถ้าพบหลายชีต, เป็น Wide Matrix, หรือจับคู่ฟิลด์ไม่ครบ -> เปิด MappingModal ให้ผู้ใช้ตรวจสอบ/ตั้งค่าก่อน
+            if (isMultiSheet || isWideMatrix || isIncompleteMapping) {
+              setPendingImport({
+                fileName: file.name,
+                rows,
+                columns: columns || (rows.length > 0 ? Object.keys(rows[0]) : []),
+                guessedMapping: freshKeys,
+                sheetNames: sheetNames || [],
+                fileBytes: new Uint8Array(buf),
+                inferredFlow: isWideMatrix ? 'dynamic' : (hasDate ? (freshKeys.value ? 'dynamic' : 'linelist') : 'static'),
+                inferredDynamicLayout: isWideMatrix ? 'wide' : 'long',
+              })
+              setMappingModalTab('mapping')
+              setIsMappingOpen(true)
+              return
+            }
+
             const calculatedMode: IngestionMode = isCoord
               ? (hasDate ? 'coord_dynamic' : 'coord_static')
               : (hasDate ? 'admin_dynamic' : 'admin_static')
 
             clearCumulativeCache()
             const result = hasDate
-              ? await buildDictionary(rows, mergedKeys, useAppStore.getState().groupingMode)
-              : await buildStaticDictionary(rows, mergedKeys)
+              ? await buildDictionary(rows, freshKeys, useAppStore.getState().groupingMode)
+              : await buildStaticDictionary(rows, freshKeys)
 
             if (seq !== dictBuildSeqRef.current) return
             useAppStore.setState({
@@ -443,19 +482,38 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
               globalStats: null,
               globalBreaks: [],
             })
-            setGeoMode(isCoord ? 'coordinate' : 'admin')
-            setColorMode((!hasDate && !!mergedKeys.color) ? 'custom' : 'value')
-            setDataKeys(guessedMapping)
+            const hasNonHexCat = !!freshKeys.color && rows.some((r: any) => {
+              const v = String(r[freshKeys.color] ?? '').trim()
+              return !!v && !isExplicitCssColor(v)
+            })
+            if (isCoord && !!freshKeys.value && hasNonHexCat) {
+              useAppStore.getState().setPointCategoryVisual('shape')
+              setColorMode('value')
+            } else if (isCoord && !!freshKeys.color) {
+              useAppStore.getState().setPointCategoryVisual('both')
+              setColorMode('custom')
+            } else if (!hasDate && !!freshKeys.color) {
+              setColorMode('custom')
+            } else {
+              setColorMode('value')
+            }
+            setDataKeys(freshKeys)
             setRawRows(rows, {
               fileName: file.name,
               rowCount,
-              keys: mergedKeys,
+              keys: freshKeys,
               loadedAt: new Date(),
-              ingestionMode: calculatedMode
+              ingestionMode: calculatedMode,
+              flowType: hasDate ? (freshKeys.value ? 'dynamic' : 'linelist') : 'static',
+              fileBytes: new Uint8Array(buf),
             })
+            setGeoMode(isCoord ? 'coordinate' : 'admin')
+            if (!isCoord) {
+              const nextAdminLevel = freshKeys.subdistrict ? 'subdistrict' : freshKeys.district ? 'district' : 'province'
+              setAdminLevel(nextAdminLevel)
+            }
             setDictionary(result.dictionary); setPeriods(result.periods)
             notify('success', t('exp_load_success', { count: rowCount.toLocaleString(), periods: result.periods.length }))
-            if (!guessedMapping.value && !(guessedMapping.province || guessedMapping.district)) setTimeout(() => setIsMappingOpen(true), 150)
           } catch (err: any) {
             notify('error', t('exp_load_failed', { msg: err?.message || String(err) }))
           } finally {
@@ -466,7 +524,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       worker.postMessage({ type: 'LOAD', fileData: buf, fileName: file.name, language: useAppStore.getState().language })
     }
     reader.readAsArrayBuffer(file)
-  }, [setLoading, setRawRows, setDataKeys, setDictionary, setPeriods, setGeoMode, setColorMode, notify, setIsMappingOpen, t])
+  }, [setLoading, setRawRows, setDataKeys, setDictionary, setPeriods, setGeoMode, setAdminLevel, setColorMode, setMappingModalTab, setPendingImport, notify, setIsMappingOpen, t])
 
   const period = periods[currentStep]
   const isStatic = periods.length === 1 && periods[0]?.key === STATIC_KEY
@@ -635,7 +693,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             </button>
 
             <button
-              disabled={colorMode === 'custom'}
+              disabled={geoMode === 'admin' && colorMode === 'custom'}
               onClick={() => {
                 setGeoMode('admin')
                 setDisplayMode('bubble')
@@ -644,11 +702,11 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                 'flex-1 py-1 px-0.5 rounded text-[9px] font-medium transition-all cursor-pointer text-center truncate',
                 geoMode === 'admin' && displayMode === 'bubble'
                   ? 'bg-spatio-primary text-white font-semibold shadow'
-                  : colorMode === 'custom'
+                  : (geoMode === 'admin' && colorMode === 'custom')
                     ? 'text-spatio-muted opacity-40 cursor-not-allowed bg-spatio-bg/50'
                     : 'text-spatio-muted hover:text-spatio-text hover:bg-black/5 dark:hover:bg-white/10'
               )}
-              title={colorMode === 'custom' ? t('exp_vis_bubble_disabled') : t('exp_vis_bubble')}
+              title={(geoMode === 'admin' && colorMode === 'custom') ? t('exp_vis_bubble_disabled') : t('exp_vis_bubble')}
             >
               {t('exp_vis_bubble')}
             </button>
@@ -673,7 +731,30 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             )}
           </div>
 
-          {dataKeys.color && dataKeys.value && (
+          {geoMode === 'coordinate' && dataKeys.lat && dataKeys.lng && (
+            <div className="spatio-glass flex gap-0.5 p-1 border border-spatio-border/30 w-full">
+              {([
+                { id: 'cluster', th: 'จุดพิกัด', en: 'Points' },
+                { id: 'proportional', th: 'ตามขนาด', en: 'Scaled' },
+                { id: 'heatmap', th: 'ความหนาแน่น', en: 'Heatmap' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.id}
+                  onClick={() => setPointStyle(opt.id)}
+                  className={clsx(
+                    'flex-1 py-1 px-0.5 rounded text-[9px] font-medium transition-all cursor-pointer text-center truncate',
+                    pointStyle === opt.id
+                      ? 'bg-spatio-primary text-white font-semibold shadow'
+                      : 'text-spatio-muted hover:text-spatio-text hover:bg-black/5 dark:hover:bg-white/10'
+                  )}
+                >
+                  {language === 'th' ? opt.th : opt.en}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {geoMode === 'admin' && dataKeys.color && dataKeys.value && (
             <div className="spatio-glass flex flex-col gap-1 p-1.5 w-full border border-spatio-border/30">
               <span className="block text-[9px] text-spatio-muted font-bold uppercase mb-0.5 px-1 tracking-tight select-none">
                 {t('exp_color_mode')}
@@ -715,6 +796,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                 {!!dataKeys.date && (
                   <select value={groupingMode} onChange={async (e) => {
                     const newMode = e.target.value as any
+                    setIsPlaying(false)
                     setGroupingMode(newMode)
                     if (rawRows.length > 0 && dataKeys.date) {
                       const seq = ++dictBuildSeqRef.current
@@ -813,7 +895,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
         (isZenMode || isExportMode) ? 'opacity-0 translate-x-12 scale-95 pointer-events-none' : 'opacity-100 translate-x-0 scale-100',
         periods.length > 0 ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
       )}>
-        <MapInfoPanel periodsReady={periods.length > 0} />
+        <MapInfoPanel periodsReady={periods.length > 0} isColorOnly={colorMode === 'custom' && !dataKeys.value && !!dataKeys.color} />
       </div>
 
       <MappingModal />

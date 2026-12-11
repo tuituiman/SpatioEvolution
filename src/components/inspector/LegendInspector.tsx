@@ -9,6 +9,13 @@ interface Props { widgetId: string }
 
 const COLOR_PRESETS = ['#f1f5f9', '#ffffff', '#ffeb3b', '#f97316', '#22c55e', '#06b6d4', '#94a3b8', '#0f172a']
 
+const safeHex = (val: string, fallback = '#000000') => {
+  const s = (val || '').trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`
+  return fallback
+}
+
 const Swatch: React.FC<{ value: string; onChange: (v: string) => void; title?: string }> = ({ value, onChange, title = 'Custom color' }) => (
   <div className="flex gap-1.5 flex-wrap items-center">
     {COLOR_PRESETS.map(c => (
@@ -16,7 +23,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; title?: s
         style={{ backgroundColor: c }}
         className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-slate-700 hover:scale-105'}`} />
     ))}
-    <input type="color" value={value} onChange={e => onChange(e.target.value)}
+    <input type="color" value={safeHex(value)} onChange={e => onChange(e.target.value)}
       className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title={title} />
   </div>
 )
@@ -249,7 +256,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
                   <span className="text-[9px] text-slate-500 w-3">{i + 1}.</span>
                   <input
                     type="color"
-                    value={b.color}
+                    value={safeHex(b.color)}
                     onChange={e => handleCustomBandColorChange(i, e.target.value)}
                     className="w-6 h-5 rounded cursor-pointer border-0 bg-transparent shrink-0"
                     title={isTh ? 'เลือกสี' : 'Pick color'}

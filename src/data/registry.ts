@@ -72,10 +72,12 @@ export class SpatialRegistry {
   ])
   private _byLevel = new Map<AdminLevel, GeoFeature[]>()
   private _ready = false
+  private _version = 0
 
   public onLoadCallbacks: (() => void)[] = []
 
   get isReady() { return this._ready }
+  get version() { return this._version }
 
   /** โหลด GeoJSON หนึ่งระดับ */
   load(geoData: GeoJSON, level: AdminLevel): void {
@@ -126,6 +128,7 @@ export class SpatialRegistry {
     })
 
     this._byLevel.set(level, features)
+    this._version++
     console.log(`[Registry] Loaded ${features.length} features for ${level}`)
 
     // Trigger on-load callbacks to clear invalid caches
@@ -137,6 +140,9 @@ export class SpatialRegistry {
   /** โหลดจาก URL (fetch JSON) */
   async loadFromUrl(url: string, level: AdminLevel): Promise<void> {
     const res = await fetch(url)
+    if (!res.ok) {
+      throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
+    }
     const data = await res.json() as GeoJSON
     this.load(data, level)
   }

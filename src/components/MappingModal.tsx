@@ -2,8 +2,11 @@ import React, { useState, useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type DataKeys, type IngestionMode } from '../store/useAppStore'
 import { locationResolver } from '../data/locationResolver'
-import { parseDate, toDateKey, getPeriodLabel, type DateMode } from '../data/dateParser'
+import { resolveLocationByCoordinates } from '../data/healthZones'
+import { ensureGeoLevelLoaded } from '../map/mapController'
+import { parseDate, toDateKey, getPeriodLabel, isValidWideTimeHeader, type DateMode } from '../data/dateParser'
 import { buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumulativeCache } from '../data/aggregator'
+import { isExplicitCssColor } from '../map/pointShapes'
 import {
   Upload, FileSpreadsheet, CheckCircle2, AlertCircle,
   RefreshCw, Download, ArrowRight, X, Sparkles,
@@ -20,7 +23,7 @@ async function loadXlsx() {
 import clsx from 'clsx'
 import { ExportModal } from './mapping/ExportModal'
 import { PreviewTable } from './mapping/PreviewTable'
-import { readCsvToWorkbook } from '../data/encoding'
+import { readCsvToWorkbook, repairRows } from '../data/encoding'
 import { useTranslation } from '../hooks/useTranslation'
 
 type FlowType = 'static' | 'dynamic' | 'linelist'
@@ -36,9 +39,11 @@ export const MappingModal: React.FC = () => {
     groupingMode, setGroupingMode,
     colorMode, setColorMode,
     mappingModalTab, setMappingModalTab,
+    pendingImport, setPendingImport,
     ingestionMode, setIngestionMode,
     setLoading, notify,
     geoMode, setGeoMode,
+    adminLevel,
     datasets, loadDatasetById, deleteDatasetById, storageUsageBytes, refreshStorageUsage,
     activeDatasetId, clearAllDatasets
   } = useAppStore(useShallow(s => ({
@@ -56,12 +61,15 @@ export const MappingModal: React.FC = () => {
     setColorMode: s.setColorMode,
     mappingModalTab: s.mappingModalTab,
     setMappingModalTab: s.setMappingModalTab,
+    pendingImport: s.pendingImport,
+    setPendingImport: s.setPendingImport,
     ingestionMode: s.ingestionMode,
     setIngestionMode: s.setIngestionMode,
     setLoading: s.setLoading,
     notify: s.notify,
     geoMode: s.geoMode,
     setGeoMode: s.setGeoMode,
+    adminLevel: s.adminLevel,
     datasets: s.datasets,
     loadDatasetById: s.loadDatasetById,
     deleteDatasetById: s.deleteDatasetById,
@@ -92,6 +100,8 @@ export const MappingModal: React.FC = () => {
   const workbookDatasetIdRef = React.useRef<string | null>(null)
   const pendingFlowRef = React.useRef<FlowType>('static')
   const fileBytesRef = React.useRef<Uint8Array | null>(null)
+  const consumedPendingRef = React.useRef<boolean>(false)
+  const [localGeoMode, setLocalGeoMode] = useState<'admin' | 'coordinate'>(geoMode)
 
   // Column mapping states
   const [mapping, setMapping] = useState<DataKeys>({
@@ -107,18 +117,79 @@ export const MappingModal: React.FC = () => {
   const [exportTimeMode, setExportTimeMode] = useState<DateMode>('weekly')
   const [exportAdminFormat, setExportAdminFormat] = useState<'thai' | 'code'>('thai')
   const [exportLayoutFormat, setExportLayoutFormat] = useState<'wide' | 'long'>('wide')
+  const [exportAdminLevel, setExportAdminLevel] = useState<'province' | 'district' | 'subdistrict'>('district')
   const [isExporting, setIsExporting] = useState(false)
   const [deletingDatasetId, setDeletingDatasetId] = useState<string | null>(null)
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false)
 
-  // Auto-fill state if store already has a dataset loaded
+  // Auto-fill state if store has pendingImport or already has a dataset loaded
   useEffect(() => {
+    if (!isMappingOpen) {
+      consumedPendingRef.current = false
+      return
+    }
     if (isMappingOpen) {
       setDeletingDatasetId(null)
       setConfirmDeleteAll(false)
+      setExportAdminLevel(adminLevel)
       refreshStorageUsage().catch(console.warn)
+
+      if (pendingImport) {
+        consumedPendingRef.current = true
+        const nextMapping: DataKeys = {
+          date: pendingImport.guessedMapping.date || '',
+          province: pendingImport.guessedMapping.province || '',
+          district: pendingImport.guessedMapping.district || '',
+          subdistrict: pendingImport.guessedMapping.subdistrict || '',
+          lat: pendingImport.guessedMapping.lat || '',
+          lng: pendingImport.guessedMapping.lng || '',
+          value: pendingImport.guessedMapping.value || '',
+          color: pendingImport.guessedMapping.color || '',
+        }
+        const isCoord = !!(nextMapping.lat && nextMapping.lng)
+        setActiveId(null)
+        setFileName(pendingImport.fileName)
+        setLocalRows(pendingImport.rows)
+        setLocalColumns(pendingImport.columns)
+        setMapping(nextMapping)
+        setUseDist(!!nextMapping.district)
+        setUseSub(!!nextMapping.subdistrict)
+        setUseVal(pendingImport.inferredFlow === 'linelist' ? false : !!nextMapping.value)
+        setUseColor(!!nextMapping.color)
+        setLocalGeoMode(isCoord ? 'coordinate' : 'admin')
+        setActiveFlow(pendingImport.inferredFlow)
+        setDynamicLayout(pendingImport.inferredDynamicLayout)
+        pendingFlowRef.current = pendingImport.inferredFlow
+        workbookDatasetIdRef.current = null
+        fileBytesRef.current = pendingImport.fileBytes || null
+
+        if (pendingImport.sheetNames.length > 1) {
+          setSheetNames(pendingImport.sheetNames)
+          setSelectedSheet(pendingImport.sheetNames[0])
+          if (pendingImport.fileBytes) {
+            loadXlsx().then(XLSX => {
+              try {
+                workbookRef.current = XLSX.read(pendingImport.fileBytes, { type: 'array', cellDates: true })
+              } catch (e) {
+                console.warn('Failed to parse workbook from pendingImport:', e)
+              }
+            })
+          }
+        } else {
+          setSheetNames([])
+          setSelectedSheet('')
+          workbookRef.current = null
+        }
+
+        setMappingModalTab('mapping')
+        setPendingImport(null)
+        return
+      }
+
+      if (consumedPendingRef.current) return
       
       if (rawRows.length > 0 && datasets.length > 0) {
+        setLocalGeoMode(geoMode)
         const meta = datasets.find(d => d.id === activeDatasetId) || datasets[datasets.length - 1]
         setActiveId(meta?.id || null)
         setFileName(meta?.fileName || '')
@@ -130,13 +201,18 @@ export const MappingModal: React.FC = () => {
         setUseVal(!!dataKeys.value)
         setUseColor(!!dataKeys.color)
 
-        // Infer active flow based on ingestionMode and fields
+        // Infer active flow: prefer stored flowType first, fallback to heuristics
         let flow: FlowType = 'static'
-        if (ingestionMode === 'admin_static' || ingestionMode === 'coord_static') {
+        if (meta?.flowType) {
+          flow = meta.flowType
+          setActiveFlow(flow)
+          if (flow === 'dynamic') {
+            setDynamicLayout(dataKeys.date ? 'long' : 'wide')
+          }
+        } else if (ingestionMode === 'admin_static' || ingestionMode === 'coord_static') {
           setActiveFlow('static')
           flow = 'static'
         } else if (dataKeys.date) {
-          // If it has date and is aggregated
           if (rawRows[0] && Object.keys(rawRows[0]).includes(dataKeys.date)) {
             const f = dataKeys.value ? 'dynamic' : 'linelist'
             setActiveFlow(f)
@@ -144,7 +220,6 @@ export const MappingModal: React.FC = () => {
             setDynamicLayout('long')
           }
         } else {
-          // Wide format (Matrix) has no single date column mapped
           setActiveFlow('dynamic')
           flow = 'dynamic'
           setDynamicLayout('wide')
@@ -199,22 +274,23 @@ export const MappingModal: React.FC = () => {
         fileBytesRef.current = null
       }
     }
-  }, [isMappingOpen])
+  }, [isMappingOpen, pendingImport])
 
   if (!isMappingOpen) return null
 
   // Auto-detect columns helper
   const runAutoDetect = (cols: string[], flow: FlowType) => {
     const patterns: Record<string, RegExp> = {
-      province: /รหัสจังหวัด|^(จังหวัด|จ\.|province|changwat|p_code|pcode|pv_code)/i,
-      district: /รหัสอำเภอ|^(อำเภอ|อ\.|district|amphur|amphoe|a_code|acode|am_code)/i,
-      subdistrict: /รหัสตำบล|^(ตำบล|ต\.|subdist|tambon|t_code|tcode|t_code_full)/i,
+      province: /รหัสจังหวัด|^(จังหวัด|จ\.|province|changwat|p_code|pcode|pv_code|admin_code_2)/i,
+      district: /รหัสอำเภอ|^(อำเภอ|อ\.|district|amphur|amphoe|a_code|acode|am_code|admin_code_4)/i,
+      subdistrict: /รหัสตำบล|^(ตำบล|ต\.|subdist|tambon|t_code|tcode|t_code_full|admin_code_6|admin_code$)/i,
       date: /วัน|date|time/i,
-      value: /จำนวน|ยอด|ราย|ผู้ป่วย|case|patient|value|count|total|ปริมาณ/i,
+      lat: /^(lat|latitude|ละติจูด|พิกัด_y|พิกัดy|y|y_coord)$/i,
+      lng: /^(lon|lng|long|longitude|ลองจิจูด|พิกัด_x|พิกัดx|x|x_coord)$/i,
       color: /^(สี|color|hex)$/i,
-      lat: /^(lat|latitude|ละติจูด|พิกัด_y|พิกัดy|y|y_coord)/i,
-      lng: /^(lon|lng|long|longitude|ลองจิจูด|พิกัด_x|พิกัดx|x|x_coord)/i,
+      value: /จำนวน|ยอด|ราย|ผู้ป่วย|case|patient|value|count|total|ปริมาณ/i,
     }
+    const valueExcludeRe = /(^id$|_id$|รหัส|เลขบัตร|รายชื่อ|รายละเอียด|ชื่อ|name|ที่อยู่|address|หมายเหตุ|note|remark|detail|วัน|date|time|สี|color|hex)/i
 
     const detected: DataKeys = {
       date: '', province: '', district: '', subdistrict: '', lat: '', lng: '', value: '', color: ''
@@ -223,17 +299,19 @@ export const MappingModal: React.FC = () => {
     cols.forEach(col => {
       for (const [key, re] of Object.entries(patterns)) {
         const k = key as keyof DataKeys
+        if (k === 'value' && valueExcludeRe.test(col)) continue
         if (!detected[k] && re.test(col)) {
           detected[k] = col
+          break
         }
       }
     })
 
-    // ตรวจจับ Geographic Mode อัตโนมัติ
+    // ตรวจจับ Geographic Mode อัตโนมัติ (local state until user confirms)
     if (detected.lat && detected.lng) {
-      setGeoMode('coordinate')
+      setLocalGeoMode('coordinate')
     } else {
-      setGeoMode('admin')
+      setLocalGeoMode('admin')
     }
 
     if (flow === 'linelist') {
@@ -244,7 +322,7 @@ export const MappingModal: React.FC = () => {
     setUseDist(!!detected.district)
     setUseSub(!!detected.subdistrict)
     setUseVal(flow === 'static' ? !!detected.value : (flow === 'linelist' ? false : true))
-    setUseColor(flow === 'static' ? !!detected.color : false)
+    setUseColor((flow === 'static' || !!(detected.lat && detected.lng)) ? !!detected.color : false)
   }
 
   // Handle uploading based on flow type
@@ -263,7 +341,7 @@ export const MappingModal: React.FC = () => {
   /** Parse a specific sheet from the stored workbook and populate state */
   const processSheet = (workbook: any, sheetName: string, flow: FlowType) => {
     const sheet = workbook.Sheets[sheetName]
-    const XLSX = xlsxModule; const rawJson: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' })
+    const XLSX = xlsxModule; const rawJson: any[] = repairRows(XLSX.utils.sheet_to_json(sheet, { defval: '' }))
 
     if (rawJson.length === 0) {
       setLocalRows([])
@@ -272,6 +350,7 @@ export const MappingModal: React.FC = () => {
       setActiveFlow(flow)
       setActiveId(null)
       setMappingModalTab('mapping')
+      notify('warning', language === 'th' ? `ไม่พบแถวข้อมูลในชีต "${sheetName}"` : `No rows found in sheet "${sheetName}"`)
       return
     }
 
@@ -279,6 +358,11 @@ export const MappingModal: React.FC = () => {
     setLocalRows(rawJson)
     setLocalColumns(cols)
     setActiveFlow(flow)
+    if (flow === 'dynamic') {
+      const hasDateCol = cols.some(c => /วัน|date|time/i.test(c))
+      const wideCols = cols.filter(c => isValidWideTimeHeader(c))
+      setDynamicLayout(!hasDateCol && wideCols.length > 0 ? 'wide' : (hasDateCol ? 'long' : 'wide'))
+    }
     setActiveId(null)
     runAutoDetect(cols, flow)
     setMappingModalTab('mapping')
@@ -366,17 +450,17 @@ export const MappingModal: React.FC = () => {
       const mergedKeys: DataKeys = {
         date: activeFlow === 'static' ? '' : (activeFlow === 'dynamic' && dynamicLayout === 'wide' ? '' : mapping.date),
         province: mapping.province,
-        district: geoMode === 'coordinate' ? '' : (useDist ? mapping.district : ''),
-        subdistrict: geoMode === 'coordinate' ? '' : (useSub ? mapping.subdistrict : ''),
+        district: localGeoMode === 'coordinate' ? '' : (useDist ? mapping.district : ''),
+        subdistrict: localGeoMode === 'coordinate' ? '' : (useSub ? mapping.subdistrict : ''),
         value: (activeFlow === 'static' || activeFlow === 'linelist') ? (useVal ? mapping.value : '') : (dynamicLayout === 'long' ? (useVal ? mapping.value : '') : ''),
-        color: activeFlow === 'static' && useColor ? mapping.color : '',
-        lat: geoMode === 'coordinate' ? mapping.lat : '',
-        lng: geoMode === 'coordinate' ? mapping.lng : ''
+        color: (activeFlow === 'static' || localGeoMode === 'coordinate') && useColor ? mapping.color : '',
+        lat: localGeoMode === 'coordinate' ? mapping.lat : '',
+        lng: localGeoMode === 'coordinate' ? mapping.lng : ''
       }
 
       const calculatedMode: IngestionMode = activeFlow === 'static'
-        ? (geoMode === 'coordinate' ? 'coord_static' : 'admin_static')
-        : (geoMode === 'coordinate' ? 'coord_dynamic' : 'admin_dynamic')
+        ? (localGeoMode === 'coordinate' ? 'coord_static' : 'admin_static')
+        : (localGeoMode === 'coordinate' ? 'coord_dynamic' : 'admin_dynamic')
 
       clearCumulativeCache()
 
@@ -385,17 +469,31 @@ export const MappingModal: React.FC = () => {
       if (activeFlow === 'static') {
         result = await buildStaticDictionary(localRows, mergedKeys)
       } else if (activeFlow === 'dynamic' && dynamicLayout === 'wide') {
-        // Automatically determine time cols
-        const actualGeoCols = geoMode === 'coordinate'
-          ? [mergedKeys.lat, mergedKeys.lng, mergedKeys.province, mergedKeys.color].filter(Boolean)
-          : [mapping.province, useDist ? mapping.district : '', useSub ? mapping.subdistrict : ''].filter(Boolean)
-        const timeCols = localColumns.filter(c => !actualGeoCols.includes(c))
+        // คัดกรองเฉพาะคอลัมน์เวลาที่ถูกต้อง (ตัดคอลัมน์แปลกปลอมที่ไม่ใช่วันที่/สัปดาห์ทิ้งอัตโนมัติ)
+        const actualGeoCols = new Set([
+          mergedKeys.province,
+          mergedKeys.district,
+          mergedKeys.subdistrict,
+          mergedKeys.lat,
+          mergedKeys.lng,
+          mergedKeys.color,
+          mergedKeys.value,
+        ].filter(Boolean))
+        const timeCols = localColumns.filter(c => !actualGeoCols.has(c) && isValidWideTimeHeader(c))
+        if (timeCols.length === 0) {
+          throw new Error(language === 'th'
+            ? 'ไม่พบคอลัมน์ช่วงเวลา (วันที่หรือสัปดาห์ เช่น 2026-05-01, W01) สำหรับตาราง Wide Matrix'
+            : 'No valid time columns (date or week such as 2026-05-01, W01) found for Wide Matrix')
+        }
         result = await buildWideDictionary(localRows, mergedKeys, timeCols)
       } else {
         result = await buildDictionary(localRows, mergedKeys, groupingMode)
       }
 
       // Reset playback/selection states cleanly, then commit new dataset
+      const nextAdminLevel = localGeoMode === 'admin'
+        ? (mergedKeys.subdistrict ? 'subdistrict' : mergedKeys.district ? 'district' : 'province')
+        : adminLevel
       useAppStore.setState({
         currentStep: 0,
         selectedPeriods: new Set<string>(),
@@ -403,8 +501,12 @@ export const MappingModal: React.FC = () => {
         isCumulative: false,
         isPlaying: false,
         globalStats: null,
-        globalBreaks: []
+        globalBreaks: [],
+        labelCallouts: {},
+        selectedLabelId: null,
+        adminLevel: nextAdminLevel,
       })
+      setGeoMode(localGeoMode)
 
       setDataKeys(mergedKeys)
       setRawRows(localRows, {
@@ -414,20 +516,36 @@ export const MappingModal: React.FC = () => {
         keys: mergedKeys,
         loadedAt: new Date(),
         ingestionMode: calculatedMode,
+        flowType: activeFlow,
         fileBytes: fileBytesRef.current || undefined,
         sheetNames: sheetNames.length > 0 ? sheetNames : undefined,
         selectedSheet: selectedSheet || undefined,
       })
 
-      setDictionary(result.dictionary)
-      setPeriods(result.periods)
-
-      // Fallback displayMode to choropleth if we switched to custom colors
-      if (useColor && activeFlow === 'static') {
+      // Set colorMode & pointCategoryVisual before setPeriods (which calls syncStats)
+      if (localGeoMode === 'coordinate') {
+        const hasNumericVal = !!mergedKeys.value || (activeFlow === 'dynamic' && dynamicLayout === 'wide')
+        const hasNonHexCat = !!mergedKeys.color && localRows.some(r => {
+          const v = String(r[mergedKeys.color] ?? '').trim()
+          return !!v && !isExplicitCssColor(v)
+        })
+        if (hasNumericVal && hasNonHexCat) {
+          useAppStore.getState().setPointCategoryVisual('shape')
+          setColorMode('value')
+        } else if (useColor && mergedKeys.color) {
+          useAppStore.getState().setPointCategoryVisual('both')
+          setColorMode('custom')
+        } else {
+          setColorMode('value')
+        }
+      } else if (useColor && mergedKeys.color && activeFlow === 'static') {
         setColorMode('custom')
       } else {
         setColorMode('value')
       }
+
+      setDictionary(result.dictionary)
+      setPeriods(result.periods)
 
       notify('success', t('hub_plot_success'))
       setIsMappingOpen(false)
@@ -448,28 +566,22 @@ export const MappingModal: React.FC = () => {
     try {
       const XLSX = await loadXlsx()
       await locationResolver.init()
+      const useCoordExport = localGeoMode === 'coordinate'
+      if (useCoordExport) {
+        await Promise.all([
+          ensureGeoLevelLoaded('province'),
+          ensureGeoLevelLoaded('district'),
+          ensureGeoLevelLoaded('subdistrict'),
+        ])
+      }
 
       const periodsMap = new Map<string, { key: string; label: string; date: Date }>()
       const dateMode = exportTimeMode
       const hasDateCol = !!mapping.date
 
-      localRows.forEach(row => {
-        const dateVal = hasDateCol ? row[mapping.date] : null
-        let d = parseDate(dateVal)
-        if (!d || isNaN(d.getTime())) {
-          d = new Date('2026-01-01')
-        }
-        const key = toDateKey(d, dateMode)
-        const yearFormat = useAppStore.getState().yearFormat || 'ce'
-        const label = getPeriodLabel(d, dateMode, yearFormat)
-        if (!periodsMap.has(key)) {
-          periodsMap.set(key, { key, label, date: d })
-        }
-      })
-
-      const sortedPeriods = Array.from(periodsMap.values()).sort((a, b) => a.date.getTime() - b.date.getTime())
-
-      const areaLevel = useSub ? 'subdistrict' : (useDist ? 'district' : 'province')
+      const areaLevel = localGeoMode === 'coordinate'
+        ? exportAdminLevel
+        : (useSub ? 'subdistrict' : (useDist ? 'district' : 'province'))
       const aggregated: Record<string, {
         codes: { pCode: string; aCode: string; tCode: string }
         names: { pName: string; aName: string; tName: string }
@@ -477,18 +589,63 @@ export const MappingModal: React.FC = () => {
       }> = {}
 
       const unmatchedRows: any[] = []
+      const yearFormat = useAppStore.getState().yearFormat || 'ce'
+      const isTh = language === 'th'
 
       localRows.forEach(row => {
-        const rawP = String(row[mapping.province] || '')
-        const rawA = useDist ? String(row[mapping.district] || '') : ''
-        const rawT = useSub ? String(row[mapping.subdistrict] || '') : ''
+        const dateVal = hasDateCol ? row[mapping.date] : null
+        const d = hasDateCol ? parseDate(dateVal) : null
+        if (!d || isNaN(d.getTime())) {
+          unmatchedRows.push({
+            ...row,
+            [isTh ? 'สาเหตุที่ไม่นำเข้า' : 'Exclusion Reason']: isTh ? 'ไม่พบวันที่ / รูปแบบวันที่ไม่ถูกต้อง' : 'Missing or invalid date'
+          })
+          return
+        }
 
-        const resolved = locationResolver.resolve(rawP, rawA, rawT)
+        let resolved: { pCode: string; aCode: string; tCode: string; pName: string; aName: string; tName: string } | null = null
+
+        if (useCoordExport) {
+          const lat = parseFloat(String(row[mapping.lat] || '').trim())
+          const lng = parseFloat(String(row[mapping.lng] || '').trim())
+          if (!isNaN(lat) && !isNaN(lng)) {
+            const coordRes = resolveLocationByCoordinates(lat, lng)
+            if (coordRes) {
+              // ดึงชื่อมาตรฐานจาก locationResolver ถ้ามี (เพื่อชื่อเต็มที่สม่ำเสมอ)
+              const full = locationResolver.getByCode(coordRes.tCode || coordRes.aCode || coordRes.pCode)
+              resolved = full ? {
+                pCode: full.pCode || coordRes.pCode,
+                aCode: full.aCode || coordRes.aCode,
+                tCode: full.tCode || coordRes.tCode,
+                pName: full.pName || coordRes.pName,
+                aName: full.aName || coordRes.aName,
+                tName: full.tName || coordRes.tName,
+              } : coordRes
+            }
+          }
+        }
+
+        if (!resolved && mapping.province) {
+          const rawP = String(row[mapping.province] || '')
+          const rawA = useDist ? String(row[mapping.district] || '') : ''
+          const rawT = useSub ? String(row[mapping.subdistrict] || '') : ''
+          resolved = locationResolver.resolve(rawP, rawA, rawT)
+        }
+
         if (!resolved ||
           (areaLevel === 'district' && !resolved.aCode) ||
           (areaLevel === 'subdistrict' && !resolved.tCode)) {
-          unmatchedRows.push(row)
+          unmatchedRows.push({
+            ...row,
+            [isTh ? 'สาเหตุที่ไม่นำเข้า' : 'Exclusion Reason']: isTh ? 'ไม่พบพิกัด / ขอบเขตพื้นที่' : 'Unmatched coordinates / boundary'
+          })
           return
+        }
+
+        const periodKey = toDateKey(d, dateMode)
+        if (!periodsMap.has(periodKey)) {
+          const label = getPeriodLabel(d, dateMode, yearFormat)
+          periodsMap.set(periodKey, { key: periodKey, label, date: d })
         }
 
         let areaKey = resolved.pCode
@@ -499,13 +656,6 @@ export const MappingModal: React.FC = () => {
         if (useVal && mapping.value) {
           val = cleanVal(row[mapping.value])
         }
-
-        const dateVal = hasDateCol ? row[mapping.date] : null
-        let d = parseDate(dateVal)
-        if (!d || isNaN(d.getTime())) {
-          d = new Date('2026-01-01')
-        }
-        const periodKey = toDateKey(d, dateMode)
 
         if (!aggregated[areaKey]) {
           aggregated[areaKey] = {
@@ -518,8 +668,9 @@ export const MappingModal: React.FC = () => {
         aggregated[areaKey].vals[periodKey] = (aggregated[areaKey].vals[periodKey] || 0) + val
       })
 
+      const sortedPeriods = Array.from(periodsMap.values()).sort((a, b) => a.date.getTime() - b.date.getTime())
+
       const sheetData: any[] = []
-      const isTh = language === 'th'
       const colProv = isTh ? 'จังหวัด' : 'Province'
       const colDist = isTh ? 'อำเภอ' : 'District'
       const colSub = isTh ? 'ตำบล' : 'Subdistrict'
@@ -604,7 +755,7 @@ export const MappingModal: React.FC = () => {
 
       if (unmatchedRows.length > 0) {
         const wsUnmatched = XLSX.utils.json_to_sheet(unmatchedRows)
-        const unmatchedTitle = isTh ? 'ข้อมูลที่ไม่พบพิกัด' : 'Unmatched'
+        const unmatchedTitle = isTh ? 'ข้อมูลไม่พบพิกัด - วันที่' : 'Unmatched Location - Date'
         XLSX.utils.book_append_sheet(wb, wsUnmatched, unmatchedTitle)
       }
 
@@ -1007,19 +1158,19 @@ export const MappingModal: React.FC = () => {
                     </span>
                     <div className="bg-spatio-surface p-1 rounded-lg border border-spatio-border flex gap-1">
                       <button
-                        onClick={() => setGeoMode('admin')}
+                        onClick={() => setLocalGeoMode('admin')}
                         className={clsx(
                           'flex-1 text-center py-1.5 text-[10px] rounded font-bold transition-all cursor-pointer',
-                          geoMode === 'admin' ? 'bg-blue-600 text-white shadow' : 'text-spatio-muted hover:text-spatio-text'
+                          localGeoMode === 'admin' ? 'bg-blue-600 text-white shadow' : 'text-spatio-muted hover:text-spatio-text'
                         )}
                       >
                         {t('hub_geo_boundary')}
                       </button>
                       <button
-                        onClick={() => setGeoMode('coordinate')}
+                        onClick={() => setLocalGeoMode('coordinate')}
                         className={clsx(
                           'flex-1 text-center py-1.5 text-[10px] rounded font-bold transition-all cursor-pointer',
-                          geoMode === 'coordinate' ? 'bg-blue-600 text-white shadow' : 'text-spatio-muted hover:text-spatio-text'
+                          localGeoMode === 'coordinate' ? 'bg-blue-600 text-white shadow' : 'text-spatio-muted hover:text-spatio-text'
                         )}
                       >
                         {t('hub_geo_points')}
@@ -1069,7 +1220,7 @@ export const MappingModal: React.FC = () => {
                       </div>
                     )}
 
-                    {geoMode === 'coordinate' ? (
+                    {localGeoMode === 'coordinate' ? (
                       <>
                         {/* Latitude Column */}
                         <div className="flex items-center gap-3 bg-spatio-surface/40 border border-spatio-border px-3 py-2.5 rounded-xl border-l-4 border-l-blue-500">
@@ -1194,12 +1345,16 @@ export const MappingModal: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Color Column */}
-                    {activeFlow === 'static' && (
+                    {/* Color / Category Column */}
+                    {(activeFlow === 'static' || localGeoMode === 'coordinate') && (
                       <div className="flex items-center gap-3 bg-spatio-surface/40 border border-spatio-border px-3 py-2.5 rounded-xl">
                         <div className="w-28 shrink-0 flex items-center gap-1">
                           <input type="checkbox" id="modal-color-chk" checked={useColor} onChange={e => setUseColor(e.target.checked)} className="rounded bg-spatio-surface border-spatio-border accent-blue-500 w-3.5 h-3.5" />
-                          <label htmlFor="modal-color-chk" className="text-[11px] font-semibold text-spatio-text cursor-pointer">{t('hub_use_custom_color')}</label>
+                          <label htmlFor="modal-color-chk" className="text-[11px] font-semibold text-spatio-text cursor-pointer">
+                            {localGeoMode === 'coordinate'
+                              ? (language === 'th' ? 'สี / หมวดหมู่จุด' : 'Point Color / Category')
+                              : t('hub_use_custom_color')}
+                          </label>
                         </div>
                         <select
                           disabled={!useColor}
@@ -1207,7 +1362,11 @@ export const MappingModal: React.FC = () => {
                           onChange={e => setMapping({ ...mapping, color: e.target.value })}
                           className="flex-1 text-[11px] px-2 py-1.5 bg-spatio-surface border border-spatio-border rounded-lg text-spatio-text disabled:opacity-40 disabled:cursor-not-allowed"
                         >
-                          <option value="">{t('hub_select_color_col')}</option>
+                          <option value="">
+                            {localGeoMode === 'coordinate'
+                              ? (language === 'th' ? '— ไม่กำหนด (ใช้สีปกติ / ตามค่า) —' : '— None (Default / Value Palette) —')
+                              : t('hub_select_color_col')}
+                          </option>
                           {localColumns.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                       </div>
@@ -1232,13 +1391,13 @@ export const MappingModal: React.FC = () => {
                   <button
                     onClick={handleLoadToMap}
                     disabled={
-                      geoMode === 'coordinate'
+                      localGeoMode === 'coordinate'
                         ? (!mapping.lat || !mapping.lng || (((activeFlow === 'dynamic' && dynamicLayout === 'long') || activeFlow === 'linelist') && !mapping.date))
                         : (!mapping.province || (((activeFlow === 'dynamic' && dynamicLayout === 'long') || activeFlow === 'linelist') && !mapping.date))
                     }
                     className={clsx(
                       'w-full flex items-center justify-center gap-2 py-3 rounded-xl text-xs font-black transition-all active:scale-95 shadow-md shadow-blue-950/20',
-                      (geoMode === 'coordinate'
+                      (localGeoMode === 'coordinate'
                         ? (!mapping.lat || !mapping.lng || (((activeFlow === 'dynamic' && dynamicLayout === 'long') || activeFlow === 'linelist') && !mapping.date))
                         : (!mapping.province || (((activeFlow === 'dynamic' && dynamicLayout === 'long') || activeFlow === 'linelist') && !mapping.date)))
                         ? 'bg-spatio-surface-alt border border-spatio-border text-spatio-muted/50 cursor-not-allowed shadow-none'
@@ -1266,10 +1425,12 @@ export const MappingModal: React.FC = () => {
 
                     <button
                       onClick={() => setIsExportOpen(true)}
-                      disabled={!mapping.province || !mapping.date}
+                      disabled={
+                        (localGeoMode === 'coordinate' ? (!mapping.lat || !mapping.lng) : !mapping.province) || !mapping.date
+                      }
                       className={clsx(
                         'w-full flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-bold border transition-all active:scale-95 cursor-pointer',
-                        (!mapping.province || !mapping.date)
+                        ((localGeoMode === 'coordinate' ? (!mapping.lat || !mapping.lng) : !mapping.province) || !mapping.date)
                           ? 'bg-spatio-surface border border-spatio-border text-spatio-muted/50 cursor-not-allowed shadow-none'
                           : 'border-indigo-600 dark:border-indigo-500 text-indigo-700 dark:text-indigo-350 bg-indigo-50 dark:bg-indigo-950/20 hover:bg-indigo-650 dark:hover:bg-indigo-500 dark:hover:text-white hover:text-white'
                       )}
@@ -1293,6 +1454,9 @@ export const MappingModal: React.FC = () => {
         setExportAdminFormat={setExportAdminFormat}
         exportLayoutFormat={exportLayoutFormat}
         setExportLayoutFormat={setExportLayoutFormat}
+        geoMode={localGeoMode}
+        exportAdminLevel={exportAdminLevel}
+        setExportAdminLevel={setExportAdminLevel}
         isExporting={isExporting}
         handleExportLineListing={handleExportLineListing}
       />

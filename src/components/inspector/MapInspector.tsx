@@ -10,6 +10,13 @@ interface Props { widgetId: string }
 const COLOR_PRESETS = ['#ffffff', '#ffeb3b', '#f97316', '#22c55e', '#06b6d4', '#a855f7', '#f43f5e']
 const STYLE_COLOR_PRESETS = ['#ffffff', '#f1f5f9', '#94a3b8', '#0f172a', '#ffeb3b', '#f97316', '#22c55e', '#06b6d4', '#a855f7', '#f43f5e']
 
+const safeHex = (val: string, fallback = '#000000') => {
+  const s = (val || '').trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`
+  return fallback
+}
+
 const Swatch: React.FC<{ value: string; onChange: (v: string) => void; presets?: string[]; title?: string }> = ({ value, onChange, presets = STYLE_COLOR_PRESETS, title = 'Custom color' }) => (
   <div className="flex gap-1.5 flex-wrap items-center">
     {presets.map(c => (
@@ -17,7 +24,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; presets?:
         style={{ backgroundColor: c }}
         className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-slate-700 hover:scale-105'}`} />
     ))}
-    <input type="color" value={value} onChange={e => onChange(e.target.value)}
+    <input type="color" value={safeHex(value)} onChange={e => onChange(e.target.value)}
       className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title={title} />
   </div>
 )
@@ -164,7 +171,10 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
                   type="number"
                   min={0}
                   value={mapLabelThreshold}
-                  onChange={e => setMapLabelThreshold(Math.max(0, Number(e.target.value)))}
+                  onChange={e => {
+                    const n = Number(e.target.value)
+                    setMapLabelThreshold(Number.isFinite(n) ? Math.max(0, n) : 0)
+                  }}
                   className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] focus:outline-none focus:border-blue-500"
                 />
               </div>

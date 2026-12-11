@@ -3,6 +3,8 @@ import { clsx } from 'clsx'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type MapWidgetConfig } from '../../store/useAppStore'
 import { COLOR_PALETTES, getNextStartValue, getMap, getDecimalPlaces } from '../../map/mapController'
+import { getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
+import type { PointShape } from '../../map/pointShapes'
 import { MapCallouts } from '../MapCallouts'
 import { CanvasWidgetItem } from './CanvasWidgetItem'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -44,7 +46,16 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     globalBreaks,
     breaksStart,
     widgetConfigs,
-    mapVersion
+    mapVersion,
+    geoMode,
+    pointStyle,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    rawRows,
+    dataKeys,
+    periods,
+    ingestionMode,
+    colorMode,
   } = useAppStore(useShallow(s => ({
     canvasWidgets: s.canvasWidgets,
     canvasSettings: s.canvasSettings,
@@ -63,6 +74,15 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     breaksStart: s.breaksStart,
     widgetConfigs: s.widgetConfigs,
     mapVersion: s.mapVersion,
+    geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    periods: s.periods,
+    ingestionMode: s.ingestionMode,
+    colorMode: s.colorMode,
   })))
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number } | null>(null)
@@ -111,7 +131,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     })
     const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
 
-    const list = globalBreaks.map((b, i) => {
+    const numericList: Array<{ color: string; label: string; shape?: PointShape }> = globalBreaks.map((b, i) => {
       const startVal = i === 0 ? breaksStart : getNextStartValue(globalBreaks[i - 1])
       return {
         color: colors[i] ?? colors[colors.length - 1],
@@ -119,13 +139,34 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       }
     })
     if (globalBreaks.length > 0) {
-      list.push({
+      numericList.push({
         color: colors[globalBreaks.length] ?? colors[colors.length - 1],
         label: `> ${globalBreaks[globalBreaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
       })
     }
-    return list
-  }, [globalBreaks, colors, breaksStart])
+
+    if (geoMode === 'coordinate') {
+      const catEntries = dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
+      const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+      if (catEntries.length > 0) {
+        const catBands: Array<{ color: string; label: string; shape?: PointShape }> = catEntries.map(e => ({
+          color: pointCategoryVisual === 'shape' ? (hasNumericVal ? '#94a3b8' : '#3b82f6') : e.color,
+          label: e.label,
+          shape: pointCategoryVisual === 'color' ? 'circle' : e.shape,
+        }))
+        if (pointCategoryVisual === 'shape' && hasNumericVal && pointStyle !== 'heatmap') {
+          return [...catBands, ...numericList]
+        }
+        return catBands
+      }
+      if (!hasNumericVal || pointStyle === 'heatmap' || (dataKeys.color && colorMode === 'custom')) {
+        return []
+      }
+      return numericList
+    }
+
+    return numericList
+  }, [globalBreaks, colors, breaksStart, geoMode, dataKeys, rawRows, periods, ingestionMode, pointCategoryVisual, pointCategoryStyles, pointStyle, colorMode])
 
   // Dragging annotations (labels and arrows) with Pointer Capture
   const handleAnnotationPointerDown = (

@@ -31,8 +31,8 @@ export function repairMojibake(text: string): string {
       if (code >= 0x0E00 && code <= 0x0E7F) return code - 0x0E00 + 0xA0;
       return SPECIAL_BYTE_MAP[code] ?? (code & 0xFF);
     });
-    const fixed = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    if (/[\u0E01-\u0E7F]/.test(fixed) && !MOJIBAKE_PATTERN.test(fixed)) return fixed;
+    const fixed = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (/[\u0E01-\u0E7F]/.test(fixed) && fixed.length < text.length && !MOJIBAKE_PATTERN.test(fixed)) return fixed;
   } catch { /* ignore */ }
 
   return text;

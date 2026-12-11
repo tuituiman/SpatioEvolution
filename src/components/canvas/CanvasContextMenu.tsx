@@ -49,9 +49,10 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
   return (
     <div
       ref={menuRef}
+      onClick={(e) => e.stopPropagation()}
       className="fixed z-[9999] w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden animate-fade-in"
       style={{ left: safeX, top: safeY }}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
     >
       <div className="bg-slate-800/80 px-4 py-2 border-b border-slate-700">
         <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">{isTh ? 'เพิ่ม Object' : 'Add Object'}</span>
@@ -60,7 +61,10 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
         {menuItems.map((item) => (
           <button
             key={item.type}
-            onClick={() => handleAdd(item.type, item.label)}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleAdd(item.type, item.label)
+            }}
             className="flex items-center gap-3 w-full px-3 py-2.5 text-left text-sm font-medium text-slate-300 hover:text-white hover:bg-indigo-600 rounded-lg transition-colors cursor-pointer"
           >
             <item.icon size={16} className="opacity-70" />
