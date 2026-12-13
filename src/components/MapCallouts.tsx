@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { ensureGeoLevelLoaded, getMap } from '../map/mapController'
 import { getCentroid, getLocKeys, getScopeFilters, isInScope } from '../map/layerUtils'
 import { HEALTH_ZONES } from '../data/healthZones'
-import { cleanName } from '../data/thaiNormalizer'
+import { cleanName, PROVINCE_CODE_MAP } from '../data/thaiNormalizer'
 import { getEffectiveLabelLevels, type LabelLevel } from '../utils/labelHelpers'
 import { registry, type GeoFeature } from '../data/registry'
 import { clsx } from 'clsx'
@@ -48,7 +49,35 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     groupingMode,
     ingestionMode,
     timelineStartKey,
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    mapLabelSource: s.mapLabelSource,
+    mapLabelColumn: s.mapLabelColumn,
+    mapLabelLimit: s.mapLabelLimit,
+    mapLabelThreshold: s.mapLabelThreshold,
+    mapLabelNameLevel: s.mapLabelNameLevel,
+    mapLabelLevels: s.mapLabelLevels,
+    labelCallouts: s.labelCallouts,
+    globalLabelStyle: s.globalLabelStyle,
+    selectedLabelId: s.selectedLabelId,
+    setSelectedLabelId: s.setSelectedLabelId,
+    updateLabelOffset: s.updateLabelOffset,
+    currentStep: s.currentStep,
+    periods: s.periods,
+    dictionary: s.dictionary,
+    adminLevel: s.adminLevel,
+    scope: s.scope,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    isCumulative: s.isCumulative,
+    selectedPeriods: s.selectedPeriods,
+    canvasWidgets: s.canvasWidgets,
+    widgetConfigs: s.widgetConfigs,
+    showLocationPrefix: s.showLocationPrefix,
+    geoMode: s.geoMode,
+    groupingMode: s.groupingMode,
+    ingestionMode: s.ingestionMode,
+    timelineStartKey: s.timelineStartKey,
+  })))
 
   const mapWidget = canvasWidgets?.find(w => w.type === 'map')
   const mapConfig = mapWidget ? (widgetConfigs[mapWidget.id] as MapWidgetConfig | undefined) : undefined
@@ -168,7 +197,9 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
       sliceData.forEach(pt => {
         if (pt.value <= 0 && !pt.color) return
 
-        const id = `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
+        const id = pt.color
+          ? `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}_${pt.color}`
+          : `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
 
         let customVal = ''
         if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0) {
@@ -266,7 +297,8 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
             const matchedProvs = provFeatures.filter(f => {
               const keys = getLocKeys(f.properties, 'province')
               if (filters.scopePCodes && !filters.scopePCodes.has(keys.pCode)) return false
-              return zone.provinces.includes(cleanName(keys.p))
+              const canonicalProv = PROVINCE_CODE_MAP[keys.pCode] || String(f.properties.P_Name_T ?? '')
+              return zone.provinces.includes(cleanName(canonicalProv))
             })
             if (matchedProvs.length === 0) return
 
@@ -316,20 +348,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 
         const features = registry.getFeatures(lvl)
         features.forEach((f: GeoFeature) => {
-          const props = f.properties
-          const pCode = String(props.P_code ?? '').replace(/\D/g, '').padStart(2, '0')
-          const pName = String(props.P_Name_T ?? props.PV_TN ?? '')
-          const aName = String(props.A_Name_T ?? props.AM_TN ?? '')
-          const tName = String(props.T_Name_T ?? props.TB_TN ?? '')
-          let aCode = ''
-          let tCode = ''
-
-          if (lvl === 'district') {
-            aCode = String(props.Admin_code ?? props.A_code_full ?? '').replace(/\D/g, '').padStart(4, '0')
-          } else if (lvl === 'subdistrict') {
-            aCode = String(props.Admin_code ?? props.A_code_full ?? '').replace(/\D/g, '').substring(0, 4).padStart(4, '0')
-            tCode = String(props.Admin_code ?? props.T_code ?? '').replace(/\D/g, '').padStart(6, '0')
-          }
+          const { p: pName, a: aName, t: tName, pCode, aCode, tCode } = getLocKeys(f.properties, lvl)
 
           if (!isAdminFeatureInLevelScope(lvl, pCode, aCode, tCode)) return
 
@@ -589,7 +608,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
               setSelectedLabelId(item.id)
             }}
           >
-            <span className={clsx("inline-block font-bold select-none whitespace-nowrap leading-tight pr-0.5", !isExportMode && "tracking-wide text-shadow-md")}>
+            <span className={clsx("inline-block font-bold select-none whitespace-nowrap leading-tight pr-0.5", !isExportMode && "tracking-wide")}>
               {displayHtml}
             </span>
 

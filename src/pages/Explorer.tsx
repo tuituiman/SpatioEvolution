@@ -12,7 +12,7 @@ import { getScopeFilters } from '../map/layerUtils'
 import { getActiveScopeItems } from '../utils/scopeHelpers'
 import { mountChoropleth, updateChoropleth, clearChoroplethColors, maskChoropleth, destroyChoropleth, forceRedrawChoropleth } from '../map/choroplethLayer'
 import { mountBubbles, destroyBubbles } from '../map/bubbleLayer'
-import { mountBorders, updateBorderVisibility, applyBorderScope, destroyBorders } from '../map/borderLayer'
+import { mountBorders, applyBorderScope, destroyBorders } from '../map/borderLayer'
 import { mountPointLayer, destroyPointLayer } from '../map/pointLayer'
 import { MappingModal } from '../components/MappingModal'
 import { ScopeFilter } from '../components/ScopeFilter'
@@ -31,7 +31,6 @@ import {
   Eye, EyeOff, Ghost, RotateCcw, Moon, Map, Satellite, Paintbrush
 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { ExportOverlays } from '../components/ExportOverlays'
 import { MapCallouts } from '../components/MapCallouts'
 import { CanvasBoard } from '../components/canvas/CanvasBoard'
 
@@ -197,7 +196,8 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   // ── 1. Init Map ──
   useEffect(() => {
     let cancelled = false
-    initMap('spatio-map', isExportMode)
+    const created = initMap('spatio-map', isExportMode)
+    if (!created) return
     loadGeoDataFromJSON().then(() => {
       if (cancelled) return
       setMapReady(true); setGeoLoaded(true)
@@ -303,7 +303,6 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
     if (showBorders) {
       mountBorders(adminLevel)
-      updateBorderVisibility(adminLevel)
       applyBorderScope(getScopeFilters(scope), adminLevel)
     } else {
       destroyBorders()
@@ -827,9 +826,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       {/* Zoom Controls with Vertical Slider */}
       <div className={clsx(
-        "absolute top-4 right-0 z-[1000] flex flex-col items-center rounded-l-xl overflow-hidden shadow-lg border border-r-0 border-spatio-border/35 spatio-glass py-3 transition-all duration-350 ease-out origin-top-right",
+        "absolute top-4 right-0 z-[1000] flex flex-col items-center rounded-l-xl overflow-hidden shadow-lg border border-r-0 border-spatio-border/35 spatio-glass py-3 transition-all duration-300 ease-out origin-top-right",
         (isZenMode || isExportMode) ? "opacity-0 translate-x-12 scale-95 pointer-events-none" : "opacity-100 translate-x-0 scale-100",
-        periods.length > 0 ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
+        periods.length > 0 && !isStatic ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
       )}>
         <button
           onClick={() => fitToScopeObject(scope)}
@@ -863,10 +862,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             onChange={handleZoomSliderChange}
             style={{
               writingMode: 'vertical-lr',
-              WebkitAppearance: 'slider-vertical',
+              direction: 'rtl',
               height: '100%',
               width: '12px',
-              transform: 'rotate(180deg)',
             }}
             className="accent-slate-500 dark:accent-slate-400 cursor-pointer h-full"
           />
@@ -889,9 +887,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       {/* Map Info Panel - shifted slightly inwards to avoid overlapping zoom control */}
       <div className={clsx(
-        'absolute right-12 z-[1000] transition-all duration-350 ease-out origin-bottom-right',
+        'absolute right-12 z-[1000] transition-all duration-300 ease-out origin-bottom-right',
         (isZenMode || isExportMode) ? 'opacity-0 translate-x-12 scale-95 pointer-events-none' : 'opacity-100 translate-x-0 scale-100',
-        periods.length > 0 ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
+        periods.length > 0 && !isStatic ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
       )}>
         <MapInfoPanel periodsReady={periods.length > 0} isColorOnly={colorMode === 'custom' && !dataKeys.value && !!dataKeys.color} />
       </div>
@@ -916,7 +914,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       {/* Timeline Control */}
       {periods.length > 0 && !isStatic && (
         <div className={clsx(
-          "absolute bottom-0 left-0 right-0 z-[1000] spatio-glass border-t border-spatio-border/50 p-3 flex flex-col gap-3 transition-all duration-350 ease-out origin-bottom",
+          "absolute bottom-0 left-0 right-0 z-[1000] spatio-glass border-t border-spatio-border/50 p-3 flex flex-col gap-3 transition-all duration-300 ease-out origin-bottom",
           (isZenMode || isExportMode) ? "opacity-0 translate-y-24 scale-95 pointer-events-none" : "opacity-100 translate-y-0 scale-100"
         )}>
           {/* Collapsible Epidemic Curve Chart */}
@@ -969,12 +967,12 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                 </div>
               )}
             </div>
-            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedStart); }} className="text-spatio-muted hover:text-spatio-text" title={t('exp_zoom_reset')}><SkipBack size={14} /></button>
+            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedStart); }} className="text-spatio-muted hover:text-spatio-text" title={language === 'th' ? 'ไปช่วงเวลาแรก' : 'First period'}><SkipBack size={14} /></button>
             <button onClick={() => { clearPeriodSelection(); useAppStore.getState().prevStep(); }} className="text-spatio-muted hover:text-spatio-text"><ChevronLeft size={16} /></button>
             <button onClick={() => {
               if (!isPlaying) clearPeriodSelection();
               setIsPlaying(!isPlaying);
-            }} className="w-8 h-8 rounded-full bg-spatio-primary hover:bg-blue-500 dark:hover:bg-blue-400 flex items-center justify-center animate-pulse-subtle">
+            }} className="w-8 h-8 rounded-full bg-spatio-primary hover:bg-blue-500 dark:hover:bg-blue-400 flex items-center justify-center">
               {isPlaying ? <Pause size={14} className="text-white" /> : <Play size={14} className="text-white ml-0.5" />}
             </button>
             <button onClick={() => { clearPeriodSelection(); useAppStore.getState().nextStep(); }} className="text-spatio-muted hover:text-spatio-text"><ChevronRight size={16} /></button>
@@ -1084,13 +1082,14 @@ function NotificationBar() {
     clearNotification: s.clearNotification,
   })))
   if (!notification) return null
-  // Only show critical error popups to avoid blocking the map view as requested
-  if (notification.type !== 'error') return null
-  const colors: any = {
+  // Show critical error and warning popups
+  if (notification.type !== 'error' && notification.type !== 'warning') return null
+  const colors: Record<'error' | 'warning', string> = {
     error: 'bg-red-50 dark:bg-red-500/20 border-red-200 dark:border-red-500/40 text-red-800 dark:text-red-300',
+    warning: 'bg-amber-50 dark:bg-amber-500/20 border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300',
   }
   return (
-    <div className={clsx('absolute top-16 left-1/2 -translate-x-1/2 z-[1500] border rounded-xl px-4 py-2.5 text-sm flex items-center gap-3 shadow-xl cursor-pointer animate-slide-up', colors.error)} onClick={clearNotification}>
+    <div className={clsx('absolute top-16 left-1/2 -translate-x-1/2 z-[1500] border rounded-xl px-4 py-2.5 text-sm flex items-center gap-3 shadow-xl cursor-pointer animate-slide-up', colors[notification.type])} onClick={clearNotification}>
       {notification.msg} <span className="text-xs opacity-60">✕</span>
     </div>
   )

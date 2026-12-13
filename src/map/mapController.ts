@@ -70,6 +70,7 @@ export function destroyMap(): void {
     try { _map.remove() } catch { /* ignore */ }
     _map = null
   }
+  _currentTileLayer = null
   useAppStore.getState().setMapReady(false)
 }
 
@@ -197,6 +198,17 @@ export async function ensureGeoLevelLoaded(level: AdminLevel, basePath?: string)
       const data = await res.json()
       registry.load(data, level)
       console.log(`[MapController] Loaded ${level}`)
+      const store = useAppStore.getState()
+      const sc = store.scope
+      const hasActiveScope =
+        sc.region !== 'all' ||
+        sc.province !== 'all' ||
+        sc.district !== 'all' ||
+        (!!sc.subdistrict && sc.subdistrict !== 'all') ||
+        (!!sc.areas && sc.areas.length > 0)
+      if (store.geoMode === 'coordinate' && hasActiveScope) {
+        store.syncStats()
+      }
     } catch (e) {
       console.warn(`[MapController] Failed to load ${level}: ${e}`)
     } finally {
@@ -234,6 +246,8 @@ export async function loadGeoDataFromJSON(basePath?: string): Promise<void> {
 
 // loadGeoDataFromGlobals ถูกลบออก — ใช้ loadGeoDataFromJSON แทนทุกกรณี
 
+let _fitSeq = 0
+
 /** ย้ายแผนที่ไปโฟกัสพื้นที่ที่เลือกตามลำดับชั้นเขต (Subdistrict -> District -> Province -> Health Zone) */
 export function fitToScope(
   province = 'all',
@@ -244,12 +258,13 @@ export function fitToScope(
 ): void {
   const map = _map
   if (!map) return
+  const seq = ++_fitSeq
   const fitOpts: L.FitBoundsOptions = { padding: [40, 40], duration: 1.0, ...options }
 
   // 1. Zoom to subdistrict
   if (province !== 'all' && district !== 'all' && subdistrict && subdistrict !== 'all') {
     Promise.all([ensureGeoLevelLoaded('subdistrict'), import('../data/healthZones')]).then(([, { computeSubdistrictBounds }]) => {
-      if (map !== _map) return
+      if (seq !== _fitSeq || map !== _map) return
       const bounds = computeSubdistrictBounds(province, district, subdistrict)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
@@ -261,7 +276,7 @@ export function fitToScope(
   // 2. Zoom to district
   if (province !== 'all' && district !== 'all') {
     Promise.all([ensureGeoLevelLoaded('district'), import('../data/healthZones')]).then(([, { computeDistrictBounds }]) => {
-      if (map !== _map) return
+      if (seq !== _fitSeq || map !== _map) return
       const bounds = computeDistrictBounds(province, district)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
@@ -273,7 +288,7 @@ export function fitToScope(
   // 3. Zoom to province
   if (province !== 'all') {
     Promise.all([ensureGeoLevelLoaded('province'), import('../data/healthZones')]).then(([, { computeProvinceBounds }]) => {
-      if (map !== _map) return
+      if (seq !== _fitSeq || map !== _map) return
       const bounds = computeProvinceBounds(province)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
@@ -285,7 +300,7 @@ export function fitToScope(
   // 4. Zoom to health zone (region)
   if (region !== 'all') {
     import('../data/healthZones').then(({ HEALTH_ZONES }) => {
-      if (map !== _map) return
+      if (seq !== _fitSeq || map !== _map) return
       const zone = HEALTH_ZONES.find(z => z.id === Number(region))
       if (zone && zone.bounds) {
         map.flyToBounds(zone.bounds as L.LatLngBoundsExpression, fitOpts)
@@ -314,13 +329,14 @@ export function fitToScopeObject(scope: AppState['scope'], options?: L.FitBounds
     return
   }
 
+  const seq = ++_fitSeq
   const loadTasks: Promise<void>[] = []
   if (items.some(i => i.province !== 'all' || i.region !== 'all')) loadTasks.push(ensureGeoLevelLoaded('province'))
   if (items.some(i => i.district !== 'all')) loadTasks.push(ensureGeoLevelLoaded('district'))
   if (items.some(i => i.subdistrict && i.subdistrict !== 'all')) loadTasks.push(ensureGeoLevelLoaded('subdistrict'))
 
   Promise.all([...loadTasks, import('../data/healthZones')]).then((results) => {
-    if (map !== _map) return
+    if (seq !== _fitSeq || map !== _map) return
     const { computeMultiScopeBounds } = results[results.length - 1] as typeof import('../data/healthZones')
     const bounds = computeMultiScopeBounds(items)
     if (bounds) {
@@ -350,16 +366,17 @@ export function getNextStartValue(v: number): number {
 }
 
 export function getDecimalPlaces(v: number): number {
+  if (!Number.isFinite(v)) return 0
   const str = v.toString()
+  if (/[eE]/.test(str)) {
+    const [mantissa, expStr] = str.toLowerCase().split('e')
+    const decimals = (mantissa.split('.')[1] || '').length
+    const exp = parseInt(expStr, 10)
+    return Math.min(20, Math.max(0, decimals - exp))
+  }
   const dotIdx = str.indexOf('.')
   if (dotIdx === -1) return 0
-  if (str.includes('e') || str.includes('E')) {
-    const parts = str.split(/[eE]/)
-    const decimals = (parts[0].split('.')[1] || '').length
-    const exp = parseInt(parts[1], 10)
-    if (exp < 0) return decimals - exp
-  }
-  return str.length - dotIdx - 1
+  return Math.min(20, str.length - dotIdx - 1)
 }
 
 /** Format class intervals from breaks without inverted or redundant X-X labels */

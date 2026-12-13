@@ -56,16 +56,21 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
   const {
     widgetConfigs, setWidgetConfig,
     mapLabelSource, setMapLabelSource,
+    mapLabelColumn, setMapLabelColumn,
     mapLabelLimit, setMapLabelLimit,
     mapLabelThreshold, setMapLabelThreshold,
     mapLabelNameLevel,
     mapLabelLevels, setMapLabelLevels, toggleMapLabelLevel,
     adminLevel,
+    geoMode,
+    rawRows,
     globalLabelStyle, updateGlobalLabelStyle,
     showLocationPrefix, setShowLocationPrefix,
     showBaseMap, setShowBaseMap,
     canvasSettings, setCanvasSettings,
   } = useAppStore()
+
+  const availableColumns = rawRows.length > 0 ? Object.keys(rawRows[0]) : []
 
   const effectiveLabelLevels = getEffectiveLabelLevels(mapLabelLevels, mapLabelNameLevel, adminLevel)
   const isTransparentBg = Boolean(canvasSettings.transparentBg)
@@ -141,6 +146,9 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
                 const next = e.target.checked
                 setShowBaseMap(next)
                 updateBaseMapVisibility(next)
+                if (next) {
+                  setCanvasSettings({ transparentBg: false })
+                }
               }}
               className="sr-only peer"
             />
@@ -196,61 +204,82 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
             <option value="name">{isTh ? 'ชื่อพื้นที่' : 'Area Name'}</option>
             <option value="value">{isTh ? 'ค่าสถิติ' : 'Value'}</option>
             <option value="name-value">{isTh ? 'ชื่อ + ค่าสถิติ' : 'Name + Value'}</option>
+            {availableColumns.length > 0 && (
+              <option value="custom-column">{isTh ? 'คอลัมน์จากไฟล์ (Custom)' : 'Custom Column'}</option>
+            )}
           </select>
         </div>
+
+        {mapLabelSource === 'custom-column' && availableColumns.length > 0 && (
+          <div className="space-y-1">
+            <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'เลือกคอลัมน์ป้ายกำกับ' : 'Label Column'}</label>
+            <select
+              value={mapLabelColumn}
+              onChange={e => setMapLabelColumn(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] cursor-pointer focus:outline-none"
+            >
+              <option value="">{isTh ? '-- เลือกคอลัมน์ --' : '-- Select column --'}</option>
+              {availableColumns.map(col => (
+                <option key={col} value={col}>{col}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Label font size */}
         {mapLabelSource !== 'none' && (
           <>
-            {/* Multi-Level Name Selector */}
-            <div className="space-y-1.5 pb-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] font-semibold text-slate-400">
-                  {isTh ? 'ระดับชื่อพื้นที่ (เลือกได้หลายระดับ)' : 'Label Levels (Multi-select)'}
-                </label>
-                {mapLabelLevels.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setMapLabelLevels([])}
-                    className="text-[9px] text-blue-400 hover:underline cursor-pointer"
-                  >
-                    {isTh ? 'รีเซ็ต (1 ระดับ)' : 'Reset (Default)'}
-                  </button>
+            {/* Multi-Level Name Selector (Admin mode only) */}
+            {geoMode !== 'coordinate' && (
+              <div className="space-y-1.5 pb-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] font-semibold text-slate-400">
+                    {isTh ? 'ระดับชื่อพื้นที่ (เลือกได้หลายระดับ)' : 'Label Levels (Multi-select)'}
+                  </label>
+                  {mapLabelLevels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMapLabelLevels([])}
+                      className="text-[9px] text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {isTh ? 'รีเซ็ต (1 ระดับ)' : 'Reset (Default)'}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {([
+                    { key: 'region', th: 'เขตสุขภาพ', en: 'Health Region' },
+                    { key: 'province', th: 'จังหวัด', en: 'Province' },
+                    { key: 'district', th: 'อำเภอ / เขต', en: 'District' },
+                    { key: 'subdistrict', th: 'ตำบล / แขวง', en: 'Subdistrict' },
+                  ] as const).map(opt => {
+                    const active = effectiveLabelLevels.includes(opt.key)
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => handleToggleLabelLevel(opt.key)}
+                        className={`px-2 py-1 rounded text-[10px] font-bold border text-left transition-colors cursor-pointer flex items-center justify-between ${
+                          active
+                            ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                        }`}
+                      >
+                        <span>{isTh ? opt.th : opt.en}</span>
+                        <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-blue-400' : 'bg-slate-700'}`} />
+                      </button>
+                    )
+                  })}
+                </div>
+                {effectiveLabelLevels.length > 1 && (
+                  <p className="text-[8.5px] text-slate-400 leading-snug">
+                    {isTh
+                      ? 'ระดับบนแสดงชื่อครบทุกพื้นที่ • ระดับล่างแสดงค่าและกรองตามเงื่อนไข'
+                      : 'Upper levels show all names • Deepest level applies values & filter'}
+                  </p>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-1">
-                {([
-                  { key: 'region', th: 'เขตสุขภาพ', en: 'Health Region' },
-                  { key: 'province', th: 'จังหวัด', en: 'Province' },
-                  { key: 'district', th: 'อำเภอ / เขต', en: 'District' },
-                  { key: 'subdistrict', th: 'ตำบล / แขวง', en: 'Subdistrict' },
-                ] as const).map(opt => {
-                  const active = effectiveLabelLevels.includes(opt.key)
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => handleToggleLabelLevel(opt.key)}
-                      className={`px-2 py-1 rounded text-[10px] font-bold border text-left transition-colors cursor-pointer flex items-center justify-between ${
-                        active
-                          ? 'bg-blue-600/25 border-blue-500 text-blue-300'
-                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                      }`}
-                    >
-                      <span>{isTh ? opt.th : opt.en}</span>
-                      <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-blue-400' : 'bg-slate-700'}`} />
-                    </button>
-                  )
-                })}
-              </div>
-              {effectiveLabelLevels.length > 1 && (
-                <p className="text-[8.5px] text-slate-400 leading-snug">
-                  {isTh
-                    ? 'ระดับบนแสดงชื่อครบทุกพื้นที่ • ระดับล่างแสดงค่าและกรองตามเงื่อนไข'
-                    : 'Upper levels show all names • Deepest level applies values & filter'}
-                </p>
-              )}
-            </div>
+            )}
             {/* Label Density Limit */}
             <div className="space-y-1">
               <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'การจำกัดป้ายกำกับ' : 'Label Filter'}</label>
@@ -308,18 +337,20 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
               <Swatch value={globalLabelStyle.textStrokeColor ?? '#000000'} onChange={v => updateGlobalLabelStyle({ textStrokeColor: v })} presets={['#000000', ...COLOR_PRESETS]} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
             </div>
 
-            {/* Show Location Prefix */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
-              <div className="space-y-0.5 pr-2">
-                <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🏷️ แสดงคำนำหน้าพื้นที่' : '🏷️ Show Location Prefix'}</span>
-                <span className="text-[8px] text-slate-500 block">{isTh ? 'เช่น "จังหวัดลำปาง" / "เมืองลำปาง"' : 'e.g. Thai province/district prefix'}</span>
+            {/* Show Location Prefix (Admin mode only) */}
+            {geoMode !== 'coordinate' && (
+              <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
+                <div className="space-y-0.5 pr-2">
+                  <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🏷️ แสดงคำนำหน้าพื้นที่' : '🏷️ Show Location Prefix'}</span>
+                  <span className="text-[8px] text-slate-500 block">{isTh ? 'เช่น "จังหวัดลำปาง" / "เมืองลำปาง"' : 'e.g. Thai province/district prefix'}</span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input type="checkbox" checked={showLocationPrefix}
+                    onChange={e => setShowLocationPrefix(e.target.checked)} className="sr-only peer" />
+                  <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+                </label>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input type="checkbox" checked={showLocationPrefix}
-                  onChange={e => setShowLocationPrefix(e.target.checked)} className="sr-only peer" />
-                <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
-              </label>
-            </div>
+            )}
 
             {/* Show callouts */}
             <div className="flex items-center justify-between">

@@ -194,7 +194,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[], overrid
       const key = rawColor
         ? `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
         : `${lat.toFixed(5)},${lng.toFixed(5)}`
-      const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดพิกัด' : 'Point'))
+      const label = String((dataKeys.province && row[dataKeys.province]) || (dataKeys.district && row[dataKeys.district]) || (isTh ? 'จุดพิกัด' : 'Point'))
       const color = rawColor || undefined
 
       if (!stationsMap.has(key)) {
@@ -284,7 +284,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[], overrid
         const color = rawColor || undefined
         if (hasValCol && val <= 0 && !color) return
 
-        const label = String(row[dataKeys.province] || row[dataKeys.district] || (isTh ? 'จุดพิกัด' : 'Point'))
+        const label = String((dataKeys.province && row[dataKeys.province]) || (dataKeys.district && row[dataKeys.district]) || (isTh ? 'จุดพิกัด' : 'Point'))
         const category = (color && !isExplicitCssColor(color)) ? color : undefined
         const aggKey = rawColor
           ? `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
@@ -373,18 +373,18 @@ export function mountPointLayer(): void {
   const buildPointTooltip = (pt: PointRecord, densityMode = false): string => {
     const title = escapeHtml(pt.label ?? (isTh ? 'จุดพิกัด' : 'Point'))
     const catHtml = pt.category
-      ? `<div>${escapeHtml(dataKeys.color || (isTh ? 'หมวดหมู่' : 'Category'))}: <span class="text-emerald-400 font-bold">${escapeHtml(pt.category)}</span></div>`
+      ? `<div>${escapeHtml(dataKeys.color || (isTh ? 'หมวดหมู่' : 'Category'))}: <span class="text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(pt.category)}</span></div>`
       : ''
     const valLabel = densityMode
       ? (isTh ? 'ความหนาแน่น:' : 'Density:')
       : escapeHtml(dataKeys.value || (isTh ? 'ค่าตัวเลข:' : 'Value:'))
     const valHtml = hasNumericVal
-      ? `<div>${valLabel} <span class="text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>`
+      ? `<div>${valLabel} <span class="text-blue-600 dark:text-blue-400 font-bold">${pt.value.toLocaleString()}</span></div>`
       : ''
-    const coordsHtml = `<div class="text-[10px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>`
+    const coordsHtml = `<div class="text-[10px] text-spatio-muted mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}</div>`
     return `
-      <div class="p-1 text-slate-100 text-xs font-semibold">
-        <div class="font-bold border-b border-slate-700 pb-1 mb-1">${title}</div>
+      <div class="p-1 text-spatio-text text-xs font-semibold">
+        <div class="font-bold border-b border-spatio-border pb-1 mb-1">${title}</div>
         ${catHtml}
         ${valHtml}
         ${coordsHtml}
@@ -416,7 +416,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(buildPointTooltip(pt), {
         direction: 'top',
-        className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm'
+        className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm'
       })
 
       // ── Draw Faded Community Radius Circle (in meters) ──
@@ -429,7 +429,8 @@ export function mountPointLayer(): void {
           color: color,
           weight: 1,
           opacity: 0.4,
-          dashArray: '4, 4'
+          dashArray: '4, 4',
+          interactive: false
         })
         _pointLayerGroup!.addLayer(bufferCircle)
       }
@@ -456,7 +457,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(buildPointTooltip(pt, true), {
         direction: 'top',
-        className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2'
+        className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2'
       })
 
       _pointLayerGroup!.addLayer(marker)
@@ -472,6 +473,7 @@ export function mountPointLayer(): void {
         fillOpacity: 0.9,
         color: '#e2e8f0',
         weight: 1,
+        interactive: false
       })
       _pointLayerGroup!.addLayer(marker)
     })
@@ -496,7 +498,7 @@ export function mountPointLayer(): void {
 
       marker.bindTooltip(buildPointTooltip(pt), {
         direction: 'top',
-        className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2'
+        className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2'
       })
 
       // ── Draw Faded Community Radius Circle (in meters) ──
@@ -509,7 +511,8 @@ export function mountPointLayer(): void {
           color: fillColor,
           weight: 1,
           opacity: 0.4,
-          dashArray: '4, 4'
+          dashArray: '4, 4',
+          interactive: false
         })
         _pointLayerGroup!.addLayer(bufferCircle)
       }
@@ -523,14 +526,16 @@ export function mountPointLayer(): void {
   if (driftRes && driftRes.trajectory && driftRes.trajectory.length >= 2) {
     const latlngs = driftRes.trajectory.map((t: any) => t.centroid)
     
-    // Draw neon trajectory path polyline
+    // Draw neon trajectory path polyline beneath centroid dots
     const path = L.polyline(latlngs, {
       pane: PANES.BUBBLE.name,
       color: '#06b6d4', // Neon Cyan
       weight: 4,
       opacity: 0.9,
-      dashArray: '6, 6'
+      dashArray: '6, 6',
+      interactive: false
     })
+    _pointLayerGroup!.addLayer(path)
 
     // Draw neon arrow/dots at each centroid
     driftRes.trajectory.forEach((t: any, idx: number) => {
@@ -547,17 +552,15 @@ export function mountPointLayer(): void {
       })
 
       marker.bindTooltip(`
-        <div class="p-1 text-slate-100 text-xs font-semibold">
-          <div class="font-bold border-b border-slate-700 pb-1 mb-1">${escapeHtml(t.label)}</div>
-          <div class="text-cyan-400 font-bold">${isTh ? 'จุดศูนย์กลางการระบาด (Weighted Centroid)' : 'Outbreak Center (Weighted Centroid)'}</div>
-          <div class="text-[9px] text-slate-400 mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${t.centroid[0].toFixed(4)}, ${t.centroid[1].toFixed(4)}</div>
+        <div class="p-1 text-spatio-text text-xs font-semibold">
+          <div class="font-bold border-b border-spatio-border pb-1 mb-1">${escapeHtml(t.label)}</div>
+          <div class="text-cyan-600 dark:text-cyan-400 font-bold">${isTh ? 'จุดศูนย์กลางการระบาด (Weighted Centroid)' : 'Outbreak Center (Weighted Centroid)'}</div>
+          <div class="text-[9px] text-spatio-muted mt-0.5">${isTh ? 'พิกัด:' : 'Coords:'} ${t.centroid[0].toFixed(4)}, ${t.centroid[1].toFixed(4)}</div>
         </div>
-      `, { sticky: true, className: 'spatio-tooltip-leaflet border border-slate-700 bg-slate-900/90 rounded-lg p-2' })
+      `, { sticky: true, className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2' })
 
       _pointLayerGroup!.addLayer(marker)
     })
-
-    _pointLayerGroup!.addLayer(path)
   }
 
   // ส่งเลเยอร์ขึ้นแสดงบนแผนที่ Leaflet จริง

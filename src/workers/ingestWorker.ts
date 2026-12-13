@@ -25,16 +25,16 @@ function detectColumns(columns: string[], rows: Record<string, unknown>[]): Reco
     lat: '', lng: '', value: '', color: ''
   }
   const patterns: Record<string, RegExp> = {
-    province:    /รหัสจังหวัด|^(จังหวัด|จ\.|province|changwat|p_code|pcode|pv_code|admin_code_2)/i,
-    district:    /รหัสอำเภอ|^(อำเภอ|อ\.|district|amphur|amphoe|a_code|acode|am_code|admin_code_4)/i,
-    subdistrict: /รหัสตำบล|^(ตำบล|ต\.|subdist|tambon|t_code|tcode|t_code_full|admin_code_6|admin_code$)/i,
+    province:    /รหัสจังหวัด|^(ชื่อจังหวัด|จังหวัด|จ\.|province|changwat|p_code|pcode|pv_code|admin_code_2)/i,
+    district:    /รหัสอำเภอ|^(ชื่ออำเภอ|อำเภอ|เขต|อ\.|district|amphur|amphoe|a_code|acode|am_code|admin_code_4)/i,
+    subdistrict: /รหัสตำบล|^(ชื่อตำบล|ตำบล|แขวง|ต\.|subdist|tambon|t_code|tcode|t_code_full|admin_code_6|admin_code$)/i,
     date:        /วัน|date|time/i,
     lat:         /^(lat|latitude|ละติจูด|พิกัด_y|พิกัดy|y|y_coord)$/i,
     lng:         /^(lon|lng|long|longitude|ลองจิจูด|พิกัด_x|พิกัดx|x|x_coord)$/i,
     color:       /^(สี|color|hex)$/i,
     value:       /จำนวน|ยอด|ราย|ผู้ป่วย|case|patient|value|count|total|ปริมาณ/i,
   }
-  const valueExcludeRe = /(^id$|_id$|รหัส|เลขบัตร|รายชื่อ|รายละเอียด|ชื่อ|name|ที่อยู่|address|หมายเหตุ|note|remark|detail|วัน|date|time|สี|color|hex)/i
+  const valueExcludeRe = /(\bid\b|_id$|_no$|\bno\.?$|รหัส|เลขบัตร|รายชื่อ|รายละเอียด|ชื่อ|name|ที่อยู่|address|หมายเหตุ|note|remark|detail|วัน|date|time|สี|color|hex)/i
 
   // 1. ตรวจจากชื่อหัวตารางก่อน
   for (const col of columns) {
@@ -58,20 +58,23 @@ function detectColumns(columns: string[], rows: Record<string, unknown>[]): Reco
       // ข้ามคอลัมน์ที่เดาได้จากชื่อไปแล้ว
       if (mappedCols.has(col) || !codeOrAdminHint.test(col)) continue
 
-      let digits2 = 0, digits4 = 0, digits6 = 0
+      let nonEmpty = 0, digits2 = 0, digits4 = 0, digits6 = 0
 
       samples.forEach(row => {
         const val = String(row[col] || '').trim()
         if (!val) return
+        nonEmpty++
         if (/^\d{2}$/.test(val)) digits2++
         else if (/^\d{4}$/.test(val)) digits4++
         else if (/^\d{6}$/.test(val)) digits6++
       })
 
+      if (nonEmpty === 0) continue
+
       // ถ้าเจอตัวเลขเยอะๆ ในคอลัมน์ที่ชื่อใกล้เคียง ให้เทน้ำหนักไปทางนั้น
-      if (digits6 > sampleSize * 0.5 && !mapping.subdistrict && /รหัส|code|admin|ต\.|ตำบล|sub|tambon|area|loc/i.test(col)) mapping.subdistrict = col
-      else if (digits4 > sampleSize * 0.5 && !mapping.district && /รหัส|code|admin|อ\.|อำเภอ|dist|amphoe|area|loc/i.test(col)) mapping.district = col
-      else if (digits2 > sampleSize * 0.5) {
+      if (digits6 > nonEmpty * 0.5 && !mapping.subdistrict && /รหัส|code|admin|ต\.|ตำบล|sub|tambon|area|loc/i.test(col)) mapping.subdistrict = col
+      else if (digits4 > nonEmpty * 0.5 && !mapping.district && /รหัส|code|admin|อ\.|อำเภอ|dist|amphoe|area|loc/i.test(col)) mapping.district = col
+      else if (digits2 > nonEmpty * 0.5) {
         // เลข 2 หลักอาจจะเป็น จังหวัด อำเภอ หรือ ตำบล (แบบย่อย) ก็ได้
         if (!mapping.province && /จ\.|จังหวัด|prov|changwat/i.test(col)) mapping.province = col
         else if (!mapping.district && /อ\.|อำเภอ|dist|amphoe/i.test(col)) mapping.district = col

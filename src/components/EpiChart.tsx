@@ -52,6 +52,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     dataKeys,
     currentStep,
     adminLevel,
+    theme,
     canvasSettings,
     isCumulative,
     epiCurveMode,
@@ -76,6 +77,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     dataKeys: s.dataKeys,
     currentStep: s.currentStep,
     adminLevel: s.adminLevel,
+    theme: s.theme,
     canvasSettings: s.canvasSettings,
     isCumulative: s.isCumulative,
     epiCurveMode: s.epiCurveMode,
@@ -109,18 +111,25 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return idx === -1 ? periods.length - 1 : idx
   }, [periods, timelineEndKey])
 
-  const isDark = canvasSettings.theme === 'dark'
+  const isSystemDark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  const isDark = isExportPreview
+    ? canvasSettings.theme === 'dark'
+    : theme === 'dark' || (theme === 'system' && isSystemDark)
   const textColor = config?.textColor ?? (isDark ? '#cbd5e1' : '#334155')
-  const mutedColor = isDark ? '#94a3b8' : '#64748b'
+  const mutedColor = config?.textColor ?? (isDark ? '#94a3b8' : '#64748b')
   const gridColor = config?.gridColor ?? (isDark ? '#334155' : '#e2e8f0')
 
   const hexToRgba = (hex: string, alpha: number) => {
     if (!hex || hex === 'transparent') return 'transparent'
-    hex = hex.replace('#', '')
-    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('')
-    const r = parseInt(hex.substring(0, 2), 16)
-    const g = parseInt(hex.substring(2, 4), 16)
-    const b = parseInt(hex.substring(4, 6), 16)
+    const clean = hex.replace('#', '').trim()
+    if (!/^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(clean)) return hex
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean
+    const r = parseInt(full.substring(0, 2), 16)
+    const g = parseInt(full.substring(2, 4), 16)
+    const b = parseInt(full.substring(4, 6), 16)
     return `rgba(${r}, ${g}, ${b}, ${alpha})`
   }
 
@@ -139,6 +148,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const [dragStart, setDragStart] = useState<number | null>(null)
   const [dragCurrent, setDragCurrent] = useState<number | null>(null)
   const justDragged = useRef(false)
+  const svgRef = useRef<SVGSVGElement>(null)
 
   const scrollWrapperRef = useRef<HTMLDivElement>(null)
   const hasPeriods = periods.length > 0
@@ -364,19 +374,23 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       })
     }
 
-    const shouldAccumulate = isCumulative && effectiveEpiCurveMode === 'cumulative'
-    const finalValues = shouldAccumulate
-      ? values.reduce<number[]>((acc, val, idx) => {
-          const prev = idx > 0 ? acc[idx - 1] : 0
-          acc.push(prev + val)
-          return acc
-        }, [])
-      : values
-
     const sIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
     const eIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
     const validStart = sIdx === -1 ? 0 : sIdx
     const validEnd = eIdx === -1 ? periods.length - 1 : eIdx
+
+    const shouldAccumulate = isCumulative && effectiveEpiCurveMode === 'cumulative'
+    const finalValues = shouldAccumulate
+      ? values.reduce<number[]>((acc, val, idx) => {
+          if (idx < validStart) {
+            acc.push(0)
+          } else {
+            const prev = idx > validStart ? acc[idx - 1] : 0
+            acc.push(prev + val)
+          }
+          return acc
+        }, [])
+      : values
 
     let labelsToUse = labels
     let valuesToUse = finalValues
@@ -428,18 +442,15 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return m
   }, [isMultiCompare, compareSeriesData, chartData.maxVal])
 
-  if (periods.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-48 text-spatio-muted text-sm">
-        {language === 'th' ? 'ไม่มีข้อมูลกราฟ' : 'No chart data'}
-      </div>
-    )
-  }
-
-  // Width and height settings
+  // Width and height settings (computed unconditionally so drag effect can precede early return)
   const activeZoom = isExportPreview ? 1.0 : zoom
 
-  const chartW = Math.max(40, Math.max(containerWidth, 100) * activeZoom - paddingLeft - paddingRight)
+  const minBarSpace = 3
+  const chartW = Math.max(
+    40,
+    Math.max(containerWidth, 100) * activeZoom - paddingLeft - paddingRight,
+    isExportPreview ? 0 : chartData.labels.length * minBarSpace
+  )
   const chartH = Math.max(40, Math.max(containerHeight, 100) - paddingTop - paddingBottom)
   const width = chartW + paddingLeft + paddingRight
   const height = chartH + paddingTop + paddingBottom
@@ -450,6 +461,54 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
 
   // Adaptive labels
   const labelStep = Math.max(1, Math.ceil(80 / barSpace))
+
+  useEffect(() => {
+    if (dragStart === null) return
+    let latestX = dragStart
+    const onMove = (ev: MouseEvent) => {
+      const svg = svgRef.current
+      if (!svg) return
+      const rect = svg.getBoundingClientRect()
+      latestX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left))
+      setDragCurrent(latestX)
+    }
+    const onUp = () => {
+      const minX = Math.min(dragStart, latestX)
+      const maxX = Math.max(dragStart, latestX)
+      if (maxX - minX >= 5) {
+        justDragged.current = true
+        const newSelected = new Set<string>(selectedPeriods)
+        let addedAny = false
+        chartData.keys.forEach((key, idx) => {
+          const xBar = paddingLeft + idx * barSpace
+          const xBarEnd = xBar + barWidth
+          if (xBarEnd >= minX && xBar <= maxX) {
+            newSelected.add(key)
+            addedAny = true
+          }
+        })
+        if (addedAny && newSelected.size > 0) {
+          setSelectedPeriods(newSelected)
+        }
+      }
+      setDragStart(null)
+      setDragCurrent(null)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [dragStart, barSpace, barWidth, paddingLeft, chartData.keys, selectedPeriods, setSelectedPeriods])
+
+  if (periods.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-48 text-spatio-muted text-sm">
+        {language === 'th' ? 'ไม่มีข้อมูลกราฟ' : 'No chart data'}
+      </div>
+    )
+  }
 
   const handleZoom = (delta: number) => {
     if (delta === 0) {
@@ -535,9 +594,11 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const hasSelection = selectedPeriods.size > 0
 
   // ── Drag selection handlers ──
-  const getMouseX = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    return e.clientX - rect.left
+  const getMouseX = (e: React.MouseEvent<SVGSVGElement> | MouseEvent) => {
+    const svg = svgRef.current
+    if (!svg) return 0
+    const rect = svg.getBoundingClientRect()
+    return Math.max(0, Math.min(rect.width, e.clientX - rect.left))
   }
 
   const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -545,49 +606,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     const x = getMouseX(e)
     setDragStart(x)
     setDragCurrent(x)
-  }
-
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (dragStart === null) return
-    const x = getMouseX(e)
-    setDragCurrent(x)
-  }
-
-  const handleMouseUp = () => {
-    if (dragStart === null || dragCurrent === null) return
-
-    const minX = Math.min(dragStart, dragCurrent)
-    const maxX = Math.max(dragStart, dragCurrent)
-    const distance = maxX - minX
-
-    // If dragged at least 5 pixels, run brushing selection
-    if (distance >= 5) {
-      justDragged.current = true
-      const newSelected = new Set<string>(selectedPeriods)
-      let addedAny = false
-
-      chartData.keys.forEach((key, idx) => {
-        const x_bar = paddingLeft + idx * barSpace
-        const x_bar_end = x_bar + barWidth
-        // Check if the bar overlaps with the horizontal drag interval [minX, maxX]
-        if (x_bar_end >= minX && x_bar <= maxX) {
-          newSelected.add(key)
-          addedAny = true
-        }
-      })
-
-      if (addedAny && newSelected.size > 0) {
-        setSelectedPeriods(newSelected)
-      }
-    }
-
-    setDragStart(null)
-    setDragCurrent(null)
-  }
-
-  const handleMouseLeave = () => {
-    setDragStart(null)
-    setDragCurrent(null)
   }
 
   // Handle click on the SVG background (deselect)
@@ -684,7 +702,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 className={clsx(
                   "px-2 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer border mr-1",
                   cropChartToRange
-                    ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-650 dark:text-emerald-400 shadow-sm"
+                    ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 shadow-sm"
                     : "text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt border-transparent"
                 )}
                 title={language === 'th' ? 'ตัดช่วงเวลาที่ไม่เลือกออก' : 'Crop unselected range'}
@@ -726,25 +744,26 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       {/* SVG Chart Scroll Wrapper */}
       <div ref={scrollWrapperRef}
         style={config ? {
-          backgroundColor: config.bgColor ? hexToRgba(config.bgColor, config.bgOpacity ?? 1) : undefined,
+          backgroundColor: (config.bgColor || config.bgOpacity !== undefined)
+            ? hexToRgba(config.bgColor || (isDark ? '#0f172a' : '#f1f5f9'), config.bgOpacity ?? 1)
+            : undefined,
           borderColor: config.borderColor || undefined,
           borderWidth: config.borderWidth !== undefined ? `${config.borderWidth}px` : undefined,
           borderStyle: config.borderWidth ? 'solid' : undefined,
         } : undefined}
         className={clsx(
-          "flex-1 min-h-0 overflow-y-hidden rounded-xl p-2 scrollbar-thin",
-          (!config?.bgColor && config?.borderWidth === undefined) && "bg-spatio-surface-alt/40 border border-spatio-border",
+          "flex-1 min-h-0 overflow-y-hidden rounded-xl p-2",
+          (!config?.bgColor && config?.bgOpacity === undefined) && "bg-spatio-surface-alt/40",
+          config?.borderWidth === undefined && "border border-spatio-border",
           isExportPreview ? "overflow-x-hidden" : "overflow-x-auto"
         )}>
         <div style={{ width: width + 'px', height: height + 'px' }} className="relative">
           <svg
+            ref={svgRef}
             width={width}
             height={height}
             viewBox={`0 0 ${width} ${height}`}
             onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={handleMouseLeave}
             onClick={handleSvgClick}
             className="select-none cursor-crosshair font-sans"
             style={{ fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif" }}
@@ -876,7 +895,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                           cy={cy}
                           r={isCurrent || isSelected ? 4 : 2.5}
                           fill={series.color}
-                          stroke="var(--color-spatio-surface)"
+                          stroke="var(--color-surface)"
                           strokeWidth={1}
                           pointerEvents="none"
                         />
@@ -903,13 +922,13 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                             y1={paddingTop}
                             x2={cx}
                             y2={height - paddingBottom}
-                            stroke="#fbbf24"
+                            stroke={barActiveColor}
                             strokeWidth={1.5}
                             strokeDasharray="3 3"
                             opacity={0.85}
                             pointerEvents="none"
                           />
-                          <text x={cx} y={paddingTop + 10} fill="#fbbf24" fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
+                          <text x={cx} y={paddingTop + 10} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
                             NOW
                           </text>
                         </>
@@ -982,7 +1001,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                   const y = height - paddingBottom - (v / chartData.maxVal) * chartH
                   return `${i === 0 ? 'M' : 'L'} ${x} ${y}`
                 }).join(' ') + ` L ${paddingLeft + (chartData.values.length - 1) * barSpace + barWidth / 2} ${height - paddingBottom} L ${paddingLeft + barWidth / 2} ${height - paddingBottom} Z`}
-                fill={`url(#barGradient)`}
+                fill={barColor}
                 opacity={0.2}
                 stroke="none"
                 className="transition-all duration-300"
@@ -1019,12 +1038,12 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               let strokeWidth = 0
 
               if (isCurrent && showNowMarker) {
-                stroke = "#fbbf24"
+                stroke = barActiveColor
                 strokeWidth = 2
               } else if (hasSelection) {
                 if (isSelected) {
                   opacity = 1.0
-                  stroke = 'var(--color-spatio-text)'
+                  stroke = 'var(--color-text)'
                   strokeWidth = 1.5
                 } else {
                   opacity = 0.25
@@ -1039,7 +1058,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                       y1={paddingTop}
                       x2={cx}
                       y2={height - paddingBottom}
-                      stroke="#fbbf24"
+                      stroke={barActiveColor}
                       strokeWidth={1.5}
                       strokeDasharray="3 3"
                       opacity={0.85}
@@ -1080,9 +1099,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                       r={isCurrent || isSelected || (isMax && showMaxMarker) ? 4 : 2}
                       fill={fill}
                       opacity={opacity}
-                      stroke={stroke !== 'none' ? stroke : 'var(--color-spatio-surface)'}
+                      stroke={stroke !== 'none' ? stroke : 'var(--color-surface)'}
                       strokeWidth={strokeWidth > 0 ? strokeWidth : 1}
-                      className="transition-all duration-200 cursor-pointer hover:r-5 hover:brightness-125"
+                      className="transition-all duration-200 cursor-pointer hover:brightness-125"
                       onClick={(e) => {
                         e.stopPropagation()
                         if (justDragged.current) {
@@ -1099,12 +1118,12 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                   )}
 
                   {isMax && !isCurrent && showMaxMarker && (
-                    <text x={cx} y={y - 8} fill="#ef4444" fontSize={10} fontWeight="bold" textAnchor="middle">
+                    <text x={cx} y={y - 8} fill={peakColor} fontSize={10} fontWeight="bold" textAnchor="middle">
                       MAX
                     </text>
                   )}
                   {isCurrent && showNowMarker && (
-                    <text x={cx} y={y - 8} fill="#fbbf24" fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
+                    <text x={cx} y={y - 8} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
                       NOW
                     </text>
                   )}
@@ -1122,7 +1141,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 width={Math.abs(dragStart - dragCurrent)}
                 height={chartH}
                 fill="rgba(79, 70, 229, 0.15)"
-                stroke="var(--color-spatio-primary)"
+                stroke="var(--color-primary)"
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
                 pointerEvents="none"
@@ -1165,33 +1184,37 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
           </svg>
 
           {/* Floating Tooltip inside container (Absolute coordinates matched with SVG space) */}
-          {tooltip && (
-            <div
-              className="absolute pointer-events-none bg-spatio-surface border border-spatio-border shadow-lg px-2.5 py-1.5 rounded-lg text-[10px] text-spatio-text z-50 transition-all duration-100 backdrop-blur-sm"
-              style={{
-                left: `${tooltip.x}px`,
-                top: `${tooltip.y}px`,
-                transform: 'translate(-50%, -100%)'
-              }}
-            >
-              <div className="text-spatio-muted mb-0.5">{language === 'th' ? `ช่วงเวลา: ${tooltip.label}` : `Period: ${tooltip.label}`}</div>
-              {tooltip.items && tooltip.items.length > 0 ? (
-                <div className="space-y-0.5 min-w-[140px]">
-                  {tooltip.items.map((it, idx) => (
-                    <div key={idx} className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1 truncate max-w-[110px]">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: it.color }} />
-                        <span className="truncate">{it.label}</span>
-                      </span>
-                      <span className="font-bold font-mono">{it.val.toLocaleString()}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="font-bold text-indigo-650 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()} cases`}</div>
-              )}
-            </div>
-          )}
+          {tooltip && (() => {
+            const flipBelow = tooltip.y < 120
+            const clampedLeft = Math.max(80, Math.min(tooltip.x, Math.max(80, width - 80)))
+            return (
+              <div
+                className="absolute pointer-events-none bg-spatio-surface border border-spatio-border shadow-lg px-2.5 py-1.5 rounded-lg text-[10px] text-spatio-text z-50 transition-all duration-100 backdrop-blur-sm"
+                style={{
+                  left: `${clampedLeft}px`,
+                  top: flipBelow ? `${tooltip.y + 12}px` : `${tooltip.y}px`,
+                  transform: flipBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)'
+                }}
+              >
+                <div className="text-spatio-muted mb-0.5">{language === 'th' ? `ช่วงเวลา: ${tooltip.label}` : `Period: ${tooltip.label}`}</div>
+                {tooltip.items && tooltip.items.length > 0 ? (
+                  <div className="space-y-0.5 min-w-[140px]">
+                    {tooltip.items.map((it, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1 truncate max-w-[110px]">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: it.color }} />
+                          <span className="truncate">{it.label}</span>
+                        </span>
+                        <span className="font-bold font-mono">{it.val.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="font-bold text-indigo-600 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()} cases`}</div>
+                )}
+              </div>
+            )
+          })()}
         </div>
       </div>
     </div>

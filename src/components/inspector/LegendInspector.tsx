@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react'
 import { ChevronRight, ChevronDown } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import type { LegendWidgetConfig } from '../../store/useAppStore'
-import { getNextStartValue, getDecimalPlaces, COLOR_PALETTES } from '../../map/mapController'
+import { computeActiveLegendBands } from '../../utils/legendHelpers'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
@@ -51,39 +51,45 @@ const CollapsibleSection: React.FC<{ title: string; children: React.ReactNode; d
 export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
-  const { widgetConfigs, setWidgetConfig, globalBreaks, breaksStart, colorMode, palette, customColors } = useAppStore()
+  const {
+    widgetConfigs,
+    setWidgetConfig,
+    globalBreaks,
+    breaksStart,
+    colorMode,
+    palette,
+    customColors,
+    geoMode,
+    pointStyle,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    rawRows,
+    dataKeys,
+    periods,
+    ingestionMode,
+  } = useAppStore()
   const config = (widgetConfigs[widgetId] ?? {}) as LegendWidgetConfig
   const setC = (patch: Partial<LegendWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
 
-  const defaultBands = useMemo(() => {
-    const colors = (palette === 'Custom' && customColors && customColors.length > 0)
-      ? customColors
-      : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
-
-    const allValues: number[] = [breaksStart]
-    globalBreaks.forEach((b, i) => {
-      allValues.push(b)
-      if (i > 0) {
-        allValues.push(getNextStartValue(globalBreaks[i - 1]))
-      }
-    })
-    const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
-
-    const list = globalBreaks.map((b, i) => {
-      const startVal = i === 0 ? breaksStart : getNextStartValue(globalBreaks[i - 1])
-      return {
-        color: colors[i] ?? colors[colors.length - 1] ?? '#ccc',
-        label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })} – ${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-      }
-    })
-    if (globalBreaks.length > 0) {
-      list.push({
-        color: colors[globalBreaks.length] ?? colors[colors.length - 1] ?? '#ccc',
-        label: `> ${globalBreaks[globalBreaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-      })
-    }
-    return list
-  }, [globalBreaks, breaksStart, palette, customColors])
+  const defaultBands = useMemo(
+    () =>
+      computeActiveLegendBands({
+        globalBreaks,
+        breaksStart,
+        palette,
+        customColors,
+        geoMode,
+        colorMode,
+        pointStyle,
+        pointCategoryVisual,
+        pointCategoryStyles,
+        rawRows,
+        dataKeys,
+        periods,
+        ingestionMode,
+      }),
+    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
+  )
 
   const defaultLabels = useMemo(() => {
     return defaultBands.map(b => b.label)
@@ -99,19 +105,17 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
   }
 
   const handleCustomize = () => {
-    let initialBands: Array<{ color: string; label: string }> = []
-    if (colorMode !== 'custom' && defaultBands.length > 0) {
-      initialBands = defaultBands.map((b, i) => ({
-        color: b.color,
-        label: config.customLabels?.[i] || b.label
-      }))
-    } else {
-      initialBands = [
-        { color: '#22c55e', label: isTh ? 'ช่วงความเสี่ยงต่ำ' : 'Low Risk' },
-        { color: '#fbbf24', label: isTh ? 'ช่วงความเสี่ยงปานกลาง' : 'Moderate Risk' },
-        { color: '#ef4444', label: isTh ? 'ช่วงความเสี่ยงสูง' : 'High Risk' }
-      ]
-    }
+    const initialBands: Array<{ color: string; label: string }> =
+      defaultBands.length > 0
+        ? defaultBands.map((b, i) => ({
+            color: b.color,
+            label: config.customLabels?.[i] || b.label,
+          }))
+        : [
+            { color: '#22c55e', label: isTh ? 'ช่วงความเสี่ยงต่ำ' : 'Low Risk' },
+            { color: '#fbbf24', label: isTh ? 'ช่วงความเสี่ยงปานกลาง' : 'Moderate Risk' },
+            { color: '#ef4444', label: isTh ? 'ช่วงความเสี่ยงสูง' : 'High Risk' },
+          ]
     setC({ customBands: initialBands })
   }
 
@@ -158,7 +162,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
               { id: 'horizontal', label: isTh ? '↔ แนวนอน' : '↔ Horizontal' }
             ] as const).map(opt => (
               <button key={opt.id} onClick={() => setC({ orientation: opt.id })}
-                className={`flex-1 py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${config.orientation === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
+                className={`flex-1 py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.orientation ?? 'vertical') === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
                 {opt.label}
               </button>
             ))}
@@ -174,7 +178,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
               { id: 'line', label: isTh ? '─ เส้น' : '─ Line' },
             ] as const).map(opt => (
               <button key={opt.id} onClick={() => setC({ swatch: opt.id })}
-                className={`flex-1 py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${config.swatch === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
+                className={`flex-1 py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.swatch ?? 'square') === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
                 {opt.label}
               </button>
             ))}
@@ -281,7 +285,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
 
             <button
               onClick={handleCustomBandAdd}
-              className="w-full py-1.5 bg-slate-900 border border-slate-800 hover:bg-slate-800 hover:border-slate-700 text-slate-300 rounded text-[10px] font-semibold transition-all cursor-pointer text-center block active:scale-98"
+              className="w-full py-1.5 bg-slate-900 border border-slate-800 hover:bg-slate-800 hover:border-slate-700 text-slate-300 rounded text-[10px] font-semibold transition-all cursor-pointer text-center block active:scale-95"
             >
               {isTh ? '➕ เพิ่มช่วงสีสัญลักษณ์' : '➕ Add Color Band'}
             </button>

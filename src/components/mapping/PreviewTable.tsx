@@ -21,7 +21,7 @@ export const PreviewTable: React.FC<PreviewTableProps> = ({ previewType, setPrev
       onClick={() => setPreviewType(null)}
     >
       <div 
-        className="bg-spatio-surface border border-spatio-border rounded-2xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden relative animate-scale-up text-spatio-text"
+        className="bg-spatio-surface border border-spatio-border rounded-2xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden relative text-spatio-text"
         onClick={e => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -29,9 +29,9 @@ export const PreviewTable: React.FC<PreviewTableProps> = ({ previewType, setPrev
           <div className="flex items-center gap-3">
             <div className={clsx(
               "p-2.5 rounded-xl border shadow-lg",
-              previewType === 'static' && "bg-emerald-500/10 border-emerald-500/20 text-emerald-550 dark:text-emerald-400",
-              (previewType === 'dynamic_wide' || previewType === 'dynamic_long') && "bg-blue-500/10 border-blue-500/20 text-blue-550 dark:text-blue-400",
-              previewType === 'linelist' && "bg-indigo-500/10 border-indigo-500/20 text-indigo-550 dark:text-indigo-400"
+              previewType === 'static' && "bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400",
+              (previewType === 'dynamic_wide' || previewType === 'dynamic_long') && "bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400",
+              previewType === 'linelist' && "bg-indigo-500/10 border-indigo-500/20 text-indigo-600 dark:text-indigo-400"
             )}>
               <FileSpreadsheet size={20} />
             </div>
@@ -105,7 +105,7 @@ export const PreviewTable: React.FC<PreviewTableProps> = ({ previewType, setPrev
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black text-spatio-text flex items-center gap-1.5">
-                <CheckCircle2 size={13} className="text-emerald-550 dark:text-emerald-400" />
+                <CheckCircle2 size={13} className="text-emerald-600 dark:text-emerald-400" />
                 <span>{isTh ? 'ตารางตัวอย่างข้อมูลจำลอง' : 'Simulated Table Reference'}</span>
               </span>
               <span className="text-[10px] text-spatio-muted">{isTh ? 'จำลองข้อมูลเพื่อเป็นต้นแบบจำลอง' : 'Sample reference template'}</span>

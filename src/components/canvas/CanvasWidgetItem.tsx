@@ -18,13 +18,12 @@ interface Props {
 
 const hexToRgba = (hex: string, alpha: number) => {
   if (!hex || hex === 'transparent') return 'transparent'
-  hex = hex.replace('#', '')
-  if (hex.length === 3) {
-    hex = hex.split('').map(char => char + char).join('')
-  }
-  const r = parseInt(hex.substring(0, 2), 16)
-  const g = parseInt(hex.substring(2, 4), 16)
-  const b = parseInt(hex.substring(4, 6), 16)
+  const clean = hex.replace('#', '').trim()
+  if (!/^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(clean)) return hex
+  const full = clean.length === 3 ? clean.split('').map(char => char + char).join('') : clean
+  const r = parseInt(full.substring(0, 2), 16)
+  const g = parseInt(full.substring(2, 4), 16)
+  const b = parseInt(full.substring(4, 6), 16)
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
@@ -69,7 +68,9 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     if (!rect.width || !rect.height) return
 
     const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
+    try {
+      target.setPointerCapture(e.pointerId)
+    } catch { /* ignore */ }
 
     const startX = e.clientX
     const startY = e.clientY
@@ -120,7 +121,9 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     if (!rect.width || !rect.height) return
 
     const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
+    try {
+      target.setPointerCapture(e.pointerId)
+    } catch { /* ignore */ }
 
     const startX = e.clientX
     const startY = e.clientY
@@ -182,6 +185,11 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               candidateH = bottomEdge
               newW = Math.max(minSize, candidateH * aspectRatioWOverH)
               if (direction.includes('w')) newX = originalX + originalW - newW
+            } else if (candidateH < minSize) {
+              candidateH = minSize
+              const maxAllowedW = direction.includes('w') ? originalX + originalW : 100 - newX
+              newW = Math.min(maxAllowedW, Math.max(minSize, candidateH * aspectRatioWOverH))
+              if (direction.includes('w')) newX = originalX + originalW - newW
             }
             newH = Math.max(minSize, candidateH)
             newY = bottomEdge - newH
@@ -190,6 +198,11 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
             if (candidateH > maxH) {
               candidateH = maxH
               newW = Math.max(minSize, candidateH * aspectRatioWOverH)
+              if (direction.includes('w')) newX = originalX + originalW - newW
+            } else if (candidateH < minSize) {
+              candidateH = minSize
+              const maxAllowedW = direction.includes('w') ? originalX + originalW : 100 - newX
+              newW = Math.min(maxAllowedW, Math.max(minSize, candidateH * aspectRatioWOverH))
               if (direction.includes('w')) newX = originalX + originalW - newW
             }
             newH = Math.max(minSize, candidateH)
@@ -247,7 +260,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       return <div className={clsx(baseClass, 'w-3 h-3 rounded-full')} style={{ background: color }} />
     }
     if (swatchType === 'line') {
-      return <div className={clsx(baseClass, 'w-4.5 h-1 rounded-sm')} style={{ background: color }} />
+      return <div className={clsx(baseClass, 'w-[18px] h-1 rounded-sm')} style={{ background: color }} />
     }
     return <div className={clsx(baseClass, 'w-3.5 h-2.5 rounded-sm')} style={{ background: color }} /> // default square
   }
@@ -316,7 +329,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               <h2
                 style={{
                   fontSize: `${config.titleFontSize ?? 13}px`,
-                  color: config.titleColor || '#f1f5f9',
+                  color: config.titleColor || (canvasSettings.theme === 'dark' ? '#f1f5f9' : '#0f172a'),
                   fontWeight: config.titleFontWeight || 'bold',
                   textAlign: config.align || 'left',
                   fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
@@ -329,7 +342,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                 <p
                   style={{
                     fontSize: `${config.subtitleFontSize ?? 9}px`,
-                    color: config.subtitleColor || '#94a3b8',
+                    color: config.subtitleColor || (canvasSettings.theme === 'dark' ? '#94a3b8' : '#475569'),
                     textAlign: config.subtitleAlign || config.align || 'left',
                     fontWeight: config.subtitleFontWeight || 'normal',
                     fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
@@ -347,28 +360,35 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       case 'legend': {
         const config = (widgetConfigs[widget.id] || {}) as LegendWidgetConfig
         const isHorizontal = config.orientation === 'horizontal'
+        const isDarkCanvas = canvasSettings.theme === 'dark'
+        const resolvedLegendTitle = config.customTitle ?? (isTh ? 'คำอธิบายสัญลักษณ์' : 'Legend')
         return (
           <div
             className="flex-1 min-h-0 pointer-events-none p-3 shadow-md flex flex-col justify-start"
             style={{
-              backgroundColor: hexToRgba(config.bgColor || '#0f172a', config.bgOpacity ?? 0.85),
+              backgroundColor: hexToRgba(config.bgColor || (isDarkCanvas ? '#0f172a' : '#ffffff'), config.bgOpacity ?? 0.85),
               borderRadius: `${config.borderRadius ?? 12}px`,
               borderWidth: `${config.borderWidth ?? 1}px`,
-              borderColor: config.borderColor || (canvasSettings.theme === 'dark' ? '#334155' : '#e2e8f0'),
+              borderColor: config.borderColor || (isDarkCanvas ? '#334155' : '#e2e8f0'),
               borderStyle: (config.borderWidth ?? 1) > 0 ? 'solid' : 'none',
             }}
           >
-            <span
-              style={{
-                fontSize: `${config.titleFontSize ?? 11}px`,
-                color: config.titleColor || (canvasSettings.theme === 'dark' ? '#f1f5f9' : '#0f172a'),
-                fontWeight: config.titleFontWeight || 'bold',
-                fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
-              }}
-              className="block uppercase mb-2.5 border-b border-slate-800/50 pb-1 font-sans"
-            >
-              {config.customTitle || (isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend')}
-            </span>
+            {resolvedLegendTitle && (
+              <span
+                style={{
+                  fontSize: `${config.titleFontSize ?? 11}px`,
+                  color: config.titleColor || (isDarkCanvas ? '#f1f5f9' : '#0f172a'),
+                  fontWeight: config.titleFontWeight || 'bold',
+                  fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
+                }}
+                className={clsx(
+                  'block uppercase mb-2.5 border-b pb-1 font-sans',
+                  isDarkCanvas ? 'border-slate-800/50' : 'border-slate-200'
+                )}
+              >
+                {resolvedLegendTitle}
+              </span>
+            )}
 
             {config.customBands ? (
               <div className={clsx('overflow-hidden', isHorizontal ? 'flex flex-row flex-wrap gap-x-3.5 gap-y-1.5' : 'flex flex-col gap-1')}>
@@ -461,9 +481,17 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                     const imgAspect = img.naturalWidth / img.naturalHeight
                     const canvasAspect = useAppStore.getState().canvasSettings.aspectRatio === '16:9' ? 16 / 9 :
                       useAppStore.getState().canvasSettings.aspectRatio === '4:3' ? 4 / 3 : 1.414
-                    const expectedH = Math.max(5, Math.min(100 - widget.y, widget.w * (canvasAspect / imgAspect)))
-                    if (Math.abs(widget.h - expectedH) > 0.2) {
-                      useAppStore.getState().updateWidgetGeometry(widget.id, widget.x, widget.y, widget.w, expectedH)
+                    const ratioHOverW = canvasAspect / imgAspect
+                    const maxH = Math.max(5, 100 - widget.y)
+                    const rawH = widget.w * ratioHOverW
+                    let nextW = widget.w
+                    let nextH = Math.max(5, rawH)
+                    if (rawH > maxH) {
+                      nextH = maxH
+                      nextW = Math.max(5, Math.min(100 - widget.x, nextH * (imgAspect / canvasAspect)))
+                    }
+                    if (Math.abs(widget.h - nextH) > 0.2 || Math.abs(widget.w - nextW) > 0.2) {
+                      useAppStore.getState().updateWidgetGeometry(widget.id, widget.x, widget.y, nextW, nextH)
                     }
                   }
                 }}
@@ -543,7 +571,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               <div
                 key={h}
                 className={clsx(
-                  'resize-handle absolute w-3 h-3 bg-white border-2 border-blue-500 rounded-full pointer-events-auto shadow-md shadow-blue-500/10 active:scale-125 hover:scale-115 hover:bg-blue-50 transition-all',
+                  'resize-handle absolute w-3 h-3 bg-white border-2 border-blue-500 rounded-full pointer-events-auto shadow-md shadow-blue-500/10 active:scale-125 hover:scale-110 hover:bg-blue-50 transition-all',
                   getPositionClass(h)
                 )}
                 onPointerDown={(e) => handlePointerDownResize(e, h)}

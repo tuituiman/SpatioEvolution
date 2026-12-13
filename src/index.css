@@ -14,6 +14,8 @@
     /* Slate 50 */
     --color-surface: #ffffff;
     /* White */
+    --color-surface-alt: #f1f5f9;
+    --color-surface-hover: #e2e8f0;
     --color-border: #e2e8f0;
     /* Slate 200 */
     --color-primary: #3b82f6;
@@ -27,6 +29,21 @@
     /* Slate 900 */
     --color-muted: #64748b;
     /* Slate 500 */
+
+    /* RGB channels for Tailwind opacity modifiers (e.g. bg-spatio-primary/15) */
+    --color-bg-rgb: 248 250 252;
+    --color-surface-rgb: 255 255 255;
+    --color-surface-alt-rgb: 241 245 249;
+    --color-surface-hover-rgb: 226 232 240;
+    --color-border-rgb: 226 232 240;
+    --color-primary-rgb: 59 130 246;
+    --color-secondary-rgb: 139 92 246;
+    --color-accent-rgb: 8 145 178;
+    --color-danger-rgb: 239 68 68;
+    --color-success-rgb: 16 185 129;
+    --color-warning-rgb: 245 158 11;
+    --color-text-rgb: 15 23 42;
+    --color-muted-rgb: 100 116 139;
 
     /* Map spatio variables to color variables for backward compatibility */
     --spatio-bg: var(--color-bg);
@@ -44,6 +61,8 @@
     /* Dark Navy */
     --color-surface: #111827;
     /* Slate 900 */
+    --color-surface-alt: #1e293b;
+    --color-surface-hover: #334155;
     --color-border: #1f2937;
     /* Slate 800 */
     --color-primary: #3b82f6;
@@ -57,6 +76,21 @@
     /* Slate 100 */
     --color-muted: #94a3b8;
     /* Slate 400 */
+
+    /* Dark Mode RGB channels for Tailwind opacity modifiers */
+    --color-bg-rgb: 10 15 30;
+    --color-surface-rgb: 17 24 39;
+    --color-surface-alt-rgb: 30 41 59;
+    --color-surface-hover-rgb: 51 65 85;
+    --color-border-rgb: 31 41 55;
+    --color-primary-rgb: 59 130 246;
+    --color-secondary-rgb: 139 92 246;
+    --color-accent-rgb: 6 182 212;
+    --color-danger-rgb: 239 68 68;
+    --color-success-rgb: 16 185 129;
+    --color-warning-rgb: 245 158 11;
+    --color-text-rgb: 241 245 249;
+    --color-muted-rgb: 148 163 184;
   }
 
 
@@ -102,7 +136,7 @@
 }
 
 #spatio-map {
-  background-color: var(--color-bg) !important;
+  background-color: var(--color-bg);
 }
 
 #spatio-map.export-transparent-bg,
@@ -145,6 +179,7 @@
   border-radius: 10px !important;
   padding: 10px 14px !important;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1) !important;
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   font-size: 0.8rem;
 }
@@ -174,6 +209,7 @@
 
   .spatio-glass {
     background: rgba(255, 255, 255, 0.85);
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: 12px;
@@ -205,4 +241,10 @@
   .spatio-input {
     @apply w-full bg-spatio-bg border border-spatio-border rounded-lg px-3 py-2 text-sm text-spatio-text placeholder-spatio-muted focus:outline-none focus:ring-2 focus:ring-spatio-primary focus:border-spatio-primary transition-all duration-200;
   }
+}
+
+.export-no-anim,
+.export-no-anim * {
+  transition: none !important;
+  animation: none !important;
 }

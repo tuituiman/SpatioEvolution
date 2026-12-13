@@ -14,11 +14,8 @@ import {
   HEALTH_ZONES,
   getDistrictsInProvince,
   getSubdistrictsInDistrict,
-  computeProvinceBounds,
-  computeDistrictBounds,
-  computeSubdistrictBounds,
 } from '../data/healthZones'
-import { zoomToBounds, resetZoom, ensureGeoLevelLoaded, fitToScopeObject } from '../map/mapController'
+import { resetZoom, ensureGeoLevelLoaded, fitToScopeObject } from '../map/mapController'
 import clsx from 'clsx'
 
 // ──────────────────────────────────────────
@@ -149,7 +146,10 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
         />
 
         {isOpen && !disabled && (
-          <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl py-1 z-[3000] max-h-48 overflow-y-auto flex flex-col gap-0.5 animate-fade-in">
+          <div
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl py-1 z-[3000] max-h-48 overflow-y-auto flex flex-col gap-0.5 animate-fade-in"
+          >
             {filteredOptions.length > 0 ? (
               filteredOptions.map(o => (
                 <button
@@ -296,12 +296,6 @@ export function ScopeFilter() {
       return
     }
     setScope({ region: val, province: 'all', district: 'all', subdistrict: 'all' })
-    if (val !== 'all') {
-      const zone = HEALTH_ZONES.find(z => z.id === Number(val))
-      if (zone) zoomToBounds(zone.bounds)
-    } else {
-      resetZoom()
-    }
   }
 
   const handleProvinceChange = (val: string) => {
@@ -310,15 +304,6 @@ export function ScopeFilter() {
       return
     }
     setScope({ province: val, district: 'all', subdistrict: 'all' })
-    if (val !== 'all') {
-      const bounds = computeProvinceBounds(val)
-      if (bounds) zoomToBounds(bounds)
-    } else if (scope.region !== 'all') {
-      const zone = HEALTH_ZONES.find(z => z.id === Number(scope.region))
-      if (zone) zoomToBounds(zone.bounds)
-    } else {
-      resetZoom()
-    }
   }
 
   const handleDistrictChange = (val: string) => {
@@ -327,13 +312,6 @@ export function ScopeFilter() {
       return
     }
     setScope({ district: val, subdistrict: 'all' })
-    if (val !== 'all' && scope.province !== 'all') {
-      const bounds = computeDistrictBounds(scope.province, val)
-      if (bounds) zoomToBounds(bounds, { maxZoom: 13 })
-    } else if (scope.province !== 'all') {
-      const bounds = computeProvinceBounds(scope.province)
-      if (bounds) zoomToBounds(bounds)
-    }
   }
 
   const handleSubdistrictChange = (val: string) => {
@@ -342,13 +320,6 @@ export function ScopeFilter() {
       return
     }
     setScope({ subdistrict: val })
-    if (val !== 'all' && scope.province !== 'all' && scope.district !== 'all') {
-      const bounds = computeSubdistrictBounds(scope.province, scope.district, val)
-      if (bounds) zoomToBounds(bounds, { maxZoom: 15 })
-    } else if (scope.district !== 'all' && scope.province !== 'all') {
-      const bounds = computeDistrictBounds(scope.province, scope.district)
-      if (bounds) zoomToBounds(bounds, { maxZoom: 13 })
-    }
   }
 
   const handlePromoteToMulti = () => {
@@ -400,7 +371,7 @@ export function ScopeFilter() {
           <MapPin size={13} className={isFiltered ? 'text-indigo-500 shrink-0' : 'text-spatio-muted shrink-0'} />
           <span className="truncate">{t('filter_scope_title')}</span>
           {activeAreas.length > 1 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-500 dark:text-indigo-300 text-[9px] font-bold shrink-0">
+            <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-500 dark:text-indigo-300 text-[9px] font-bold shrink-0">
               {activeAreas.length}
             </span>
           )}

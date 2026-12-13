@@ -10,6 +10,7 @@
 // Mojibake Repair (V5 Stable)
 // ──────────────────────────────────────────
 const MOJIBAKE_PATTERN = /เธ|เธฒ|à¸|à¹|ร |รต|รบ|รจ/;
+const STRICT_MOJIBAKE_PATTERN = /เธ|à¸|à¹|\uFFFD/;
 
 const SPECIAL_BYTE_MAP: Record<number, number> = {
   0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85,
@@ -32,7 +33,7 @@ export function repairMojibake(text: string): string {
       return SPECIAL_BYTE_MAP[code] ?? (code & 0xFF);
     });
     const fixed = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (/[\u0E01-\u0E7F]/.test(fixed) && fixed.length < text.length && !MOJIBAKE_PATTERN.test(fixed)) return fixed;
+    if (/[\u0E01-\u0E7F]/.test(fixed) && fixed.length < text.length && !STRICT_MOJIBAKE_PATTERN.test(fixed)) return fixed;
   } catch { /* ignore */ }
 
   return text;

@@ -36,6 +36,19 @@ export function cleanEnglishName(name: string, type: 'P' | 'A' | 'T'): string {
     .join(' ')
 }
 
+export const PROVINCE_EN_BY_CODE: Record<string, string> = {
+  '10': 'Bangkok', '11': 'Samut Prakan', '12': 'Nonthaburi', '13': 'Pathum Thani', '14': 'Phra Nakhon Si Ayutthaya',
+  '15': 'Ang Thong', '16': 'Lop Buri', '17': 'Sing Buri', '18': 'Chai Nat', '19': 'Saraburi',
+  '20': 'Chon Buri', '21': 'Rayong', '22': 'Chanthaburi', '23': 'Trat', '24': 'Chachoengsao', '25': 'Prachin Buri', '26': 'Nakhon Nayok', '27': 'Sa Kaeo',
+  '30': 'Nakhon Ratchasima', '31': 'Buri Ram', '32': 'Surin', '33': 'Si Sa Ket', '34': 'Ubon Ratchathani', '35': 'Yasothon', '36': 'Chaiyaphum', '37': 'Amnat Charoen', '38': 'Bueng Kan', '39': 'Nong Bua Lam Phu',
+  '40': 'Khon Kaen', '41': 'Udon Thani', '42': 'Loei', '43': 'Nong Khai', '44': 'Maha Sarakham', '45': 'Roi Et', '46': 'Kalasin', '47': 'Sakon Nakhon', '48': 'Nakhon Phanom', '49': 'Mukdahan',
+  '50': 'Chiang Mai', '51': 'Lamphun', '52': 'Lampang', '53': 'Uttaradit', '54': 'Phrae', '55': 'Nan', '56': 'Phayao', '57': 'Chiang Rai', '58': 'Mae Hong Son',
+  '60': 'Nakhon Sawan', '61': 'Uthai Thani', '62': 'Kamphaeng Phet', '63': 'Tak', '64': 'Sukhothai', '65': 'Phitsanulok', '66': 'Phichit', '67': 'Phetchabun',
+  '70': 'Ratchaburi', '71': 'Kanchanaburi', '72': 'Suphan Buri', '73': 'Nakhon Pathom', '74': 'Samut Sakhon', '75': 'Samut Songkhram', '76': 'Phetchaburi', '77': 'Prachuap Khiri Khan',
+  '80': 'Nakhon Si Thammarat', '81': 'Krabi', '82': 'Phangnga', '83': 'Phuket', '84': 'Surat Thani', '85': 'Ranong', '86': 'Chumphon',
+  '90': 'Songkhla', '91': 'Satun', '92': 'Trang', '93': 'Phatthalung', '94': 'Pattani', '95': 'Yala', '96': 'Narathiwat',
+}
+
 class LocationResolver {
   private _isReady = false
   private _initPromise: Promise<void> | null = null
@@ -49,6 +62,7 @@ class LocationResolver {
   private _subEnByCompound = new Map<string, string>()
 
   private _codeToFull = new Map<string, ResolvedLocation>()
+  private _pendingEnNames = new Map<string, string>()
 
   /** 
    * โหลด Master Data จิ๋ว (จังหวัด+อำเภอ+ตำบล) ครั้งเดียวจบ
@@ -100,11 +114,17 @@ class LocationResolver {
   }
 
   private _processData(data: MasterData) {
-    // 1. Process Provinces
+    // 1. Process Provinces (seed built-in English names immediately so EN datasets never depend on GeoJSON timing)
     Object.entries(data.p).forEach(([code, name]) => {
       const cleanP = cleanName(name)
+      const pNameEn = PROVINCE_EN_BY_CODE[code]
       this._provByName.set(cleanP, code)
-      this._codeToFull.set(code, { pCode: code, aCode: '', tCode: '', pName: name, aName: '', tName: '' })
+      if (pNameEn) {
+        const lowerEn = pNameEn.toLowerCase()
+        this._provEnByName.set(lowerEn, code)
+        this._provEnByName.set(lowerEn.replace(/\s+/g, ''), code)
+      }
+      this._codeToFull.set(code, { pCode: code, aCode: '', tCode: '', pName: name, pNameEn, aName: '', tName: '' })
     })
 
     // 2. Process Districts
@@ -115,7 +135,7 @@ class LocationResolver {
       const pInfo = this._codeToFull.get(pCode)
       this._codeToFull.set(aCode, {
         pCode, aCode, tCode: '',
-        pName: pInfo?.pName || '', aName: aName, tName: ''
+        pName: pInfo?.pName || '', pNameEn: pInfo?.pNameEn, aName: aName, tName: ''
       })
     })
 
@@ -128,12 +148,16 @@ class LocationResolver {
       if (aInfo) {
         this._codeToFull.set(tCode, {
           pCode: aInfo.pCode, aCode, tCode,
-          pName: aInfo.pName, aName: aInfo.aName, tName: tName
+          pName: aInfo.pName, pNameEn: aInfo.pNameEn, aName: aInfo.aName, tName: tName
         })
       }
     })
 
     this._isReady = true
+    if (this._pendingEnNames.size > 0) {
+      this._pendingEnNames.forEach((nameEn, code) => this.addEnglishName(code, nameEn))
+      this._pendingEnNames.clear()
+    }
     console.log('[LocationResolver] Uniform Master Data Ready.')
   }
 
@@ -141,18 +165,33 @@ class LocationResolver {
    * ลงทะเบียนชื่อภาษาอังกฤษของพื้นที่
    */
   addEnglishName(code: string, nameEn: string): void {
+    if (!code || !nameEn) return
+    if (!this._isReady) {
+      this._pendingEnNames.set(code, nameEn)
+      return
+    }
     const info = this._codeToFull.get(code)
     if (info) {
       const cleaned = cleanEnglishName(nameEn, code.length === 2 ? 'P' : code.length === 4 ? 'A' : 'T').toLowerCase()
+      const spaceless = cleaned.replace(/\s+/g, '')
       if (code.length === 2) {
         info.pNameEn = nameEn
-        if (cleaned) this._provEnByName.set(cleaned, code)
+        if (cleaned) {
+          this._provEnByName.set(cleaned, code)
+          if (spaceless && spaceless !== cleaned) this._provEnByName.set(spaceless, code)
+        }
       } else if (code.length === 4) {
         info.aNameEn = nameEn
-        if (cleaned && info.pCode) this._distEnByCompound.set(`${info.pCode}|${cleaned}`, code)
+        if (cleaned && info.pCode) {
+          this._distEnByCompound.set(`${info.pCode}|${cleaned}`, code)
+          if (spaceless && spaceless !== cleaned) this._distEnByCompound.set(`${info.pCode}|${spaceless}`, code)
+        }
       } else if (code.length === 6) {
         info.tNameEn = nameEn
-        if (cleaned && info.aCode) this._subEnByCompound.set(`${info.aCode}|${cleaned}`, code)
+        if (cleaned && info.aCode) {
+          this._subEnByCompound.set(`${info.aCode}|${cleaned}`, code)
+          if (spaceless && spaceless !== cleaned) this._subEnByCompound.set(`${info.aCode}|${spaceless}`, code)
+        }
       }
     }
   }
@@ -168,11 +207,13 @@ class LocationResolver {
     const rawA = String(a || '').trim()
     const rawT = String(t || '').trim()
 
+    const isPlaceholder = rawP === 'NaN' || rawP === 'null' || rawP === 'undefined'
+
     // 1. Resolve Province
     let pCode = ''
     if (/^\d{1,2}$/.test(rawP)) {
       pCode = rawP.padStart(2, '0')
-    } else if (rawP) {
+    } else if (rawP && !isPlaceholder) {
       const cleaned = cleanName(rawP)
       pCode = this._provByName.get(cleaned) || ''
       if (!pCode) {
@@ -187,8 +228,10 @@ class LocationResolver {
         const cleanedEn = cleanEnglishName(rawP, 'P').toLowerCase()
         pCode = this._provEnByName.get(cleanedEn) || ''
         if (!pCode && cleanedEn) {
-          for (const [provEn, code] of this._provEnByName.entries()) {
-            if (cleanedEn.includes(provEn)) {
+          const sortedEn = Array.from(this._provEnByName.entries()).sort((a, b) => b[0].length - a[0].length)
+          for (const [provEn, code] of sortedEn) {
+            const escaped = provEn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            if (new RegExp(`\\b${escaped}\\b`).test(cleanedEn)) {
               pCode = code
               break
             }

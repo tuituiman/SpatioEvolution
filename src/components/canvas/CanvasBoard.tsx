@@ -1,10 +1,9 @@
-import React, { useMemo, useEffect, useState } from 'react'
+import React, { useMemo, useEffect, useState, useRef } from 'react'
 import { clsx } from 'clsx'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type MapWidgetConfig } from '../../store/useAppStore'
-import { COLOR_PALETTES, getNextStartValue, getMap, getDecimalPlaces } from '../../map/mapController'
-import { getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
-import type { PointShape } from '../../map/pointShapes'
+import { getMap } from '../../map/mapController'
+import { computeActiveLegendBands } from '../../utils/legendHelpers'
 import { MapCallouts } from '../MapCallouts'
 import { CanvasWidgetItem } from './CanvasWidgetItem'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -16,13 +15,12 @@ interface Props {
 
 const hexToRgba = (hex: string, alpha: number) => {
   if (!hex || hex === 'transparent') return 'transparent'
-  hex = hex.replace('#', '')
-  if (hex.length === 3) {
-    hex = hex.split('').map(char => char + char).join('')
-  }
-  const r = parseInt(hex.substring(0, 2), 16)
-  const g = parseInt(hex.substring(2, 4), 16)
-  const b = parseInt(hex.substring(4, 6), 16)
+  const clean = hex.replace('#', '').trim()
+  if (!/^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(clean)) return hex
+  const full = clean.length === 3 ? clean.split('').map(char => char + char).join('') : clean
+  const r = parseInt(full.substring(0, 2), 16)
+  const g = parseInt(full.substring(2, 4), 16)
+  const b = parseInt(full.substring(4, 6), 16)
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
@@ -34,6 +32,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     canvasSettings,
     selectedWidgetId,
     setSelectedWidgetId,
+    setIsWidgetInspectorOpen,
     logoUrl,
     logoPlacement,
     logoOpacity,
@@ -61,6 +60,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     canvasSettings: s.canvasSettings,
     selectedWidgetId: s.selectedWidgetId,
     setSelectedWidgetId: s.setSelectedWidgetId,
+    setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
     logoUrl: s.logoUrl,
     logoPlacement: s.logoPlacement,
     logoOpacity: s.logoOpacity,
@@ -86,6 +86,8 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
   })))
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number } | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => { dragCleanupRef.current?.() }, [])
 
   const mapWidget = canvasWidgets.find(w => w.type === 'map')
 
@@ -133,55 +135,25 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
   }
 
   // Pre-calculate colors and bands for Legend widget
-  const colors = (palette === 'Custom' && customColors && customColors.length > 0)
-    ? customColors
-    : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
-  const bands = useMemo(() => {
-    const allValues: number[] = [breaksStart]
-    globalBreaks.forEach((b, i) => {
-      allValues.push(b)
-      if (i > 0) {
-        allValues.push(getNextStartValue(globalBreaks[i - 1]))
-      }
-    })
-    const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
-
-    const numericList: Array<{ color: string; label: string; shape?: PointShape }> = globalBreaks.map((b, i) => {
-      const startVal = i === 0 ? breaksStart : getNextStartValue(globalBreaks[i - 1])
-      return {
-        color: colors[i] ?? colors[colors.length - 1],
-        label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })} – ${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-      }
-    })
-    if (globalBreaks.length > 0) {
-      numericList.push({
-        color: colors[globalBreaks.length] ?? colors[colors.length - 1],
-        label: `> ${globalBreaks[globalBreaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-      })
-    }
-
-    if (geoMode === 'coordinate') {
-      const catEntries = dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
-      const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
-      if (catEntries.length > 0) {
-        const catBands: Array<{ color: string; label: string; shape?: PointShape }> = catEntries.map(e => ({
-          color: pointCategoryVisual === 'shape' ? (hasNumericVal ? '#94a3b8' : '#3b82f6') : e.color,
-          label: e.label,
-          shape: pointCategoryVisual === 'color' ? 'circle' : e.shape,
-        }))
-        if (pointCategoryVisual === 'shape' && hasNumericVal && pointStyle !== 'heatmap') {
-          return [...catBands, ...numericList]
-        }
-        return catBands
-      }
-      if (!hasNumericVal || pointStyle === 'heatmap' || (dataKeys.color && colorMode === 'custom')) {
-        return []
-      }
-      return numericList
-    }
-
-    return numericList
-  }, [globalBreaks, colors, breaksStart, geoMode, dataKeys, rawRows, periods, ingestionMode, pointCategoryVisual, pointCategoryStyles, pointStyle, colorMode])
+  const bands = useMemo(
+    () =>
+      computeActiveLegendBands({
+        globalBreaks,
+        breaksStart,
+        palette,
+        customColors,
+        geoMode,
+        colorMode,
+        pointStyle,
+        pointCategoryVisual,
+        pointCategoryStyles,
+        rawRows,
+        dataKeys,
+        periods,
+        ingestionMode,
+      }),
+    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
+  )
 
   // Dragging annotations (labels and arrows) with Pointer Capture
   const handleAnnotationPointerDown = (
@@ -200,7 +172,9 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     if (!rect.width || !rect.height) return
 
     const target = e.currentTarget as HTMLElement
-    target.setPointerCapture(e.pointerId)
+    try {
+      target.setPointerCapture(e.pointerId)
+    } catch { /* ignore */ }
 
     const startX = e.clientX
     const startY = e.clientY
@@ -253,18 +227,24 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       }
     }
 
+    const detachListeners = () => {
+      target.removeEventListener('pointermove', handlePointerMove)
+      target.removeEventListener('pointerup', cleanup)
+      target.removeEventListener('pointercancel', cleanup)
+      if (dragCleanupRef.current === detachListeners) dragCleanupRef.current = null
+    }
+
     const cleanup = (upEvent: PointerEvent) => {
       try {
         if (target.hasPointerCapture(upEvent.pointerId)) {
           target.releasePointerCapture(upEvent.pointerId)
         }
-      } finally {
-        target.removeEventListener('pointermove', handlePointerMove)
-        target.removeEventListener('pointerup', cleanup)
-        target.removeEventListener('pointercancel', cleanup)
+      } catch { /* ignore */ } finally {
+        detachListeners()
       }
     }
 
+    dragCleanupRef.current = detachListeners
     target.addEventListener('pointermove', handlePointerMove)
     target.addEventListener('pointerup', cleanup)
     target.addEventListener('pointercancel', cleanup)
@@ -279,6 +259,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
         activeTag === 'INPUT' ||
         activeTag === 'TEXTAREA' ||
         activeTag === 'SELECT' ||
+        activeTag === 'BUTTON' ||
         (document.activeElement as HTMLElement)?.isContentEditable
       ) {
         return
@@ -319,7 +300,10 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
         isTransparentPreview && 'spatio-checkerboard',
         canvasSettings.theme === 'dark' ? 'border-slate-800' : 'border-slate-200'
       )}
-      onClick={() => setSelectedWidgetId(null)}
+      onClick={() => {
+        setSelectedWidgetId(null)
+        setIsWidgetInspectorOpen(false)
+      }}
       onContextMenu={(e) => {
         e.preventDefault()
         setContextMenu({ x: e.clientX, y: e.clientY })
@@ -371,7 +355,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               borderWidth: `${mapConfig?.borderWidth ?? 0}px`,
               borderColor: mapConfig?.borderColor || '#334155',
               borderStyle: (mapConfig?.borderWidth ?? 0) > 0 ? 'solid' : 'none',
-              borderRadius: `${mapConfig?.borderRadius ?? 0}px`,
+              borderRadius: `${mapConfig?.borderRadius ?? 12}px`,
               boxShadow: shadowValue,
               overflow: 'hidden',
               pointerEvents: (mapConfig?.isLocked ?? true) ? ('auto' as const) : ('none' as const),
@@ -544,7 +528,11 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
                 className="no-export pointer-events-auto"
               >
                 <button
-                  onClick={() => setArrows(arrows.filter((a) => a.id !== arr.id))}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setArrows(arrows.filter((a) => a.id !== arr.id))
+                  }}
                   className="w-4 h-4 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center text-[8px] leading-none transition-all cursor-pointer font-bold shadow border border-red-700/30"
                   title={isTh ? 'ลบลูกศร' : 'Delete arrow'}
                 >

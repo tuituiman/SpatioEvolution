@@ -33,6 +33,7 @@ import { getLocKeys, isInScope, getScopeFilters, getCentroid, escapeHtml } from 
 import { getDictValue, getDictColor, buildCumulativeSlice, calculateGlobalStats } from '../data/aggregator'
 import { registry } from '../data/registry'
 import { locationResolver } from '../data/locationResolver'
+import { cleanName } from '../data/thaiNormalizer'
 import { computeScopeItemBounds } from '../data/healthZones'
 import {
   getActiveCoordinatesSlice,
@@ -102,14 +103,19 @@ function buildDefaultScreenScopes(
   const activeKey = periods[currentStep]?.key || periods[0]?.key
   const slice = activeKey ? dictionary[activeKey] : undefined
   if (slice) {
+    const rankedNames = new Set(rankedProvinces)
     const provTotals: { name: string; total: number }[] = []
     for (const [pCode, provData] of Object.entries(slice)) {
-      const pName = locationResolver.getByCode(pCode)?.pName
+      const rawName = locationResolver.getByCode(pCode)?.pName
+      const pName = rawName ? cleanName(rawName) : ''
       if (pName) provTotals.push({ name: pName, total: provData._total || 0 })
     }
     provTotals.sort((a, b) => b.total - a.total)
     provTotals.forEach(p => {
-      if (!rankedProvinces.includes(p.name)) rankedProvinces.push(p.name)
+      if (!rankedNames.has(p.name)) {
+        rankedNames.add(p.name)
+        rankedProvinces.push(p.name)
+      }
     })
   }
 
@@ -167,13 +173,14 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     timelineEndKey,
     breaksStart,
     bubbleScale,
+    pointRadiusBuffer,
     rawRows,
     dataKeys,
     ingestionMode,
     compareModalMode,
     numClasses,
     groupingMode,
-    canvasSettings,
+    theme,
     notify,
   } = useAppStore(
     useShallow(s => ({
@@ -203,19 +210,29 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       timelineEndKey: s.timelineEndKey,
       breaksStart: s.breaksStart,
       bubbleScale: s.bubbleScale,
+      pointRadiusBuffer: s.pointRadiusBuffer,
       rawRows: s.rawRows,
       dataKeys: s.dataKeys,
       ingestionMode: s.ingestionMode,
       compareModalMode: s.compareModalMode,
       numClasses: s.numClasses,
       groupingMode: s.groupingMode,
-      canvasSettings: s.canvasSettings,
+      theme: s.theme,
       notify: s.notify,
     }))
   )
 
-  const isDark = canvasSettings.theme === 'dark'
+  const isSystemDark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  const isDark = theme === 'dark' || (theme === 'system' && isSystemDark)
   const isStatic = periods.length <= 1
+  const clampedStart = useMemo(() => {
+    if (!timelineStartKey) return 0
+    const idx = periods.findIndex(p => p.key === timelineStartKey)
+    return idx === -1 ? 0 : idx
+  }, [periods, timelineStartKey])
 
   // Mode: 'time' | 'areas'
   const [mode, setMode] = useState<'time' | 'areas'>(() =>
@@ -242,6 +259,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   const compareMapsRef = useRef<Record<number, L.Map>>({})
   const dataLayersRef = useRef<Record<number, L.GeoJSON>>({})
   const pointLayersRef = useRef<Record<number, L.LayerGroup>>({})
+  const pendingFitScreenRef = useRef<number | null>(null)
+  const initialGeoFitDoneRef = useRef<boolean>(false)
   const tileLayersRef = useRef<Record<number, L.TileLayer>>({})
   const provBordersRef = useRef<Record<number, L.GeoJSON>>({})
   const distBordersRef = useRef<Record<number, L.GeoJSON>>({})
@@ -280,6 +299,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       }
     } else if (!isOpen && prevOpenRef.current) {
       setIsComparePlaying(false)
+      initialGeoFitDoneRef.current = false
+      pendingFitScreenRef.current = null
     }
     prevOpenRef.current = isOpen
   }, [isOpen, compareModalMode, periods, currentStep, isCumulative, scope, dictionary])
@@ -309,44 +330,24 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   }, [isOpen, adminLevel, mode, screenScopes, count])
 
   // Sequential period assignment in Time Mode
-  const periodsKey = periods.map(p => p.key).join(',')
-  const [prevTimeConfig, setPrevTimeConfig] = useState({
-    count: 2 as number,
-    periodsKey: '',
-    currentStep: 0,
-    timelineStartKey: null as string | null,
-    timelineEndKey: null as string | null,
-    mode: 'time' as 'time' | 'areas',
-  })
+  useEffect(() => {
+    if (!isOpen || mode !== 'time' || periods.length === 0) return
+    const sIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+    const eIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
+    const startRange = sIdx === -1 ? 0 : sIdx
+    const endRange = eIdx === -1 ? periods.length - 1 : eIdx
 
-  if (
-    mode === 'time' &&
-    (count !== prevTimeConfig.count ||
-      periodsKey !== prevTimeConfig.periodsKey ||
-      currentStep !== prevTimeConfig.currentStep ||
-      timelineStartKey !== prevTimeConfig.timelineStartKey ||
-      timelineEndKey !== prevTimeConfig.timelineEndKey ||
-      mode !== prevTimeConfig.mode)
-  ) {
-    setPrevTimeConfig({ count, periodsKey, currentStep, timelineStartKey, timelineEndKey, mode })
-    if (periods.length > 0) {
-      const sIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
-      const eIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
-      const startRange = sIdx === -1 ? 0 : sIdx
-      const endRange = eIdx === -1 ? periods.length - 1 : eIdx
-
-      let startIdx = currentStep
-      if (startIdx < startRange) startIdx = startRange
-      if (startIdx + count > endRange + 1) {
-        startIdx = Math.max(startRange, endRange + 1 - count)
-      }
-      const keys = Array.from({ length: count }).map((_, idx) => {
-        const periodIdx = Math.min(startIdx + idx, endRange)
-        return periods[periodIdx]?.key || ''
-      })
-      setSelectedPeriods(keys)
+    let startIdx = currentStep
+    if (startIdx < startRange) startIdx = startRange
+    if (startIdx + count > endRange + 1) {
+      startIdx = Math.max(startRange, endRange + 1 - count)
     }
-  }
+    const keys = Array.from({ length: count }).map((_, idx) => {
+      const periodIdx = Math.min(startIdx + idx, endRange)
+      return periods[periodIdx]?.key || ''
+    })
+    setSelectedPeriods(keys)
+  }, [isOpen, mode, count, periods, currentStep, timelineStartKey, timelineEndKey])
 
   // Synced timeline auto-play timer for Compare Areas mode
   useEffect(() => {
@@ -472,11 +473,12 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     const stepIdx = periods.findIndex(p => p.key === activeAreaPeriodKey)
     const activeDict =
       compareCumulative && stepIdx !== -1
-        ? buildCumulativeSlice(dictionary, periods, stepIdx)
+        ? buildCumulativeSlice(dictionary, periods, stepIdx, clampedStart)
         : dictionary
     const activeKey = compareCumulative && stepIdx !== -1 ? '__cumulative__' : activeAreaPeriodKey
+    const sliceStart = stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0
     const keysToUse =
-      compareCumulative && stepIdx !== -1 ? periods.slice(0, stepIdx + 1).map(p => p.key) : [activeAreaPeriodKey]
+      compareCumulative && stepIdx !== -1 ? periods.slice(sliceStart, stepIdx + 1).map(p => p.key) : [activeAreaPeriodKey]
     const hasNumPt = geoMode === 'coordinate' && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
     const allFeatures = registry.getFeatures(adminLevel)
 
@@ -584,6 +586,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
     if (style === 'street') {
       url = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+      maxNativeZoom = 19
     } else if (style === 'satellite') {
       url = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
       maxNativeZoom = 17
@@ -685,9 +688,16 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       })
       compareMapsRef.current[i] = map
 
+      const choroPane = map.createPane('choroplethPane')
+      choroPane.style.zIndex = '400'
+      const bubblePane = map.createPane('bubblePane')
+      bubblePane.style.zIndex = '450'
+      const borderPane = map.createPane('borderPane')
+      borderPane.style.zIndex = '600'
+      borderPane.style.pointerEvents = 'none'
+
       L.control.zoom({ position: 'topright' }).addTo(map)
       map.setView(center, zoom, { animate: false })
-      updateTileLayer(i, baseMapStyle, showBaseMap)
 
       map.on('drag', syncPanZoom)
       map.on('zoom', syncPanZoom)
@@ -701,13 +711,13 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
   // Sync base map tile layer without recreating maps
   useEffect(() => {
-    if (!isOpen || periods.length === 0) return
+    if (!isOpen) return
     for (let i = 0; i < count; i++) {
       if (compareMapsRef.current[i]) {
         updateTileLayer(i, baseMapStyle, showBaseMap)
       }
     }
-  }, [isOpen, count, baseMapStyle, showBaseMap, periods.length])
+  }, [isOpen, count, baseMapStyle, showBaseMap])
 
   // Invalidate Leaflet layout and fit bounds when open/count/mode changes
   useEffect(() => {
@@ -729,11 +739,18 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   // Re-fit bounds when district/subdistrict GeoJSON finishes lazy-loading in areas mode
   useEffect(() => {
     if (!isOpen || mode !== 'areas' || geoTick === 0) return
+    const targetIdx = pendingFitScreenRef.current
     const timer = setTimeout(() => {
-      fitAllMapBounds()
+      if (targetIdx !== null) {
+        pendingFitScreenRef.current = null
+        fitScreenBounds(targetIdx, screenScopesRef.current[targetIdx])
+      } else if (!initialGeoFitDoneRef.current) {
+        initialGeoFitDoneRef.current = true
+        fitAllMapBounds()
+      }
     }, 60)
     return () => clearTimeout(timer)
-  }, [isOpen, mode, geoTick, fitAllMapBounds])
+  }, [isOpen, mode, geoTick, fitAllMapBounds, fitScreenBounds])
 
   const renderBordersForMap = (idx: number, map: L.Map, filters: ReturnType<typeof getScopeFilters>) => {
     if (provBordersRef.current[idx]) map.removeLayer(provBordersRef.current[idx])
@@ -752,6 +769,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       return !filters.scopePCodes || filters.scopePCodes.has(pCode)
     })
     provBordersRef.current[idx] = L.geoJSON({ type: 'FeatureCollection', features: provFeatures } as GeoJSON.FeatureCollection, {
+      pane: 'borderPane',
       style: { fill: false, color: provColor, weight: 2.5, opacity: 1.0, interactive: false },
     }).addTo(map)
 
@@ -761,6 +779,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         return isInScope(pCode, aCode, filters, tCode)
       })
       distBordersRef.current[idx] = L.geoJSON({ type: 'FeatureCollection', features: distFeatures } as GeoJSON.FeatureCollection, {
+        pane: 'borderPane',
         style: { fill: false, color: distColor, weight: 1.2, opacity: 0.85, interactive: false },
       }).addTo(map)
     }
@@ -771,6 +790,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         return isInScope(pCode, aCode, filters, tCode)
       })
       subBordersRef.current[idx] = L.geoJSON({ type: 'FeatureCollection', features: subFeatures } as GeoJSON.FeatureCollection, {
+        pane: 'borderPane',
         style: { fill: false, color: subColor, weight: 0.5, opacity: 0.6, interactive: false },
       }).addTo(map)
     }
@@ -793,7 +813,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     useCumulative: boolean
   ) => {
     const stepIdx = periods.findIndex(p => p.key === periodKey)
-    const keysToUse = useCumulative && stepIdx !== -1 ? periods.slice(0, stepIdx + 1).map(p => p.key) : [periodKey]
+    const sliceStart = stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0
+    const keysToUse = useCumulative && stepIdx !== -1 ? periods.slice(sliceStart, stepIdx + 1).map(p => p.key) : [periodKey]
     const sliceData = getActiveCoordinatesSlice(keysToUse, targetScope)
     if (sliceData.length === 0) return
 
@@ -855,6 +876,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         const radius = hasNumericVal ? Math.min(65, Math.max(baseRadius, baseRadius + scaleFactor)) : pointSize
 
         const marker = createPointMarker([pt.lat, pt.lng], {
+          pane: 'bubblePane',
           shape,
           radius,
           fillColor: color,
@@ -867,6 +889,19 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           direction: 'top',
           className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm',
         })
+        if (pointRadiusBuffer > 0) {
+          pointGroup.addLayer(L.circle([pt.lat, pt.lng], {
+            pane: 'bubblePane',
+            radius: pointRadiusBuffer,
+            fillColor: color,
+            fillOpacity: 0.15,
+            color,
+            weight: 1,
+            opacity: 0.4,
+            dashArray: '4, 4',
+            interactive: false,
+          }))
+        }
         pointGroup.addLayer(marker)
       })
     } else if (pointStyle === 'heatmap') {
@@ -874,6 +909,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         if (hasNumericVal && pt.value <= 0) return
         const heatColor = pt.color ? resolvePtColor(pt, '#ef4444') : '#ef4444'
         const marker = L.circle([pt.lat, pt.lng], {
+          pane: 'bubblePane',
           radius: 2500,
           fillColor: heatColor,
           fillOpacity: Math.min(0.2, 0.02 * Math.max(1, pt.value)),
@@ -890,11 +926,13 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0) return
         const marker = L.circleMarker([pt.lat, pt.lng], {
+          pane: 'bubblePane',
           radius: 3,
           fillColor: '#ffffff',
           fillOpacity: 0.9,
           color: '#e2e8f0',
           weight: 1,
+          interactive: false,
         })
         pointGroup.addLayer(marker)
       })
@@ -904,6 +942,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         const fillColor = resolvePtColor(pt, '#4f46e5')
         const shape = resolvePtShape(pt)
         const marker = createPointMarker([pt.lat, pt.lng], {
+          pane: 'bubblePane',
           shape,
           radius: pointSize,
           fillColor,
@@ -916,6 +955,19 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           direction: 'top',
           className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2',
         })
+        if (pointRadiusBuffer > 0) {
+          pointGroup.addLayer(L.circle([pt.lat, pt.lng], {
+            pane: 'bubblePane',
+            radius: pointRadiusBuffer,
+            fillColor,
+            fillOpacity: 0.15,
+            color: fillColor,
+            weight: 1,
+            opacity: 0.4,
+            dashArray: '4, 4',
+            interactive: false,
+          }))
+        }
         pointGroup.addLayer(marker)
       })
     }
@@ -934,6 +986,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     activeBreaks: number[]
   ) => {
     const baseLayer = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject, {
+      pane: 'choroplethPane',
       style: feature => {
         const props = feature?.properties
         const { pCode, aCode, tCode } = getLocKeys(props, adminLevel)
@@ -966,9 +1019,10 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       const centroid = getCentroid(f)
       if (!centroid) return
 
-      const radius = Math.max(3, Math.sqrt(val / maxVal) * 20 * bubbleScale)
+      const radius = Math.min(60, Math.max(3, Math.sqrt(val / maxVal) * 20 * bubbleScale))
       const fillColor = activeBreaks.length > 0 ? getColor(val, activeBreaks, palette, customColors) : '#4f46e5'
       const circle = L.circleMarker(centroid, {
+        pane: 'bubblePane',
         radius,
         fillColor,
         color: '#ffffff',
@@ -1053,12 +1107,13 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
     const stepIdx = periods.findIndex(p => p.key === periodKey)
     const activeDict =
-      useCumulative && stepIdx !== -1 ? buildCumulativeSlice(dictionary, periods, stepIdx) : dictionary
+      useCumulative && stepIdx !== -1 ? buildCumulativeSlice(dictionary, periods, stepIdx, clampedStart) : dictionary
     const activeKey = useCumulative && stepIdx !== -1 ? '__cumulative__' : periodKey
 
     if (geoMode === 'coordinate') {
       if (showBoundaries) {
         const baseLayer = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject, {
+          pane: 'choroplethPane',
           style: feature => {
             const { pCode, aCode, tCode } = getLocKeys(feature?.properties, adminLevel)
             const inScope = isInScope(pCode, aCode, filters, tCode)
@@ -1074,6 +1129,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       renderBubbleLayerForMap(idx, map, activeDict, activeKey, features, filters, activeBreaks)
     } else {
       const geoJsonLayer = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject, {
+        pane: 'choroplethPane',
         style: feature => {
           const props = feature?.properties
           const { p, a, t, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
@@ -1479,7 +1535,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
                 className={clsx(
                   'px-2 py-1 rounded text-[10px] font-bold transition-all cursor-pointer',
                   count === num
-                    ? 'bg-indigo-600/25 border border-indigo-500/40 text-indigo-650 dark:text-indigo-400 shadow-md'
+                    ? 'bg-indigo-600/25 border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 shadow-md'
                     : 'text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface border border-transparent'
                 )}
               >
@@ -1503,7 +1559,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-spatio-surface hover:bg-red-500/10 hover:text-red-650 dark:hover:text-red-400 border border-spatio-border hover:border-red-500/30 rounded-xl text-xs font-semibold text-spatio-text transition-all cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-spatio-surface hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 border border-spatio-border hover:border-red-500/30 rounded-xl text-xs font-semibold text-spatio-text transition-all cursor-pointer active:scale-95"
           >
             <X size={14} />
             <span>{isTh ? 'ออก' : 'Exit'}</span>
@@ -1600,6 +1656,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
                         language={language}
                         screenIndex={idx}
                         onChange={next => {
+                          pendingFitScreenRef.current = idx
                           setScreenScopes(prev => {
                             const copy = [...prev]
                             copy[idx] = next
@@ -1641,7 +1698,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
                       <div className="absolute bottom-2 right-2 z-[1000] px-1.5 py-1 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-md flex flex-col gap-0.5 max-w-[150px]">
                         {perBands.map((b, bIdx) => (
                           <div key={bIdx} className="flex items-center gap-1 text-[8px] text-spatio-text leading-tight">
-                            <span className="w-2.5 h-2 rounded-xs shrink-0" style={{ backgroundColor: b.color }} />
+                            <span className="w-2.5 h-2 rounded-sm shrink-0" style={{ backgroundColor: b.color }} />
                             <span className="font-mono tabular-nums truncate">{b.label}</span>
                           </div>
                         ))}

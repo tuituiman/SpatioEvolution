@@ -1,8 +1,8 @@
 import React, { useRef, useEffect } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
-import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
 import { getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
+import { computeActiveLegendBands } from '../utils/legendHelpers'
 import { PointShapeIcon } from './PointShapeIcon'
 import { clsx } from 'clsx'
 import { EpiChart } from './EpiChart'
@@ -151,33 +151,22 @@ export function ExportOverlays() {
     setArrows(arrows.filter(a => a.id !== id))
   }
 
-  // Pre-calculate colors for Legend
-  const colors = (palette === 'Custom' && customColors?.length > 0)
-    ? customColors
-    : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
-  const breaksStart = store.breaksStart
-  const allValues: number[] = [breaksStart]
-  breaks.forEach((b, i) => {
-    allValues.push(b)
-    if (i > 0) {
-      allValues.push(getNextStartValue(breaks[i - 1]))
-    }
+  // Pre-calculate colors and bands for Legend
+  const bands = computeActiveLegendBands({
+    globalBreaks: breaks,
+    breaksStart: store.breaksStart,
+    palette,
+    customColors,
+    geoMode,
+    colorMode,
+    pointStyle: store.pointStyle,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    rawRows,
+    dataKeys,
+    periods,
+    ingestionMode,
   })
-  const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
-
-  const bands = breaks.map((b, i) => {
-    const startVal = i === 0 ? breaksStart : getNextStartValue(breaks[i - 1])
-    return {
-      color: colors[i] ?? colors[colors.length - 1],
-      label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })} – ${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-    }
-  })
-  if (breaks.length > 0) {
-    bands.push({
-      color: colors[breaks.length] ?? colors[colors.length - 1],
-      label: `> ${breaks[breaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`
-    })
-  }
 
   return (
     <div className="absolute inset-0 z-[1100] pointer-events-none w-full h-full select-none">
@@ -205,20 +194,20 @@ export function ExportOverlays() {
           </div>
         )}
         <div className="flex-1 min-w-0">
-          <h2 className="text-xs font-bold text-slate-100 leading-snug tracking-wide">{exportTitle}</h2>
+          <h2 className="text-xs font-bold text-spatio-text leading-snug tracking-wide">{exportTitle}</h2>
           {exportSubtitle && (
-            <p className="text-[10px] text-slate-300 font-medium leading-normal mt-0.5">{exportSubtitle}</p>
+            <p className="text-[10px] text-spatio-muted font-medium leading-normal mt-0.5">{exportSubtitle}</p>
           )}
           
-          <div className="flex flex-col gap-0.5 mt-2 pt-1.5 border-t border-slate-700/40 text-[9px] text-slate-400 font-medium">
+          <div className="flex flex-col gap-0.5 mt-2 pt-1.5 border-t border-spatio-border text-[9px] text-spatio-muted font-medium">
             {activePeriod && (
-              <div>{isTh ? 'ช่วงเวลา:' : 'Period:'} <span className="text-blue-400 font-bold">{activePeriod.label}</span></div>
+              <div>{isTh ? 'ช่วงเวลา:' : 'Period:'} <span className="text-spatio-primary font-bold">{activePeriod.label}</span></div>
             )}
             <div>
-              {isTh ? 'โหมด:' : 'Mode:'} <span className="text-slate-300">{isCumulative ? (isTh ? 'การระบาดสะสม (Cumulative)' : 'Cumulative') : (isTh ? 'การระบาดรายช่วง' : 'Per-Period')}</span>
+              {isTh ? 'โหมด:' : 'Mode:'} <span className="text-spatio-text">{isCumulative ? (isTh ? 'การระบาดสะสม (Cumulative)' : 'Cumulative') : (isTh ? 'การระบาดรายช่วง' : 'Per-Period')}</span>
             </div>
             <div>
-              {isTh ? 'ขอบเขตปกครอง:' : 'Admin Level:'} <span className="text-slate-300">{isTh ? `ระดับ${adminLevel === 'province' ? 'จังหวัด' : adminLevel === 'district' ? 'อำเภอ' : 'ตำบล'}` : (adminLevel === 'province' ? 'Province' : adminLevel === 'district' ? 'District' : 'Subdistrict')}</span>
+              {isTh ? 'ขอบเขตปกครอง:' : 'Admin Level:'} <span className="text-spatio-text">{isTh ? `ระดับ${adminLevel === 'province' ? 'จังหวัด' : adminLevel === 'district' ? 'อำเภอ' : 'ตำบล'}` : (adminLevel === 'province' ? 'Province' : adminLevel === 'district' ? 'District' : 'Subdistrict')}</span>
             </div>
           </div>
         </div>
@@ -233,8 +222,8 @@ export function ExportOverlays() {
         const showCustom = isCustomColor && catEntries.length === 0
         if (!showNumeric && !showCustom && catEntries.length === 0) return null
         return (
-          <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-slate-700/50 shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
-            <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 border-b border-slate-800 pb-1">
+          <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-spatio-border shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
+            <span className="block text-[9px] font-bold text-spatio-muted uppercase tracking-wider mb-1.5 border-b border-spatio-border pb-1">
               {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
             </span>
             {catEntries.length > 0 && (
@@ -247,15 +236,15 @@ export function ExportOverlays() {
                       size={13}
                       className="shrink-0"
                     />
-                    <span className="text-[10px] text-slate-200 font-medium truncate">{entry.label}</span>
+                    <span className="text-[10px] text-spatio-text font-medium truncate">{entry.label}</span>
                   </div>
                 ))}
               </div>
             )}
             {showCustom && (
               <div className="flex items-center gap-2 py-0.5">
-                <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
-                <span className="text-[10px] text-slate-200">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
+                <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-spatio-border" />
+                <span className="text-[10px] text-spatio-text">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
               </div>
             )}
             {showNumeric && (
@@ -263,13 +252,13 @@ export function ExportOverlays() {
                 {bands.map((b, i) => (
                   <div key={i} className="flex items-center gap-2 mb-0.5 last:mb-0">
                     <div className="w-4 h-2.5 rounded-sm shrink-0 border border-slate-950/20" style={{ background: b.color }} />
-                    <span className="text-[10px] text-slate-200 font-medium">{b.label}</span>
+                    <span className="text-[10px] text-spatio-text font-medium">{b.label}</span>
                   </div>
                 ))}
                 {!isCoord && (
-                  <div className="flex items-center gap-2 mt-1 pt-1.5 border-t border-slate-850/60">
-                    <div className="w-4 h-2.5 rounded-sm shrink-0 bg-slate-900 border border-slate-700/30" />
-                    <span className="text-[10px] text-slate-400">{isTh ? 'ไม่มีข้อมูล / 0' : 'No data / 0'}</span>
+                  <div className="flex items-center gap-2 mt-1 pt-1.5 border-t border-slate-800/60">
+                    <div className="w-4 h-2.5 rounded-sm shrink-0 bg-slate-200 dark:bg-slate-900 border border-spatio-border" />
+                    <span className="text-[10px] text-spatio-muted">{isTh ? 'ไม่มีข้อมูล / 0' : 'No data / 0'}</span>
                   </div>
                 )}
               </>
@@ -304,6 +293,7 @@ export function ExportOverlays() {
 
           {/* Delete label button (Excluded from screenshot) */}
           <button
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation()
               deleteAnnotation(ann.id)

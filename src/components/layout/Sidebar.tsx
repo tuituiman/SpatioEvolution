@@ -28,6 +28,47 @@ const NAV_ITEMS_KEYS: { id: PageId, key: any, icon: React.ReactNode, badge?: str
   { id: 'settings', key: 'nav_settings', icon: <Settings size={18} /> },
 ]
 
+interface DraftBreakInputProps {
+  value: number
+  onCommit: (next: number) => void
+  className: string
+}
+
+function DraftBreakInput({ value, onCommit, className }: DraftBreakInputProps) {
+  const [draft, setDraft] = useState(() => String(value))
+  useEffect(() => {
+    setDraft(String(value))
+  }, [value])
+
+  const commit = () => {
+    const trimmed = draft.trim()
+    if (!trimmed) {
+      setDraft(String(value))
+      return
+    }
+    const n = Number(trimmed)
+    if (!Number.isFinite(n) || n < 0) {
+      setDraft(String(value))
+      return
+    }
+    onCommit(n)
+  }
+
+  return (
+    <input
+      type="number"
+      step="any"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur()
+      }}
+      className={className}
+    />
+  )
+}
+
 interface SidebarProps {
   activePage: PageId
   onNavigate: (id: PageId) => void
@@ -136,7 +177,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col no-scrollbar">
+      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
         {/* Nav Items */}
         <nav className="py-3 px-2 space-y-1">
           {/* 1. Live Explorer (Primary) */}
@@ -193,11 +234,11 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               {/* Header Toggle Button */}
               <button
                 onClick={() => setToolsOpen(!toolsOpen)}
-                className="w-full flex items-center justify-between px-3 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider hover:text-slate-350 dark:hover:text-slate-350 transition-colors select-none cursor-pointer"
+                className="w-full flex items-center justify-between px-3 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider hover:text-slate-700 dark:hover:text-slate-200 transition-colors select-none cursor-pointer"
               >
                 <span>{isTh ? 'เครื่องมือ & ตั้งค่า' : 'Tools & Settings'}</span>
                 <span className={clsx(
-                  "transition-transform duration-250 text-slate-500 shrink-0",
+                  "transition-transform duration-200 text-slate-500 shrink-0",
                   toolsOpen ? "rotate-180" : "rotate-0"
                 )}>
                   <ChevronDown size={14} />
@@ -218,7 +259,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                       "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition-all duration-150 cursor-pointer font-medium hover:translate-x-0.5 text-left",
                       activePage === 'export'
                         ? "bg-spatio-primary/15 text-spatio-primary font-semibold"
-                        : "text-slate-400 dark:text-slate-300 hover:text-slate-100 hover:bg-slate-300/10 dark:hover:bg-white/5"
+                        : "text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-hover/60 dark:hover:bg-white/5"
                     )}
                   >
                     <span className="shrink-0"><Download size={15} /></span>
@@ -232,7 +273,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                       "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition-all duration-150 cursor-pointer font-medium hover:translate-x-0.5 text-left",
                       activePage === 'settings'
                         ? "bg-spatio-primary/15 text-spatio-primary font-semibold"
-                        : "text-slate-400 dark:text-slate-300 hover:text-slate-100 hover:bg-slate-300/10 dark:hover:bg-white/5"
+                        : "text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-hover/60 dark:hover:bg-white/5"
                     )}
                   >
                     <span className="shrink-0"><Settings size={15} /></span>
@@ -257,7 +298,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
               <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">{isTh ? 'จำนวนชั้น:' : 'Classes:'}</span>
-              <div className="flex-1 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded overflow-hidden h-6.5 select-none">
+              <div className="flex-1 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded overflow-hidden h-7 select-none">
                 <button
                   type="button"
                   onClick={() => numClasses > 3 && setNumClasses(numClasses - 1)}
@@ -355,7 +396,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               </div>
             </div>
 
-            {displayMode === 'bubble' && (
+            {geoMode === 'admin' && displayMode === 'bubble' && (
               <div className="w-full flex items-center gap-2 mt-1 select-none animate-fade-in border-t border-slate-300/30 dark:border-slate-700/30 pt-2 pb-1">
                 <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">
                   {t('exp_bubble_size')}:
@@ -381,7 +422,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                   <button
                     type="button"
                     onClick={resetBreaks}
-                    className="text-[9px] font-semibold text-indigo-500 hover:text-indigo-650 dark:hover:text-indigo-400 cursor-pointer select-none transition-colors border-0 bg-transparent p-0"
+                    className="text-[9px] font-semibold text-indigo-500 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer select-none transition-colors border-0 bg-transparent p-0"
                   >
                     {isTh ? 'รีเซ็ต' : 'Reset'}
                   </button>
@@ -432,14 +473,11 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
 
                       {/* Column 2: Range Start (Editable for first row, read-only for others) */}
                       {i === 0 ? (
-                        <input
-                          type="number"
-                          step="any"
+                        <DraftBreakInput
                           value={breaksStart}
-                          onChange={(e) => {
-                            if (e.target.value.trim() === '') return
-                            const n = Number(e.target.value)
-                            if (Number.isFinite(n) && n >= 0) setBreaksStart(n)
+                          onCommit={(n) => {
+                            const clamped = globalBreaks.length > 0 ? Math.min(n, globalBreaks[0]) : n
+                            setBreaksStart(clamped)
                           }}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"
                         />
@@ -455,16 +493,12 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                       </span>
 
                       {/* Column 4: Input for End Value */}
-                      <input
-                        type="number"
-                        step="any"
+                      <DraftBreakInput
                         value={b}
-                        onChange={(e) => {
-                          if (e.target.value.trim() === '') return
-                          const n = Number(e.target.value)
-                          if (!Number.isFinite(n) || n < 0) return
+                        onCommit={(n) => {
                           const newBreaks = [...globalBreaks]
-                          newBreaks[i] = n
+                          newBreaks[i] = Math.max(breaksStart, n)
+                          newBreaks.sort((a, c) => a - c)
                           setGlobalBreaks(newBreaks)
                         }}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1.5 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"

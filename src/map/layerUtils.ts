@@ -77,6 +77,9 @@ export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
   const unionPCodes = new Set<string>()
 
   for (const item of items) {
+    if (item.region === 'all' && item.province === 'all') {
+      return { rules: null, scopePCodes: null, scopeACode: null, scopeTCode: null }
+    }
     if (item.province !== 'all') {
       const cleanedProv = cleanName(item.province)
       const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
@@ -86,11 +89,11 @@ export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
       let tCode: string | null = null
       if (item.district !== 'all') {
         const resDist = locationResolver.resolve(item.province, item.district, '')
-        if (!resDist) continue
+        if (!resDist?.aCode) continue
         aCode = resDist.aCode
         if (item.subdistrict && item.subdistrict !== 'all') {
           const resSub = locationResolver.resolve(item.province, item.district, item.subdistrict)
-          if (!resSub) continue
+          if (!resSub?.tCode) continue
           tCode = resSub.tCode
         }
       }

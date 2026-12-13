@@ -25,11 +25,12 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
       if (ev.target?.result) {
         const dataUrl = ev.target.result as string
         setC({ imageUrl: dataUrl })
-        if (!useAppStore.getState().logoUrl) {
-          setLogoUrl(dataUrl)
-        }
+        setLogoUrl(dataUrl)
         notify('success', isTh ? 'อัปโหลดโลโก้เสร็จ!' : 'Logo uploaded!')
       }
+    }
+    reader.onerror = () => {
+      notify('error', isTh ? 'ไม่สามารถอ่านไฟล์รูปภาพได้' : 'Failed to read image file')
     }
     reader.readAsDataURL(file)
   }
@@ -52,7 +53,16 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
                 className="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-slate-300 hover:text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all">
                 <UploadCloud size={11} /> {isTh ? 'เปลี่ยนรูป' : 'Change'}
               </button>
-              <button onClick={() => setC({ imageUrl: '' })}
+              <button onClick={() => {
+                setC({ imageUrl: '' })
+                const st = useAppStore.getState()
+                const otherHasLogo = st.canvasWidgets.some(w =>
+                  w.type === 'logo' && w.id !== widgetId && Boolean((st.widgetConfigs[w.id] as LogoWidgetConfig | undefined)?.imageUrl)
+                )
+                if (!otherHasLogo) {
+                  setLogoUrl(null)
+                }
+              }}
                 className="py-1.5 px-3 bg-red-950/30 hover:bg-red-900/30 border border-red-900/50 rounded text-red-400 hover:text-red-300 text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-all">
                 <Trash2 size={11} /> {isTh ? 'ลบ' : 'Remove'}
               </button>

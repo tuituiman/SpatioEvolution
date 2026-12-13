@@ -64,7 +64,7 @@ export function Settings() {
               <button
                 onClick={() => setScaleStatsToRange(!scaleStatsToRange)}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  scaleStatsToRange ? 'bg-spatio-primary' : 'bg-slate-700'
+                  scaleStatsToRange ? 'bg-spatio-primary' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <span
@@ -83,7 +83,7 @@ export function Settings() {
           <div className="flex items-center justify-between gap-6">
             <div className="flex-1">
               <h3 className="text-sm font-semibold mb-3">{t('settings_about')}</h3>
-              <div className="text-xs text-spatio-muted leading-relaxed whitespace-nowrap">
+              <div className="text-xs text-spatio-muted leading-relaxed">
                 {t('about_desc1')}<br />
                 {t('about_desc2')}<br />
                 {t('about_desc3')}<br />
@@ -110,7 +110,7 @@ export function Settings() {
                     <span className="font-bold text-spatio-text/90">{label}:</span>
                     <div className="mt-1 flex flex-col gap-0.5 text-spatio-muted">
                       {lines.map((line, idx) => (
-                        <div key={idx} className="whitespace-nowrap">{line}</div>
+                        <div key={idx}>{line}</div>
                       ))}
                     </div>
                   </>

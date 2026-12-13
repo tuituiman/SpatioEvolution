@@ -206,7 +206,7 @@ export function getPeriodLabel(date: Date, mode: DateMode, yearFormat: 'be' | 'c
       if (language === 'en') {
         return yearFormat === 'be' ? `B.E. ${year}` : `Year ${year}`;
       }
-      return yearFormat === 'be' ? `ปี พ.ศ. ${year}` : `Year ${year}`;
+      return yearFormat === 'be' ? `ปี พ.ศ. ${year}` : `ปี ค.ศ. ${year}`;
     }
     case 'yearly_fiscal': {
       const m = date.getMonth();
@@ -335,15 +335,18 @@ function _validateDate(d: Date): Date | null {
 }
 
 function _fromExcelSerial(n: number): Date | null {
-  // ใช้ createDateCE แทน new Date เพื่อเลี่ยง timezone/calendar bug
-  if (n > 20000) return _validateDate(createDateCE(1970, 0, 1 + Math.floor(n - 25569)));
+  // ใช้ createDateCE แทน new Date เพื่อเลี่ยง timezone/calendar bug (ปัดเศษระดับนาทีก่อน floor ป้องกันค่าก่อนเที่ยงคืนเช่น 23:59:56 ถอยวันผิด)
+  if (n > 20000) {
+    const daysSinceEpoch = Math.floor(Math.round((n - 25569) * 1440) / 1440);
+    return _validateDate(createDateCE(1970, 0, 1 + daysSinceEpoch));
+  }
   if (n >= 1900 && n <= 2100) return createDateCE(n, 0, 1);
   if (n >= 2443 && n <= 2643) return createDateCE(n - 543, 0, 1); // Support B.E. numeric years (1900 to 2100 CE)
   return null;
 }
 
 function _tryExcelSerial(s: string): Date | null {
-  if (/^\d{5}$/.test(s)) return _fromExcelSerial(parseInt(s));
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) return _fromExcelSerial(parseFloat(s));
   return null;
 }
 
@@ -384,7 +387,7 @@ function _tryISO(s: string): Date | null {
 }
 
 function _tryThai(s: string): Date | null {
-  const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/);
   if (!m) return null;
   const day = parseInt(m[1]);
   const mo = parseInt(m[2]);

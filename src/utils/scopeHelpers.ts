@@ -1,5 +1,6 @@
 import type { Scope, ScopeItem } from '../types'
 import { locationResolver } from '../data/locationResolver'
+import { cleanName, expandMueang } from '../data/thaiNormalizer'
 
 export const AREA_COMPARE_PALETTE = [
   '#3b82f6', // Blue
@@ -16,9 +17,12 @@ export const AREA_COMPARE_PALETTE = [
 
 export function makeScopeItemId(item: Pick<ScopeItem, 'region' | 'province' | 'district' | 'subdistrict'>): string {
   const r = item.region || 'all'
-  const p = item.province || 'all'
-  const d = item.district || 'all'
-  const t = item.subdistrict || 'all'
+  const rawP = item.province || 'all'
+  const rawD = item.district || 'all'
+  const rawT = item.subdistrict || 'all'
+  const p = rawP !== 'all' ? (cleanName(rawP) || rawP) : 'all'
+  const d = rawD !== 'all' ? (expandMueang(cleanName(rawD), p !== 'all' ? p : '') || cleanName(rawD) || rawD) : 'all'
+  const t = rawT !== 'all' ? (cleanName(rawT) || rawT) : 'all'
   if (p !== 'all') {
     if (d !== 'all' && t !== 'all') return `sub:${p}|${d}|${t}`
     if (d !== 'all') return `dist:${p}|${d}`
@@ -85,13 +89,13 @@ export function formatScopeItemLabel(
 
   if (isEn) {
     const pEn = resolved?.pNameEn || p
-    if (t !== 'all') return `${resolved?.tNameEn || t}, ${resolved?.aNameEn || d}, ${pEn}`
+    if (d !== 'all' && t !== 'all') return `${resolved?.tNameEn || t}, ${resolved?.aNameEn || d}, ${pEn}`
     if (d !== 'all') return `${resolved?.aNameEn || d}, ${pEn}`
     return pEn
   }
 
   const cleanP = (resolved?.pName || p).replace(/^(จังหวัด|จ\.)/, '').trim()
-  if (t !== 'all') {
+  if (d !== 'all' && t !== 'all') {
     const cleanA = (resolved?.aName || d).replace(/^(อำเภอ|อ\.|เขต)/, '').trim()
     const cleanT = (resolved?.tName || t).replace(/^(ตำบล|ต\.|แขวง)/, '').trim()
     return `ต.${cleanT}, อ.${cleanA}, จ.${cleanP}`

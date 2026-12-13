@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
@@ -71,6 +71,14 @@ export function ExportStudio() {
   const [videoProgress, setVideoProgress] = useState<{ current: number; total: number; phase: 'capture' | 'record' } | null>(null)
   const [videoExportSuccess, setVideoExportSuccess] = useState(false)
   const [lastSavedFormat, setLastSavedFormat] = useState<string>('')
+  const videoAbortRef = useRef<AbortController | null>(null)
+  const prevShowBaseMapRef = useRef<boolean | null>(null)
+
+  useEffect(() => {
+    return () => {
+      videoAbortRef.current?.abort()
+    }
+  }, [])
 
   // Export Settings Panel State
   const [isExportPanelOpen, setIsExportPanelOpen] = useState(false)
@@ -203,6 +211,8 @@ export function ExportStudio() {
       return
     }
 
+    const abortCtrl = new AbortController()
+    videoAbortRef.current = abortCtrl
     setIsRecordingVideo(true)
     setVideoExportSuccess(false)
 
@@ -221,6 +231,7 @@ export function ExportStudio() {
         transparent: videoTransparent,
         mapOnly: videoMapOnly,
         format: videoFormat,
+        signal: abortCtrl.signal,
         onProgress: (current, total, phase) => {
           setVideoProgress({ current, total, phase })
         }
@@ -241,9 +252,16 @@ export function ExportStudio() {
       setVideoExportSuccess(true)
       notify('success', isTh ? `ดาวน์โหลดวิดีโอสำเร็จ (${filenameExtension.toUpperCase()})` : `Video downloaded (${filenameExtension.toUpperCase()})`)
     } catch (err: any) {
-      console.error(err)
-      notify('error', isTh ? `ไม่สามารถบันทึกวิดีโอได้: ${err.message || err}` : `Failed to export video: ${err.message || err}`)
+      if (err?.name === 'AbortError') {
+        notify('info', isTh ? 'ยกเลิกการบันทึกวิดีโอแล้ว' : 'Video export cancelled')
+      } else {
+        console.error(err)
+        notify('error', isTh ? `ไม่สามารถบันทึกวิดีโอได้: ${err.message || err}` : `Failed to export video: ${err.message || err}`)
+      }
     } finally {
+      if (videoAbortRef.current === abortCtrl) {
+        videoAbortRef.current = null
+      }
       setIsRecordingVideo(false)
       setVideoProgress(null)
     }
@@ -304,20 +322,23 @@ export function ExportStudio() {
               </span>
               <div className="grid grid-cols-3 gap-2">
                 <button
+                  disabled={isAnyExporting}
                   onClick={() => loadCanvasTemplate('standard')}
-                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
+                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
                 >
                   {t('studio_preset_standard')}
                 </button>
                 <button
+                  disabled={isAnyExporting}
                   onClick={() => loadCanvasTemplate('split')}
-                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
+                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
                 >
                   {t('studio_preset_split')}
                 </button>
                 <button
+                  disabled={isAnyExporting}
                   onClick={() => loadCanvasTemplate('blank')}
-                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
+                  className="px-1 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold rounded-lg transition-colors border border-slate-700 cursor-pointer text-center text-slate-200"
                 >
                   {t('studio_preset_blank')}
                 </button>
@@ -327,13 +348,15 @@ export function ExportStudio() {
             {/* Tabs */}
             <div className="flex bg-slate-800 p-1 rounded-lg">
               <button
-                className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors ${exportTab === 'image' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                disabled={isAnyExporting}
+                className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors disabled:opacity-50 ${exportTab === 'image' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
                 onClick={() => setExportTab('image')}
               >
                 <ImageIcon size={14} /> {isTh ? 'รูปภาพ (Image)' : 'Image'}
               </button>
               <button
-                className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors ${exportTab === 'video' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                disabled={isAnyExporting}
+                className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-bold rounded-md transition-colors disabled:opacity-50 ${exportTab === 'video' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
                 onClick={() => setExportTab('video')}
               >
                 <VideoIcon size={14} /> {isTh ? 'วิดีโอ (Video)' : 'Video'}
@@ -346,8 +369,9 @@ export function ExportStudio() {
                   <span className="text-[11px] font-bold text-slate-400">{isTh ? 'ความละเอียดรูปภาพ' : 'Image Resolution'}</span>
                   <select
                     value={imgScale}
+                    disabled={isAnyExporting}
                     onChange={(e) => setImgScale(Number(e.target.value))}
-                    className="bg-slate-800 border border-slate-700 text-slate-200 rounded px-2 py-1.5 text-sm"
+                    className="bg-slate-800 border border-slate-700 text-slate-200 rounded px-2 py-1.5 text-sm disabled:opacity-50"
                   >
                     <option value={1}>1x (Standard)</option>
                     <option value={2}>2x (High Definition)</option>
@@ -418,8 +442,8 @@ export function ExportStudio() {
                     <option value="original">Original</option>
                     <option value="720p">720p HD</option>
                     <option value="1080p">1080p Full HD</option>
-                    <option value="2k">2K QHD</option>
-                    <option value="4k">4K Ultra HD</option>
+                    <option value="2k" disabled={videoFormat === 'gif'}>2K QHD</option>
+                    <option value="4k" disabled={videoFormat === 'gif'}>4K Ultra HD</option>
                   </select>
                 </div>
 
@@ -488,8 +512,8 @@ export function ExportStudio() {
                   <div className="grid grid-cols-3 gap-1 bg-slate-800 p-1 rounded-lg">
                     {([
                       { id: 'mp4', th: 'MP4 (เร็ว)', en: 'MP4' },
-                      { id: 'gif', th: 'GIF โปร่งใส', en: 'GIF Alpha' },
-                      { id: 'webm', th: 'WebM Alpha', en: 'WebM Alpha' },
+                      { id: 'gif', th: videoTransparent ? 'GIF โปร่งใส' : 'GIF', en: videoTransparent ? 'GIF Alpha' : 'GIF' },
+                      { id: 'webm', th: videoTransparent ? 'WebM Alpha' : 'WebM', en: videoTransparent ? 'WebM Alpha' : 'WebM' },
                     ] as const).map(fmt => (
                       <button
                         key={fmt.id}
@@ -499,7 +523,16 @@ export function ExportStudio() {
                           setVideoFormat(fmt.id)
                           if (fmt.id === 'mp4') {
                             setVideoTransparent(false)
+                            setCanvasSettings({ transparentBg: false })
+                            if (prevShowBaseMapRef.current !== null) {
+                              setShowBaseMap(prevShowBaseMapRef.current)
+                              updateBaseMapVisibility(prevShowBaseMapRef.current)
+                              prevShowBaseMapRef.current = null
+                            }
                           } else {
+                            if (prevShowBaseMapRef.current === null) {
+                              prevShowBaseMapRef.current = showBaseMap
+                            }
                             setVideoTransparent(true)
                             setCanvasSettings({ transparentBg: true })
                             setShowBaseMap(false)
@@ -559,9 +592,20 @@ export function ExportStudio() {
                         setVideoTransparent(checked)
                         setCanvasSettings({ transparentBg: checked })
                         if (checked) {
+                          if (prevShowBaseMapRef.current === null) {
+                            prevShowBaseMapRef.current = showBaseMap
+                          }
                           setShowBaseMap(false)
                           updateBaseMapVisibility(false)
+                          const nextFmt = videoFormat === 'mp4' ? 'gif' : videoFormat
                           if (videoFormat === 'mp4') setVideoFormat('gif')
+                          if (nextFmt === 'gif' && (videoResolution === '2k' || videoResolution === '4k')) {
+                            setVideoResolution('720p')
+                          }
+                        } else if (prevShowBaseMapRef.current !== null) {
+                          setShowBaseMap(prevShowBaseMapRef.current)
+                          updateBaseMapVisibility(prevShowBaseMapRef.current)
+                          prevShowBaseMapRef.current = null
                         }
                       }}
                       className="accent-teal-500 w-4 h-4 cursor-pointer"
@@ -569,13 +613,21 @@ export function ExportStudio() {
                   </label>
                   <p className="text-[10px] text-teal-300/90 leading-snug">
                     {videoFormat === 'gif'
-                      ? (isTh
-                          ? 'GIF โปร่งใส: ลากวางลง Canva, PowerPoint, Google Slides แล้วพื้นหลังทะลุทันที'
-                          : 'Transparent GIF works directly in Canva, PowerPoint, and Google Slides.')
+                      ? (videoTransparent
+                          ? (isTh
+                              ? 'GIF โปร่งใส: ลากวางลง Canva, PowerPoint, Google Slides แล้วพื้นหลังทะลุทันที'
+                              : 'Transparent GIF works directly in Canva, PowerPoint, and Google Slides.')
+                          : (isTh
+                              ? 'GIF (พื้นหลังทึบ): ใช้ความละเอียดไม่เกิน 1080p เพื่อความเสถียรของหน่วยความจำ'
+                              : 'Opaque GIF: capped at 1080p for safe memory usage.'))
                       : videoFormat === 'webm'
-                        ? (isTh
-                            ? 'WebM (VP9/VP8 Alpha): โปร่งใส 8-bit สำหรับ Premiere, CapCut, DaVinci, OBS'
-                            : 'WebM (VP9/VP8 Alpha): 8-bit alpha for Premiere, CapCut, DaVinci, OBS.')
+                        ? (videoTransparent
+                            ? (isTh
+                                ? 'WebM (VP9/VP8 Alpha): โปร่งใส 8-bit สำหรับ Premiere, CapCut, DaVinci, OBS'
+                                : 'WebM (VP9/VP8 Alpha): 8-bit alpha for Premiere, CapCut, DaVinci, OBS.')
+                            : (isTh
+                                ? 'WebM (พื้นหลังทึบ): เข้ารหัสวิดีโอ WebM พร้อมพื้นหลัง'
+                                : 'Opaque WebM video encoding.'))
                         : (isTh
                             ? 'MP4 (WebCodecs H.264): ความละเอียดสูง คมชัด เร็วกว่าเวลาจริง 5–10 เท่า (ไม่รองรับพื้นโปร่งใส)'
                             : 'MP4 (WebCodecs H.264): Fast offline HD/4K video (opaque background).')}
@@ -584,12 +636,21 @@ export function ExportStudio() {
 
                 {isRecordingVideo && videoProgress && (
                   <div className="bg-indigo-500/10 border border-indigo-500/20 p-3 rounded-lg flex flex-col gap-2">
-                    <div className="flex justify-between text-xs font-bold text-indigo-400">
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-indigo-400">
                       <span className="flex items-center gap-1.5">
                         <Loader2 size={14} className="animate-spin text-indigo-500" />
                         {videoProgress.phase === 'capture' ? 'Capturing...' : 'Encoding...'}
                       </span>
-                      <span>{videoProgress.current} / {videoProgress.total}</span>
+                      <div className="flex items-center gap-2">
+                        <span>{videoProgress.current} / {videoProgress.total}</span>
+                        <button
+                          type="button"
+                          onClick={() => videoAbortRef.current?.abort()}
+                          className="px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 text-[10px] font-bold transition-colors cursor-pointer"
+                        >
+                          {isTh ? 'ยกเลิก' : 'Cancel'}
+                        </button>
+                      </div>
                     </div>
                     <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                       <div

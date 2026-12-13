@@ -128,6 +128,7 @@ export const MappingModal: React.FC = () => {
       consumedPendingRef.current = false
       return
     }
+    let cancelled = false
     if (isMappingOpen) {
       setDeletingDatasetId(null)
       setConfirmDeleteAll(false)
@@ -167,9 +168,11 @@ export const MappingModal: React.FC = () => {
           setSheetNames(pendingImport.sheetNames)
           setSelectedSheet(pendingImport.sheetNames[0])
           if (pendingImport.fileBytes) {
+            const bytesToRead = pendingImport.fileBytes
             loadXlsx().then(XLSX => {
+              if (cancelled) return
               try {
-                workbookRef.current = XLSX.read(pendingImport.fileBytes, { type: 'array', cellDates: true })
+                workbookRef.current = XLSX.read(bytesToRead, { type: 'array', cellDates: true })
               } catch (e) {
                 console.warn('Failed to parse workbook from pendingImport:', e)
               }
@@ -183,7 +186,7 @@ export const MappingModal: React.FC = () => {
 
         setMappingModalTab('mapping')
         setPendingImport(null)
-        return
+        return () => { cancelled = true }
       }
 
       if (consumedPendingRef.current) return
@@ -1147,7 +1150,7 @@ export const MappingModal: React.FC = () => {
 
                 <div className="spatio-card p-5 space-y-4 bg-spatio-surface border border-spatio-border">
                   <div className="flex items-center gap-2 border-b border-spatio-border pb-3">
-                    <Settings size={14} className="text-blue-500 dark:text-blue-400 animate-spin-slow" />
+                    <Settings size={14} className="text-blue-500 dark:text-blue-400" />
                     <h4 className="text-xs font-black text-spatio-text">{t('tbl_col_mapping')}</h4>
                   </div>
 
@@ -1432,7 +1435,7 @@ export const MappingModal: React.FC = () => {
                         'w-full flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-bold border transition-all active:scale-95 cursor-pointer',
                         ((localGeoMode === 'coordinate' ? (!mapping.lat || !mapping.lng) : !mapping.province) || !mapping.date)
                           ? 'bg-spatio-surface border border-spatio-border text-spatio-muted/50 cursor-not-allowed shadow-none'
-                          : 'border-indigo-600 dark:border-indigo-500 text-indigo-700 dark:text-indigo-350 bg-indigo-50 dark:bg-indigo-950/20 hover:bg-indigo-650 dark:hover:bg-indigo-500 dark:hover:text-white hover:text-white'
+                          : 'border-indigo-600 dark:border-indigo-500 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/20 hover:bg-indigo-600 dark:hover:bg-indigo-500 dark:hover:text-white hover:text-white'
                       )}
                     >
                       <span>{language === 'th' ? 'แปลง & ดาวน์โหลดตาราง Excel...' : 'Aggregate & Download Excel...'}</span>

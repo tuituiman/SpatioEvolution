@@ -6,6 +6,7 @@ const mockSaveUIState = vi.fn(() => Promise.resolve())
 
 vi.mock('../data/persistence', () => ({
   saveDataset: vi.fn(() => Promise.resolve()),
+  saveDatasetWithStatus: vi.fn(() => Promise.resolve(true)),
   loadAllDatasets: (...args: any[]) => mockLoadAllDatasets(...args),
   loadAllUIState: (...args: any[]) => mockLoadAllUIState(...args),
   saveUIState: (...args: any[]) => mockSaveUIState(...args),

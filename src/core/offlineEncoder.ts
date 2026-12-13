@@ -21,6 +21,94 @@ function createScratchCanvas(width: number, height: number): {
   return { canvas, ctx }
 }
 
+/** Pre-threshold alpha (0 or 255) before 1-bit GIF quantization so semi-transparent pixels never fringe */
+export function preThresholdGifRgba(rgba: Uint8Array): void {
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (rgba[i + 3] <= 127) {
+      rgba[i] = 0
+      rgba[i + 1] = 0
+      rgba[i + 2] = 0
+      rgba[i + 3] = 0
+    } else {
+      rgba[i + 3] = 255
+    }
+  }
+}
+
+/** Ensure the transparent palette entry sits at index 0 for strict dispose: 2 viewers (Canva / PowerPoint) */
+export function normalizeTransparentGifPalette(
+  palette: number[][],
+  index: Uint8Array
+): { hasTransparency: boolean; transparentIndex: number } {
+  const foundIdx = palette.findIndex(c => c.length >= 4 && c[3] === 0)
+  if (foundIdx < 0) return { hasTransparency: false, transparentIndex: 0 }
+  if (foundIdx > 0) {
+    const tmp = palette[0]
+    palette[0] = palette[foundIdx]
+    palette[foundIdx] = tmp
+    for (let i = 0; i < index.length; i++) {
+      if (index[i] === 0) index[i] = foundIdx
+      else if (index[i] === foundIdx) index[i] = 0
+    }
+  }
+  return { hasTransparency: true, transparentIndex: 0 }
+}
+
+/** Quantize opaque pixels only in RGB565 and map alpha <= 127 directly to index 0 so dark text/borders never get holes */
+export function quantizeTransparentGifFrame(
+  rgba: Uint8Array,
+  width: number,
+  height: number
+): { palette: number[][]; index: Uint8Array; hasTransparency: boolean; transparentIndex: number } {
+  const totalPixels = width * height
+  let opaqueCount = 0
+  for (let p = 0; p < totalPixels; p++) {
+    if (rgba[p * 4 + 3] > 127) opaqueCount++
+  }
+  if (opaqueCount === 0) {
+    return {
+      palette: [[0, 0, 0], [0, 0, 0]],
+      index: new Uint8Array(totalPixels),
+      hasTransparency: true,
+      transparentIndex: 0,
+    }
+  }
+
+  const opaqueRgba = new Uint8Array(opaqueCount * 4)
+  let oi = 0
+  for (let p = 0; p < totalPixels; p++) {
+    const src = p * 4
+    if (rgba[src + 3] > 127) {
+      opaqueRgba[oi] = rgba[src]
+      opaqueRgba[oi + 1] = rgba[src + 1]
+      opaqueRgba[oi + 2] = rgba[src + 2]
+      opaqueRgba[oi + 3] = 255
+      oi += 4
+    }
+  }
+
+  const opaquePalette = quantize(opaqueRgba, 255, { format: 'rgb565' }) as number[][]
+  const opaqueIdx = applyPalette(opaqueRgba, opaquePalette, 'rgb565')
+  const palette: number[][] = [[0, 0, 0], ...opaquePalette]
+  const index = new Uint8Array(totalPixels)
+
+  let op = 0
+  for (let p = 0; p < totalPixels; p++) {
+    if (rgba[p * 4 + 3] > 127) {
+      index[p] = opaqueIdx[op++] + 1
+    } else {
+      index[p] = 0
+    }
+  }
+
+  return {
+    palette,
+    index,
+    hasTransparency: opaqueCount < totalPixels,
+    transparentIndex: 0,
+  }
+}
+
 /** O(1) memory streaming GIF encoder with optional 1-bit transparency (Canva / PowerPoint / Slides ready) */
 export function createGifEncoder(
   width: number,
@@ -41,20 +129,12 @@ export function createGifEncoder(
       const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 
       if (transparent) {
-        const palette = quantize(rgba, 256, {
-          format: 'rgba4444',
-          oneBitAlpha: true,
-          clearAlpha: true,
-          clearAlphaThreshold: 127,
-          clearAlphaColor: 0,
-        })
-        const index = applyPalette(rgba, palette, 'rgba4444')
-        const transparentIdx = palette.findIndex(c => c.length >= 4 && c[3] === 0)
+        const { palette, index, hasTransparency, transparentIndex } = quantizeTransparentGifFrame(rgba, width, height)
         gif.writeFrame(index, width, height, {
           palette,
           delay: Math.max(20, Math.round(durationMs)),
-          transparent: transparentIdx >= 0,
-          transparentIndex: transparentIdx >= 0 ? transparentIdx : 0,
+          transparent: hasTransparency,
+          transparentIndex,
           dispose: 2,
           repeat: 0,
           first: frameCount === 0,
@@ -112,7 +192,14 @@ export async function createWebCodecsMp4Encoder(
   const w = Math.max(2, Math.round(width / 2) * 2)
   const h = Math.max(2, Math.round(height / 2) * 2)
 
-  const codecs = ['avc1.640028', 'avc1.4d002a', 'avc1.42001f']
+  const codecs = [
+    'avc1.640034',
+    'avc1.640033',
+    'avc1.640032',
+    'avc1.640028',
+    'avc1.4d002a',
+    'avc1.42001f',
+  ]
   let selectedCodec = ''
   const pixelCount = w * h
   const bitrate = Math.min(18_000_000, Math.max(2_500_000, Math.round(pixelCount * 4)))
@@ -125,6 +212,8 @@ export async function createWebCodecsMp4Encoder(
         height: h,
         bitrate,
         framerate: 30,
+        latencyMode: 'realtime',
+        avc: { format: 'avc' },
       })
       if (support.supported) {
         selectedCodec = codec
@@ -144,21 +233,36 @@ export async function createWebCodecsMp4Encoder(
     fastStart: 'in-memory',
   })
 
+  let aborted = false
   let encodeError: Error | null = null
   const encoder = new VideoEncoder({
-    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    output: (chunk, meta) => {
+      if (aborted) return
+      try {
+        muxer.addVideoChunk(chunk, meta)
+      } catch (err) {
+        encodeError = err instanceof Error ? err : new Error(String(err))
+      }
+    },
     error: (err) => {
       encodeError = err instanceof Error ? err : new Error(String(err))
     },
   })
 
-  encoder.configure({
-    codec: selectedCodec,
-    width: w,
-    height: h,
-    bitrate,
-    framerate: 30,
-  })
+  try {
+    encoder.configure({
+      codec: selectedCodec,
+      width: w,
+      height: h,
+      bitrate,
+      framerate: 30,
+      latencyMode: 'realtime',
+      avc: { format: 'avc' },
+    })
+  } catch {
+    try { encoder.close() } catch { /* ignore */ }
+    return null
+  }
 
   const scratch = document.createElement('canvas')
   scratch.width = w
@@ -171,7 +275,6 @@ export async function createWebCodecsMp4Encoder(
 
   let timestampUs = 0
   let frameIndex = 0
-  let aborted = false
 
   return {
     async addFrame(frameCanvas: HTMLCanvasElement, durationMs: number): Promise<void> {
@@ -184,7 +287,7 @@ export async function createWebCodecsMp4Encoder(
       const durationUs = Math.max(10_000, Math.round(durationMs * 1000))
       const frame = new VideoFrame(scratch, { timestamp: timestampUs, duration: durationUs })
       try {
-        encoder.encode(frame, { keyFrame: frameIndex % 30 === 0 })
+        encoder.encode(frame, { keyFrame: frameIndex % 5 === 0 })
       } finally {
         frame.close()
       }
@@ -238,43 +341,115 @@ export function createMediaRecorderEncoder(
   if (!ctx) throw new Error('Could not create 2D Canvas Context')
 
   const { mimeType, filenameExtension } = selectMime(transparent)
-  const stream = canvas.captureStream(fps)
+  const pixelCount = canvas.width * canvas.height
+  const videoBitsPerSecond = Math.min(18_000_000, Math.max(2_500_000, Math.round(pixelCount * 4)))
+  const probeStream = canvas.captureStream(0)
+  const probeTrack = probeStream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined
+  const supportsManualFrame = typeof probeTrack?.requestFrame === 'function'
+  const stream = supportsManualFrame ? probeStream : canvas.captureStream(fps)
+  if (!supportsManualFrame) {
+    probeStream.getTracks().forEach(t => t.stop())
+  }
+  const videoTrack = supportsManualFrame ? probeTrack : undefined
+
   const recordedChunks: Blob[] = []
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+  const recorderOptions: MediaRecorderOptions = mimeType
+    ? { mimeType, videoBitsPerSecond }
+    : { videoBitsPerSecond }
+  const recorder = new MediaRecorder(stream, recorderOptions)
 
   recorder.ondataavailable = (event) => {
     if (event.data.size > 0) recordedChunks.push(event.data)
   }
 
+  let recorderError: Error | null = null
+  let stopped = false
   const recordPromise = new Promise<{ blob: Blob; filenameExtension: VideoFormat }>((resolve, reject) => {
     recorder.onstop = () => {
+      stopped = true
       const isMp4 = filenameExtension === 'mp4'
       const blob = new Blob(recordedChunks, {
         type: recordedChunks[0]?.type || (isMp4 ? 'video/mp4' : 'video/webm'),
       })
       resolve({ blob, filenameExtension })
     }
-    recorder.onerror = (e) => reject((e as unknown as { error?: Error }).error || e)
+    recorder.onerror = (e) => {
+      const err = (e as unknown as { error?: Error }).error
+      recorderError = err instanceof Error ? err : new Error('MediaRecorder encoding failed')
+      reject(recorderError)
+    }
   })
+  recordPromise.catch(() => { /* Prevent unhandled rejection during async frame wait */ })
 
   let started = false
   let aborted = false
+  let activeSleepTimer: ReturnType<typeof setTimeout> | null = null
+  let activeSleepResolve: (() => void) | null = null
+
+  const sleepCancellable = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (aborted) {
+        resolve()
+        return
+      }
+      activeSleepResolve = resolve
+      activeSleepTimer = setTimeout(() => {
+        activeSleepTimer = null
+        activeSleepResolve = null
+        resolve()
+      }, ms)
+    })
 
   return {
     async addFrame(frameCanvas: HTMLCanvasElement, durationMs: number): Promise<void> {
       if (aborted) return
+      if (recorderError) throw recorderError
+
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height)
+
       if (!started) {
         recorder.start()
         started = true
+      } else if (recorder.state === 'paused') {
+        try {
+          recorder.resume()
+        } catch { /* ignore resume unsupported */ }
       }
-      await new Promise(resolve => setTimeout(resolve, Math.max(50, durationMs)))
+
+      videoTrack?.requestFrame?.()
+      await sleepCancellable(Math.max(50, durationMs))
+      if (aborted) return
+      if (recorderError) throw recorderError
+
+      // Pause after frame hold so next domToCanvas() capture does not bloat frame duration
+      if (recorder.state === 'recording') {
+        try {
+          recorder.pause()
+        } catch { /* ignore pause unsupported */ }
+      }
     },
 
     async finish(): Promise<{ blob: Blob; filenameExtension: VideoFormat }> {
-      await new Promise(resolve => setTimeout(resolve, 100))
-      if (recorder.state !== 'inactive') {
+      if (recorderError) throw recorderError
+      if (!started || stopped || recorder.state === 'inactive') {
+        stream.getTracks().forEach(t => t.stop())
+        canvas.width = 0
+        canvas.height = 0
+        if (stopped) return await recordPromise
+        const isMp4 = filenameExtension === 'mp4'
+        return {
+          blob: new Blob(recordedChunks, { type: isMp4 ? 'video/mp4' : 'video/webm' }),
+          filenameExtension,
+        }
+      }
+      if (recorder.state === 'paused') {
+        try {
+          recorder.resume()
+        } catch { /* ignore */ }
+      }
+      await sleepCancellable(100)
+      if (!stopped && (recorder.state as string) !== 'inactive') {
         recorder.stop()
       }
       const res = await recordPromise
@@ -286,6 +461,15 @@ export function createMediaRecorderEncoder(
 
     abort(): void {
       aborted = true
+      if (activeSleepTimer) {
+        clearTimeout(activeSleepTimer)
+        activeSleepTimer = null
+      }
+      if (activeSleepResolve) {
+        const res = activeSleepResolve
+        activeSleepResolve = null
+        res()
+      }
       try {
         if (recorder.state !== 'inactive') recorder.stop()
       } catch { /* ignore */ }

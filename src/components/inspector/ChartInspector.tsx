@@ -9,6 +9,13 @@ interface Props { widgetId: string }
 
 const COLOR_PRESETS = ['#3b82f6', '#f59e0b', '#ef4444', '#22c55e', '#a855f7', '#06b6d4', '#f97316', '#ffffff']
 
+const safeHex = (val: string, fallback = '#000000') => {
+  const s = (val || '').trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`
+  return fallback
+}
+
 const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: string; title?: string }> = ({ value, onChange, label, title = 'Custom color' }) => (
   <div className="space-y-1">
     <label className="text-[10px] font-semibold text-slate-400">{label}</label>
@@ -18,7 +25,7 @@ const Swatch: React.FC<{ value: string; onChange: (v: string) => void; label: st
           style={{ backgroundColor: c }}
           className={`w-5 h-5 rounded cursor-pointer border-2 transition-all ${value === c ? 'border-blue-400 scale-110' : 'border-transparent hover:scale-105'}`} />
       ))}
-      <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#000000'} onChange={e => onChange(e.target.value)}
+      <input type="color" value={safeHex(value)} onChange={e => onChange(e.target.value)}
         className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent" title={title} />
     </div>
   </div>
@@ -66,7 +73,7 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
               { id: 'area', label: isTh ? '🏔 พื้นที่' : '🏔 Area' },
             ] as const).map(opt => (
               <button key={opt.id} onClick={() => setC({ chartType: opt.id })}
-                className={`py-2 rounded text-[10px] font-bold transition-all cursor-pointer ${config.chartType === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
+                className={`py-2 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.chartType ?? 'bar') === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
                 {opt.label}
               </button>
             ))}

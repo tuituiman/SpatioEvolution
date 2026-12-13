@@ -83,11 +83,21 @@ export class SpatialRegistry {
   load(geoData: GeoJSON, level: AdminLevel): void {
     const features: GeoFeature[] = []
 
+    // Clear stale entries from previous loads of this level
+    const stalePrefix = `${level}-`
+    for (const [code, fid] of this._codeIdx.entries()) {
+      if (fid.startsWith(stalePrefix)) this._codeIdx.delete(code)
+    }
+    for (const fid of this._features.keys()) {
+      if (fid.startsWith(stalePrefix)) this._features.delete(fid)
+    }
+
     // Ensure map exists for this level
     if (!this._nameIdxByLevel.has(level)) {
       this._nameIdxByLevel.set(level, new Map<string, string>())
     }
     const levelNameMap = this._nameIdxByLevel.get(level)!
+    levelNameMap.clear()
 
     geoData.features.forEach(f => {
       // Repair encoding first
@@ -218,13 +228,10 @@ export class SpatialRegistry {
 
     // District
     for (const f of this._byLevel.get('district') ?? []) {
-      const pCode = String(f.properties.P_code ?? '').replace(/\D/g, '')
-      const aCode = String(f.properties.A_code ?? '').replace(/\D/g, '')
+      const fullCode = extractCode(f.properties, 'district')
       const pName = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
       const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
       const aName = expandMueang(aRaw, pName)
-      // Key formats: "5101" or full Admin_code
-      const fullCode = pCode && aCode ? pCode + aCode : ''
       if (fullCode && pName && aName) distMap.set(fullCode, { prov: pName, dist: aName })
     }
 

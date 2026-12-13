@@ -15,25 +15,30 @@ import {
  * ใช้แทน ignoreElements ของ html2canvas
  * คืนค่า true = รวม, false = ไม่รวม
  */
-function createExportFilter(el: Node): boolean {
-  if (!(el instanceof Element)) return true
+function makeExportFilter(hideBasePane: boolean) {
+  return (el: Node): boolean => {
+    if (!(el instanceof Element)) return true
 
-  // Ignore elements with no-export class
-  if (el.classList.contains('no-export')) return false
+    // Ignore elements with no-export class
+    if (el.classList.contains('no-export')) return false
 
-  // Ignore buttons
-  if (el.tagName?.toUpperCase() === 'BUTTON') return false
+    // Ignore base tile pane when base map is hidden or exporting transparent output
+    if (hideBasePane && el.classList.contains('leaflet-basePane-pane')) return false
 
-  // Ignore settings buttons
-  if (el.classList.contains('settings-btn')) return false
+    // Ignore buttons
+    if (el.tagName?.toUpperCase() === 'BUTTON') return false
 
-  // Ignore resize handles
-  if (el.classList.contains('resize-handle')) return false
+    // Ignore settings buttons
+    if (el.classList.contains('settings-btn')) return false
 
-  // Ignore leaflet map controls
-  if (el.classList.contains('leaflet-control-container')) return false
+    // Ignore resize handles
+    if (el.classList.contains('resize-handle')) return false
 
-  return true
+    // Ignore leaflet map controls
+    if (el.classList.contains('leaflet-control-container')) return false
+
+    return true
+  }
 }
 
 /**
@@ -42,24 +47,28 @@ function createExportFilter(el: Node): boolean {
 async function waitForFonts(): Promise<void> {
   if (document.fonts && document.fonts.ready) {
     await document.fonts.ready
-    console.log('[FontDebug] Fonts ready. Listing loaded fonts:')
-    document.fonts.forEach((font) => {
-      console.log(`[FontDebug] Family: ${font.family}, Weight: ${font.weight}, Style: ${font.style}, Status: ${font.status}`)
-    })
   }
   // รอเพิ่ม 100ms เพื่อให้ browser render font ที่โหลดเสร็จ
   await new Promise(resolve => setTimeout(resolve, 100))
 }
 
-/** Choose best MediaRecorder MIME type; transparent video requires WebM (VP9/VP8 alpha) */
+/** Choose best MediaRecorder MIME type; transparent video or explicit 'webm' requires WebM */
 export function selectVideoMimeType(
   transparent: boolean,
-  isTypeSupported: (type: string) => boolean = (type) =>
-    typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
-      ? MediaRecorder.isTypeSupported(type)
-      : false
+  preferredOrSupported?: 'mp4' | 'webm' | ((type: string) => boolean),
+  maybeSupported?: (type: string) => boolean
 ): { mimeType: string; filenameExtension: 'mp4' | 'webm' } {
-  const candidates = transparent
+  const preferredFormat = typeof preferredOrSupported === 'string' ? preferredOrSupported : undefined
+  const isTypeSupported =
+    typeof preferredOrSupported === 'function'
+      ? preferredOrSupported
+      : maybeSupported ??
+        ((type: string) =>
+          typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+            ? MediaRecorder.isTypeSupported(type)
+            : false)
+
+  const candidates = (transparent || preferredFormat === 'webm')
     ? [
         'video/webm;codecs=vp9',
         'video/webm;codecs=vp8',
@@ -90,8 +99,10 @@ export function selectVideoMimeType(
   }
 }
 
-function beginTransparentExport(extraElements: Array<HTMLElement | null>): () => void {
-  const store = useAppStore.getState()
+function beginCaptureSession(
+  extraElements: Array<HTMLElement | null>,
+  transparent: boolean
+): () => void {
   const targets = Array.from(
     new Set([
       ...extraElements,
@@ -100,16 +111,38 @@ function beginTransparentExport(extraElements: Array<HTMLElement | null>): () =>
       document.getElementById('spatio-map'),
     ].filter((el): el is HTMLElement => el !== null))
   )
-  const hadClass = targets.map(el => el.classList.contains('export-transparent-bg'))
-  updateBaseMapVisibility(false)
-  targets.forEach(el => el.classList.add('export-transparent-bg'))
+  const hadTrans = targets.map(el => el.classList.contains('export-transparent-bg'))
+  const hadNoAnim = targets.map(el => el.classList.contains('export-no-anim'))
+  const checkerboardRemoved: HTMLElement[] = []
+
+  targets.forEach(el => {
+    el.classList.add('export-no-anim')
+    if (el.classList.contains('spatio-checkerboard')) {
+      el.classList.remove('spatio-checkerboard')
+      checkerboardRemoved.push(el)
+    }
+    el.querySelectorAll('.spatio-checkerboard').forEach(child => {
+      if (child instanceof HTMLElement) {
+        child.classList.remove('spatio-checkerboard')
+        checkerboardRemoved.push(child)
+      }
+    })
+  })
+
+  if (transparent) {
+    updateBaseMapVisibility(false)
+    targets.forEach(el => el.classList.add('export-transparent-bg'))
+  }
 
   return () => {
+    checkerboardRemoved.forEach(el => el.classList.add('spatio-checkerboard'))
     targets.forEach((el, idx) => {
-      if (!hadClass[idx]) el.classList.remove('export-transparent-bg')
+      if (!hadNoAnim[idx]) el.classList.remove('export-no-anim')
+      if (transparent && !hadTrans[idx]) el.classList.remove('export-transparent-bg')
     })
-    updateBaseMapVisibility(useAppStore.getState().showBaseMap)
-    void store
+    if (transparent) {
+      updateBaseMapVisibility(useAppStore.getState().showBaseMap)
+    }
   }
 }
 
@@ -128,19 +161,18 @@ export async function exportMapAsImage(
   const store = useAppStore.getState()
   const originalSelectedWidgetId = store.selectedWidgetId
   const originalSelectedLabelId = store.selectedLabelId
-  let restoreTransparent: (() => void) | null = null
+  let restoreCapture: (() => void) | null = null
 
   // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์
   store.setSelectedWidgetId(null)
   store.setSelectedLabelId(null)
 
   try {
-    // รอให้ font โหลดเสร็จก่อน
-    await waitForFonts()
+    restoreCapture = beginCaptureSession([element], transparent)
 
-    if (transparent) {
-      restoreTransparent = beginTransparentExport([element])
-    }
+    // รอให้ font โหลดเสร็จ และ DOM flush สไตล์การส่งออกก่อน capture
+    await waitForFonts()
+    await waitForDomPaint()
 
     const bgColor = transparent
       ? 'transparent'
@@ -151,7 +183,7 @@ export async function exportMapAsImage(
     const dataUrl = await domToPng(element, {
       scale: scale,
       backgroundColor: bgColor,
-      filter: createExportFilter,
+      filter: makeExportFilter(!store.showBaseMap || transparent),
       style: {
         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
       },
@@ -159,7 +191,7 @@ export async function exportMapAsImage(
 
     return dataUrl
   } finally {
-    restoreTransparent?.()
+    restoreCapture?.()
     // คืนค่าการเลือกกลับมาตามเดิม
     store.setSelectedWidgetId(originalSelectedWidgetId)
     store.setSelectedLabelId(originalSelectedLabelId)
@@ -177,29 +209,30 @@ export async function exportOnlyMapAsImage(scale: number = 2): Promise<string> {
   const store = useAppStore.getState()
   const originalSelectedWidgetId = store.selectedWidgetId
   const originalSelectedLabelId = store.selectedLabelId
-  let restoreTransparent: (() => void) | null = null
+  let restoreCapture: (() => void) | null = null
 
   try {
     // ปิดกรอบการเลือกชั่วคราวเพื่อซ่อนกรอบสีน้ำเงิน/ปุ่มรีไซส์
     store.setSelectedWidgetId(null)
     store.setSelectedLabelId(null)
 
-    // รอให้ font โหลดเสร็จก่อน
-    await waitForFonts()
+    restoreCapture = beginCaptureSession([element], true)
 
-    restoreTransparent = beginTransparentExport([element])
+    // รอให้ font โหลดเสร็จ และ DOM flush สไตล์การส่งออกก่อน capture
+    await waitForFonts()
+    await waitForDomPaint()
 
     const dataUrl = await domToPng(element, {
       scale: scale,
       backgroundColor: 'transparent',
-      filter: createExportFilter,
+      filter: makeExportFilter(true),
       style: {
         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
       },
     })
     return dataUrl
   } finally {
-    restoreTransparent?.()
+    restoreCapture?.()
     // คืนค่าการเลือกกลับมาตามเดิม
     store.setSelectedWidgetId(originalSelectedWidgetId)
     store.setSelectedLabelId(originalSelectedLabelId)
@@ -310,25 +343,28 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
   let encoder: StreamingEncoder | null = null
   let finished = false
   let vectorCanvas: HTMLCanvasElement | null = null
-  let restoreTransparent: (() => void) | null = null
+  let restoreCapture: (() => void) | null = null
+  const onAbort = () => {
+    encoder?.abort()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
     const exportStartKey = store.periods[startIdx]?.key ?? null
     const exportEndKey = store.periods[endIdx]?.key ?? null
-    store.setTimelineStartKey(exportStartKey)
-    store.setTimelineEndKey(exportEndKey)
-    store.setCropChartToRange(true)
-    if (originalSelectedPeriods.size > 0) {
-      useAppStore.setState({ selectedPeriods: new Set<string>() })
-    }
+    useAppStore.setState({
+      timelineStartKey: exportStartKey,
+      timelineEndKey: exportEndKey,
+      cropChartToRange: true,
+      ...(originalSelectedPeriods.size > 0 ? { selectedPeriods: new Set<string>() } : {}),
+    })
+    store.syncStats()
 
     store.setIsPlaying(false)
     store.setSelectedWidgetId(null)
     store.setSelectedLabelId(null)
 
-    if (effectiveTransparent) {
-      restoreTransparent = beginTransparentExport([element])
-    }
+    restoreCapture = beginCaptureSession([element], effectiveTransparent)
 
     let scale = 1
     if (resolution === '720p') {
@@ -355,13 +391,13 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
         if (!window.MediaRecorder) {
           throw new Error(isTh ? 'browser ไม่รองรับ WebCodecs หรือ MediaRecorder' : 'Browser lacks WebCodecs and MediaRecorder')
         }
-        encoder = createMediaRecorderEncoder(targetWidth, targetHeight, fps, false, selectVideoMimeType)
+        encoder = createMediaRecorderEncoder(targetWidth, targetHeight, fps, false, (t) => selectVideoMimeType(t, 'mp4'))
       }
     } else {
       if (!window.MediaRecorder) {
         throw new Error(isTh ? 'browser ของคุณไม่รองรับการส่งออก WebM' : 'Browser does not support WebM export')
       }
-      encoder = createMediaRecorderEncoder(targetWidth, targetHeight, fps, effectiveTransparent, selectVideoMimeType)
+      encoder = createMediaRecorderEncoder(targetWidth, targetHeight, fps, effectiveTransparent, (t) => selectVideoMimeType(t, 'webm'))
     }
 
     const usePureCanvas = mapOnly && (!store.showBaseMap || effectiveTransparent)
@@ -408,14 +444,23 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
         frameCanvas = await domToCanvas(element, {
           scale,
           backgroundColor: bgColor,
-          filter: createExportFilter,
+          filter: makeExportFilter(!store.showBaseMap || effectiveTransparent),
           style: {
             fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
           },
         })
+        if (signal?.aborted) {
+          encoder.abort()
+          throw new DOMException('Video export aborted', 'AbortError')
+        }
       }
 
       await encoder.addFrame(frameCanvas, frameDurationMs)
+
+      if (signal?.aborted) {
+        encoder.abort()
+        throw new DOMException('Video export aborted', 'AbortError')
+      }
 
       if (!renderedPure && frameCanvas !== vectorCanvas) {
         frameCanvas.width = 0
@@ -423,23 +468,32 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
       }
     }
 
+    if (signal?.aborted) {
+      encoder.abort()
+      throw new DOMException('Video export aborted', 'AbortError')
+    }
+
     if (onProgress) onProgress(stepsToRecord, stepsToRecord, 'record')
     const result = await encoder.finish()
     finished = true
     return result
   } finally {
+    signal?.removeEventListener('abort', onAbort)
     if (!finished) {
       encoder?.abort()
     }
-    restoreTransparent?.()
+    restoreCapture?.()
     if (vectorCanvas) {
       vectorCanvas.width = 0
       vectorCanvas.height = 0
     }
-    store.setTimelineStartKey(originalTimelineStartKey)
-    store.setTimelineEndKey(originalTimelineEndKey)
-    store.setCropChartToRange(originalCropChartToRange)
-    useAppStore.setState({ selectedPeriods: originalSelectedPeriods })
+    useAppStore.setState({
+      timelineStartKey: originalTimelineStartKey,
+      timelineEndKey: originalTimelineEndKey,
+      cropChartToRange: originalCropChartToRange,
+      selectedPeriods: originalSelectedPeriods,
+    })
+    store.syncStats()
     store.setCurrentStep(originalStep)
     store.setIsPlaying(wasPlaying)
     store.setSelectedWidgetId(originalSelectedWidgetId)

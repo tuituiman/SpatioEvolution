@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { ChevronDown, Crosshair, Globe, Search, Check } from 'lucide-react'
 import clsx from 'clsx'
 import type { ScopeItem } from '../../types'
@@ -9,6 +10,7 @@ import {
   getSubdistrictsInDistrict,
 } from '../../data/healthZones'
 import { ensureGeoLevelLoaded } from '../../map/mapController'
+import { locationResolver } from '../../data/locationResolver'
 import { formatScopeItemLabel, makeScopeItemId } from '../../utils/scopeHelpers'
 
 interface AreaPickerPopoverProps {
@@ -32,12 +34,48 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
   const [provQuery, setProvQuery] = useState('')
   const [geoTick, setGeoTick] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const portalRef = useRef<HTMLDivElement>(null)
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; openUp: boolean; maxHeight: number }>({
+    top: 0,
+    left: 0,
+    openUp: false,
+    maxHeight: 360,
+  })
+
+  const updatePopoverPosition = useCallback(() => {
+    const el = triggerRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const panelWidth = 256
+    const availBelow = Math.max(120, window.innerHeight - rect.bottom - 14)
+    const availAbove = Math.max(120, rect.top - 14)
+    const openUp = availBelow < 320 && availAbove > availBelow
+    const maxHeight = Math.max(180, Math.min(420, openUp ? availAbove : availBelow))
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8))
+    const top = openUp ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 12, rect.bottom + 6)
+    setPopoverPos({ top, left, openUp, maxHeight })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!isOpen) return
+    updatePopoverPosition()
+    window.addEventListener('resize', updatePopoverPosition)
+    window.addEventListener('scroll', updatePopoverPosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePopoverPosition)
+      window.removeEventListener('scroll', updatePopoverPosition, true)
+    }
+  }, [isOpen, updatePopoverPosition])
 
   // Close on click-outside or Escape
   useEffect(() => {
     if (!isOpen) return
     const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      const inContainer = containerRef.current?.contains(target)
+      const inPortal = portalRef.current?.contains(target)
+      if (!inContainer && !inPortal) {
         setIsOpen(false)
       }
     }
@@ -78,11 +116,28 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'))
   }, [value.region])
 
+  const getProvDisplay = useCallback((provTh: string) => {
+    if (isTh || !locationResolver.isReady()) return provTh
+    return locationResolver.resolve(provTh, '', '')?.pNameEn || provTh
+  }, [isTh])
+
+  const getDistDisplay = useCallback((distTh: string) => {
+    if (isTh || value.province === 'all' || !locationResolver.isReady()) return distTh
+    return locationResolver.resolve(value.province, distTh, '')?.aNameEn || distTh
+  }, [isTh, value.province])
+
+  const getSubDisplay = useCallback((subTh: string) => {
+    if (isTh || value.province === 'all' || value.district === 'all' || !locationResolver.isReady()) return subTh
+    return locationResolver.resolve(value.province, value.district, subTh)?.tNameEn || subTh
+  }, [isTh, value.province, value.district])
+
   const filteredProvinces = useMemo(() => {
     const q = provQuery.trim().toLowerCase()
     if (!q) return allProvincesInRegion
-    return allProvincesInRegion.filter(p => p.toLowerCase().includes(q))
-  }, [allProvincesInRegion, provQuery])
+    return allProvincesInRegion.filter(p =>
+      p.toLowerCase().includes(q) || getProvDisplay(p).toLowerCase().includes(q)
+    )
+  }, [allProvincesInRegion, provQuery, getProvDisplay])
 
   const districts = useMemo(() => {
     if (value.province === 'all') return []
@@ -109,9 +164,10 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
   return (
     <div ref={containerRef} className="relative flex items-center gap-1">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setIsOpen(o => !o)}
-        className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-spatio-surface/92 border border-spatio-border backdrop-blur-md shadow-lg text-[10px] font-bold text-spatio-text hover:border-indigo-500/60 transition-colors cursor-pointer max-w-[210px]"
+        className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-lg text-[10px] font-bold text-spatio-text hover:border-indigo-500/60 transition-colors cursor-pointer max-w-[210px]"
         title={label}
       >
         <span
@@ -127,15 +183,25 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
         <button
           type="button"
           onClick={onFit}
-          className="no-export p-1.5 rounded-lg bg-spatio-surface/92 border border-spatio-border backdrop-blur-md shadow-lg text-spatio-muted hover:text-indigo-500 hover:border-indigo-500/50 transition-colors cursor-pointer"
+          className="no-export p-1.5 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-lg text-spatio-muted hover:text-indigo-500 hover:border-indigo-500/50 transition-colors cursor-pointer"
           title={isTh ? 'จัดกรอบพื้นที่นี้' : 'Fit bounds to this area'}
         >
           <Crosshair size={12} />
         </button>
       )}
 
-      {isOpen && (
-        <div className="no-export absolute top-full left-0 mt-1.5 w-64 rounded-xl bg-spatio-surface border border-spatio-border shadow-2xl p-2.5 z-[1200] space-y-2 text-xs">
+      {isOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={portalRef}
+          style={{
+            position: 'fixed',
+            top: popoverPos.top,
+            left: popoverPos.left,
+            maxHeight: popoverPos.maxHeight,
+            transform: popoverPos.openUp ? 'translateY(-100%)' : undefined,
+          }}
+          className="no-export w-64 overflow-y-auto rounded-xl bg-spatio-surface border border-spatio-border shadow-2xl p-2.5 z-[4500] space-y-2 text-xs"
+        >
           <div className="flex items-center justify-between border-b border-spatio-border pb-1.5">
             <span className="text-[10px] font-bold text-spatio-muted uppercase tracking-wider">
               {isTh ? `เลือกพื้นที่ จอที่ ${screenIndex + 1}` : `Area — Screen #${screenIndex + 1}`}
@@ -222,7 +288,7 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
                     value.province === prov && 'bg-indigo-500/15 font-bold text-indigo-600 dark:text-indigo-400'
                   )}
                 >
-                  <span className="truncate">{prov}</span>
+                  <span className="truncate">{getProvDisplay(prov)}</span>
                   {value.province === prov && <Check size={11} />}
                 </button>
               ))}
@@ -247,7 +313,7 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
             >
               <option value="all" className="bg-white dark:bg-slate-900 text-black dark:text-white">{isTh ? 'ทุกอำเภอ' : 'All Districts'}</option>
               {districts.map(d => (
-                <option key={d} value={d} className="bg-white dark:bg-slate-900 text-black dark:text-white">{d}</option>
+                <option key={d} value={d} className="bg-white dark:bg-slate-900 text-black dark:text-white">{getDistDisplay(d)}</option>
               ))}
             </select>
           </div>
@@ -265,7 +331,7 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
             >
               <option value="all" className="bg-white dark:bg-slate-900 text-black dark:text-white">{isTh ? 'ทุกตำบล' : 'All Subdistricts'}</option>
               {subdistricts.map(t => (
-                <option key={t} value={t} className="bg-white dark:bg-slate-900 text-black dark:text-white">{t}</option>
+                <option key={t} value={t} className="bg-white dark:bg-slate-900 text-black dark:text-white">{getSubDisplay(t)}</option>
               ))}
             </select>
           </div>
@@ -277,7 +343,8 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
           >
             {isTh ? 'ตกลง' : 'Done'}
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

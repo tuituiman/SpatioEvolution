@@ -12,7 +12,11 @@ export const STATIC_KEY = '__static__'
 
 /** ดึงกุญแจสถานที่แบบใหม่: ใช้รหัสมาตรฐานจาก LocationResolver */
 export function getLocKeys(props: any, level: 'province' | 'district' | 'subdistrict') {
+  if (!props) {
+    return { p: '', a: '', t: '', pCode: '', aCode: '', tCode: '' }
+  }
   const language = useAppStore.getState().language
+  const resolverReady = locationResolver.isReady()
   const cacheKey = `_spatioKeys_${language}_${level}_${registry.version}`
 
   // 1. ถ้าเคยแกะแล้ว (Cache) ให้คืนค่าทันที
@@ -67,10 +71,12 @@ export function getLocKeys(props: any, level: 'province' | 'district' | 'subdist
     p, a: '', t: '', pCode: code.slice(0, 2), aCode: code.length >= 4 ? code.slice(0, 4) : '', tCode: code.length >= 6 ? code : ''
   }
 
-  // 2. ฝัง Cache ไว้ในตัวข้อมูลเลย
-  try {
-    props[cacheKey] = result
-  } catch { /* ignore */ }
+  // 2. ฝัง Cache ไว้ในตัวข้อมูลเมื่อ locationResolver พร้อมแล้วเท่านั้น
+  if (resolverReady) {
+    try {
+      props[cacheKey] = result
+    } catch { /* ignore */ }
+  }
 
   return result
 }
@@ -157,7 +163,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
       const lng = parseFloat(String(row[keys.lng] || '').trim())
       if (!isNaN(lat) && !isNaN(lng)) {
         const resolvedCoord = resolveLocationByCoordinates(lat, lng)
-        if (resolvedCoord) {
+        if (resolvedCoord && resolvedCoord.pCode) {
           pKey = resolvedCoord.pCode
           aKey = resolvedCoord.aCode
           tKey = resolvedCoord.tCode
@@ -166,7 +172,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
     }
 
     // หากวิเคราะห์พิกัดไม่สำเร็จ หรือไม่พบจังหวัด ให้ถอยกลับมาใช้คอลัมน์ชื่อสถานที่
-    if (pKey === '99' && !aKey) {
+    if ((!pKey || pKey === '99') && !aKey) {
       const resolved = locationResolver.resolve(rawP, rawA, rawT)
       if (resolved) {
         pKey = resolved.pCode
@@ -262,7 +268,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
       const lng = parseFloat(String(row[keys.lng] || '').trim())
       if (!isNaN(lat) && !isNaN(lng)) {
         const resolvedCoord = resolveLocationByCoordinates(lat, lng)
-        if (resolvedCoord) {
+        if (resolvedCoord && resolvedCoord.pCode) {
           pKey = resolvedCoord.pCode
           aKey = resolvedCoord.aCode
           tKey = resolvedCoord.tCode
@@ -271,7 +277,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
     }
 
     // หากวิเคราะห์พิกัดไม่สำเร็จ หรือไม่พบจังหวัด ให้ถอยกลับมาใช้คอลัมน์ชื่อสถานที่
-    if (pKey === '99' && !aKey) {
+    if ((!pKey || pKey === '99') && !aKey) {
       const resolved = locationResolver.resolve(rawP, rawA, rawT)
       if (resolved) {
         pKey = resolved.pCode
@@ -279,6 +285,9 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
         tKey = resolved.tCode
       }
     }
+
+    const rowColor = keys.color && row[keys.color] ? String(row[keys.color]).trim() : ''
+    const hasExplicitColor = Boolean(rowColor && isExplicitCssColor(rowColor))
 
     validTimeCols.forEach(col => {
       const bucket = periodsMap.get(col)
@@ -292,7 +301,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
         val = isNaN(parsed) ? 0 : parsed
       }
 
-      if (val <= 0) return
+      if (val <= 0 && !hasExplicitColor) return
 
       if (!dict[key]) dict[key] = {}
       if (!dict[key][pKey]) dict[key][pKey] = { _total: 0, districts: {} }
@@ -303,6 +312,19 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
         dict[key][pKey].districts[aKey]._total += val
         if (tKey) {
           dict[key][pKey].districts[aKey].subdistricts[tKey] = (dict[key][pKey].districts[aKey].subdistricts[tKey] || 0) + val
+        }
+      }
+
+      if (hasExplicitColor) {
+        dict[key][pKey].color = rowColor
+        if (aKey && dict[key][pKey].districts[aKey]) {
+          dict[key][pKey].districts[aKey].color = rowColor
+          if (tKey) {
+            if (!dict[key][pKey].districts[aKey].subdistrictColors) {
+              dict[key][pKey].districts[aKey].subdistrictColors = {}
+            }
+            dict[key][pKey].districts[aKey].subdistrictColors![tKey] = rowColor
+          }
         }
       }
     })
@@ -354,7 +376,7 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
       const lng = parseFloat(String(row[keys.lng] || '').trim())
       if (!isNaN(lat) && !isNaN(lng)) {
         const resolvedCoord = resolveLocationByCoordinates(lat, lng)
-        if (resolvedCoord) {
+        if (resolvedCoord && resolvedCoord.pCode) {
           pKey = resolvedCoord.pCode
           aKey = resolvedCoord.aCode
           tKey = resolvedCoord.tCode
@@ -363,7 +385,7 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
     }
 
     // หากวิเคราะห์พิกัดไม่สำเร็จ หรือไม่พบจังหวัด ให้ถอยกลับมาใช้คอลัมน์ชื่อสถานที่
-    if (pKey === '99' && !aKey) {
+    if ((!pKey || pKey === '99') && !aKey) {
       const resolved = locationResolver.resolve(rawP, rawA, rawT)
       if (resolved) {
         pKey = resolved.pCode
@@ -484,8 +506,8 @@ export function makeTooltip(p: string, a: string, t: string, val: number, level:
     if (level === 'subdistrict') title = `${t}, ${a}, ${p}`
   } else {
     const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-    const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-    const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
+    const ca = a.replace(/^(อำเภอ|เขต|อ\.)/, '').trim()
+    const ct = t.replace(/^(ตำบล|แขวง|ต\.)/, '').trim()
     title = `จ.${cp}`
     if (level === 'district') title = `อ.${ca}, ${title}`
     if (level === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
@@ -570,6 +592,10 @@ export function buildCumulativeSlice(dict: DateDictionary, periods: PeriodBucket
   if (!dictCache) {
     dictCache = new Map<string, any>()
     _cumulativeCache.set(dict, dictCache)
+  }
+  if (dictCache.size >= 128) {
+    const oldestKey = dictCache.keys().next().value
+    if (oldestKey !== undefined) dictCache.delete(oldestKey)
   }
   dictCache.set(cacheKey, result)
   return result
@@ -678,7 +704,8 @@ export function calculateGlobalStats(
         const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
         if (isNaN(lat) || isNaN(lng) || !isPointInScope(lat, lng, scope)) return
 
-        const stationKey = `${lat.toFixed(5)},${lng.toFixed(5)}`
+        const rawColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''
+        const stationKey = `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
         const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
         if (stationCumMap) {
           let sum = 0
@@ -732,7 +759,8 @@ export function calculateGlobalStats(
         }
         if (val <= 0) return
 
-        const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
+        const rawColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''
+        const key = `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
         const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
         const prev = stationMap.get(key)
         if (prev) {
@@ -744,6 +772,7 @@ export function calculateGlobalStats(
       stationMap.forEach(({ val, label }) => recordValue(val, label, lastPeriodLabel))
     } else {
       const cumMap = isCumulative ? new Map<string, { val: number; label: string }>() : null
+      const intervalMap = !isCumulative ? new Map<string, { val: number; label: string; dateLabel: string }>() : null
       rawRows.forEach(row => {
         const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
         const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
@@ -761,21 +790,30 @@ export function calculateGlobalStats(
         }
         if (val <= 0) return
 
+        const rawColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''
         const locLabel = String(row[dataKeys.province] || row[dataKeys.district] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`)
         if (cumMap) {
-          const key = `${lat.toFixed(5)},${lng.toFixed(5)}`
+          const key = `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}`
           const prev = cumMap.get(key)
           if (prev) {
             prev.val += val
           } else {
             cumMap.set(key, { val, label: locLabel })
           }
-        } else {
-          recordValue(val, locLabel, periodLabelByKey.get(pKey) || pKey)
+        } else if (intervalMap) {
+          const key = `${lat.toFixed(5)},${lng.toFixed(5)}|${rawColor}|${pKey}`
+          const prev = intervalMap.get(key)
+          if (prev) {
+            prev.val += val
+          } else {
+            intervalMap.set(key, { val, label: locLabel, dateLabel: periodLabelByKey.get(pKey) || pKey })
+          }
         }
       })
       if (cumMap) {
         cumMap.forEach(({ val, label }) => recordValue(val, label, lastPeriodLabel))
+      } else if (intervalMap) {
+        intervalMap.forEach(({ val, label, dateLabel }) => recordValue(val, label, dateLabel))
       }
     }
 
@@ -820,7 +858,12 @@ export function calculateGlobalStats(
 
   if (activeItems.length > 0) {
     const compiled: AggScopeRule[] = []
+    let hasAllCountry = false
     for (const item of activeItems) {
+      if (item.region === 'all' && item.province === 'all') {
+        hasAllCountry = true
+        break
+      }
       if (item.province !== 'all') {
         const cleanedProv = cleanName(item.province)
         const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
@@ -847,9 +890,11 @@ export function calculateGlobalStats(
         compiled.push({ pCodes: new Set(codes), aCode: null, tCode: null })
       }
     }
-    scopeRules = compiled
-    if (compiled.length === 0) {
-      scopeUnresolved = true
+    if (!hasAllCountry) {
+      scopeRules = compiled
+      if (compiled.length === 0) {
+        scopeUnresolved = true
+      }
     }
   }
 
@@ -867,14 +912,37 @@ export function calculateGlobalStats(
     if (!slice) return
     for (const [pCode, pData] of Object.entries(slice)) {
       if (pCode === '99') continue
-      if (scopeRules && !scopeRules.some(r => r.pCodes.has(pCode))) continue
+      const pRules = scopeRules ? scopeRules.filter(r => r.pCodes.has(pCode)) : null
+      if (pRules && pRules.length === 0) continue
       const pd = pData as any
       const pRes = locationResolver.getByCode(pCode)
       const pName = pRes?.pName || pCode
       const pNameEn = pRes?.pNameEn || pName
-      
+
+      const sumMatchingDistrictSubdistricts = (ad: any, dRules: AggScopeRule[]): number => {
+        if (!dRules.some(r => r.tCode)) return ad._total || 0
+        if (dRules.some(r => !r.tCode)) return ad._total || 0
+        const tSet = new Set(dRules.map(r => r.tCode!).filter(Boolean))
+        let total = 0
+        tSet.forEach(tc => {
+          const sv = ad.subdistricts?.[tc]
+          if (typeof sv === 'number') total += sv
+        })
+        return total
+      }
+
       if (level === 'province') {
-        const v = pd._total; if (v > 0) {
+        let v = 0
+        if (!pRules || pRules.some(r => !r.aCode)) {
+          v = pd._total || 0
+        } else {
+          for (const [aCode, aData] of Object.entries(pd.districts || {})) {
+            const dRules = pRules.filter(r => r.aCode === aCode)
+            if (dRules.length === 0) continue
+            v += sumMatchingDistrictSubdistricts(aData, dRules)
+          }
+        }
+        if (v > 0) {
           allValues.push(v)
           if (v > gMax) {
             gMax = v
@@ -886,20 +954,24 @@ export function calculateGlobalStats(
         continue
       }
 
-      for (const [aCode, aData] of Object.entries(pd.districts)) {
-        if (scopeRules && !scopeRules.some(r => r.pCodes.has(pCode) && (!r.aCode || r.aCode === aCode))) continue
+      for (const [aCode, aData] of Object.entries(pd.districts || {})) {
+        const dRules = pRules ? pRules.filter(r => !r.aCode || r.aCode === aCode) : null
+        if (dRules && dRules.length === 0) continue
         const ad = aData as any
         const aRes = locationResolver.getByCode(aCode)
         const aName = aRes?.aName || aCode
         const aNameEn = aRes?.aNameEn || aName
 
         if (level === 'district') {
-          const v = ad._total; if (v > 0) {
+          const v = !dRules || dRules.some(r => !r.tCode)
+            ? (ad._total || 0)
+            : sumMatchingDistrictSubdistricts(ad, dRules)
+          if (v > 0) {
             allValues.push(v)
             if (v > gMax) {
               gMax = v
               const cpName = pName.replace(/^(จังหวัด|จ\.)/, '').trim()
-              const caName = aName.replace(/^(อำเภอ|อ\.)/, '').trim()
+              const caName = aName.replace(/^(อำเภอ|เขต|อ\.)/, '').trim()
               const location = language === 'en' ? `${aNameEn}, ${pNameEn}` : `อ.${caName}, จ.${cpName}`
               gPeak = { value: v, location, date: dateLabel }
             }
@@ -918,8 +990,8 @@ export function calculateGlobalStats(
             if (val > gMax) {
               gMax = val
               const cpName = pName.replace(/^(จังหวัด|จ\.)/, '').trim()
-              const caName = aName.replace(/^(อำเภอ|อ\.)/, '').trim()
-              const ctName = tName.replace(/^(ตำบล|ต\.)/, '').trim()
+              const caName = aName.replace(/^(อำเภอ|เขต|อ\.)/, '').trim()
+              const ctName = tName.replace(/^(ตำบล|แขวง|ต\.)/, '').trim()
               const location = language === 'en' ? `${tNameEn}, ${aNameEn}, ${pNameEn}` : `ต.${ctName}, อ.${caName}, จ.${cpName}`
               gPeak = { value: val, location, date: dateLabel }
             }

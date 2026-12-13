@@ -24,6 +24,59 @@ function isQuotaError(err: unknown): boolean {
   return msg.includes('quota') && msg.includes('exceeded')
 }
 
+/** บันทึก dataset ลง IndexedDB พร้อมคืนสถานะสำเร็จ/ล้มเหลว */
+export async function saveDatasetWithStatus(
+  id: string,
+  rows: Record<string, unknown>[],
+  meta: {
+    fileName: string
+    rowCount: number
+    keys: DataKeys
+    ingestionMode: IngestionMode
+    loadedAt: Date
+    flowType?: 'static' | 'dynamic' | 'linelist'
+    fileBytes?: Uint8Array
+    sheetNames?: string[]
+    selectedSheet?: string
+  },
+  retentionDays: number | null = null
+): Promise<boolean> {
+  try {
+    await db.datasets.put({
+      id,
+      fileName: meta.fileName,
+      rowCount: meta.rowCount,
+      keys: meta.keys,
+      ingestionMode: meta.ingestionMode,
+      loadedAt: meta.loadedAt,
+      rows,
+      retentionDays,
+      flowType: meta.flowType,
+      fileBytes: meta.fileBytes,
+      sheetNames: meta.sheetNames,
+      selectedSheet: meta.selectedSheet,
+    })
+    return true
+  } catch (err) {
+    // ตรวจจับ Storage Quota Exceeded — แจ้ง user แทน silent fail
+    if (isQuotaError(err)) {
+      logger.warn('[Persistence] Storage quota exceeded!')
+      // ส่ง custom event ให้ App รับและแสดง notification (หลีกเลี่ยง circular import)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('spatio:storage-quota', {
+          detail: {
+            messageTh: '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม กรุณาลบชุดข้อมูลเก่าออกในหน้า "จัดการข้อมูล" ก่อนบันทึกใหม่',
+            messageEn: '⚠️ Storage quota exceeded. Please delete old datasets in the Data Hub before saving new ones.',
+          }
+        }))
+      }
+      return false
+    }
+    logger.warn('[Persistence] saveDataset failed:', err)
+    return false
+  }
+}
+
 /** บันทึก dataset ลง IndexedDB */
 export async function saveDataset(
   id: string,
@@ -41,36 +94,7 @@ export async function saveDataset(
   },
   retentionDays: number | null = null
 ): Promise<void> {
-  try {
-    await db.datasets.put({
-      id,
-      fileName: meta.fileName,
-      rowCount: meta.rowCount,
-      keys: meta.keys,
-      ingestionMode: meta.ingestionMode,
-      loadedAt: meta.loadedAt,
-      rows,
-      retentionDays,
-      flowType: meta.flowType,
-      fileBytes: meta.fileBytes,
-      sheetNames: meta.sheetNames,
-      selectedSheet: meta.selectedSheet,
-    })
-  } catch (err) {
-    // ตรวจจับ Storage Quota Exceeded — แจ้ง user แทน silent fail
-    if (isQuotaError(err)) {
-      logger.warn('[Persistence] Storage quota exceeded!')
-      // ส่ง custom event ให้ App รับและแสดง notification (หลีกเลี่ยง circular import)
-      window.dispatchEvent(new CustomEvent('spatio:storage-quota', {
-        detail: {
-          messageTh: '⚠️ พื้นที่จัดเก็บข้อมูลเต็ม กรุณาลบชุดข้อมูลเก่าออกในหน้า "จัดการข้อมูล" ก่อนบันทึกใหม่',
-          messageEn: '⚠️ Storage quota exceeded. Please delete old datasets in the Data Hub before saving new ones.',
-        }
-      }))
-      return
-    }
-    logger.warn('[Persistence] saveDataset failed:', err)
-  }
+  await saveDatasetWithStatus(id, rows, meta, retentionDays)
 }
 
 /** โหลด dataset ทั้งหมดจาก IndexedDB (พร้อมลบที่หมดอายุ) */
@@ -189,6 +213,7 @@ export async function clearAllUIState(): Promise<void> {
     await db.uiState.clear()
   } catch (err) {
     logger.warn('[Persistence] clearAllUIState failed:', err)
+    throw err
   }
 }
 

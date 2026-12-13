@@ -243,7 +243,7 @@ export function computeScopeItemBounds(
     const zone = HEALTH_ZONES.find(z => z.id === Number(item.region))
     return zone ? zone.bounds : null
   }
-  return null
+  return [[5.61, 97.34], [20.46, 105.63]]
 }
 
 /** รวม bounds ของหลาย ScopeItem เข้าด้วยกัน (Union Bounding Box) */
@@ -436,8 +436,8 @@ export function resolveLocationByCoordinates(
       const a = expandMueang(aRaw, p)
       const pDigits = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '')
       const pCode = pDigits ? pDigits.padStart(2, '0') : ''
-      const aCodeRaw = String(props.Admin_code ?? props.A_code_full ?? props.PA_Code ?? '').replace(/\D/g, '')
-      const aCode = aCodeRaw.length === 4 ? aCodeRaw : (pCode && aCodeRaw ? pCode + aCodeRaw.slice(-2) : '')
+      const aCodeRaw = String(props.Admin_code ?? props.A_code_full ?? props.PA_Code ?? props.A_code ?? props.AM_CODE ?? props.AMPHOE_CODE ?? '').replace(/\D/g, '')
+      const aCode = aCodeRaw.length === 4 ? aCodeRaw : (pCode && aCodeRaw ? pCode + aCodeRaw.padStart(2, '0').slice(-2) : '')
       return { pCode, aCode, tCode: '', pName: p, aName: a, tName: '' }
     }
   }
@@ -613,6 +613,7 @@ export function isPointInScope(
   }
 
   if (hasUnloaded) return false
+  if (_scopeCheckCache.size > 50000) _scopeCheckCache.clear()
   _scopeCheckCache.set(cacheKey, false)
   return false
 }

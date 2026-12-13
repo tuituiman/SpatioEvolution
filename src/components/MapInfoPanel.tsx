@@ -5,7 +5,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
-import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces, fitToScopeObject } from '../map/mapController'
+import { COLOR_PALETTES, buildLegendBands, fitToScopeObject } from '../map/mapController'
 import { getPointCategoryLegend, hasNumericPointValues } from '../map/pointLayer'
 import { calculatePerAreaSummaries } from '../data/aggregator'
 import { getActiveScopeItems, formatScopeItemLabel, scopeItemToScope } from '../utils/scopeHelpers'
@@ -19,7 +19,7 @@ import { locationResolver } from '../data/locationResolver'
 // ──────────────────────────────────────────
 
 function fmt(v: number) {
-  return Math.round(v).toLocaleString()
+  return v.toLocaleString(undefined, { maximumFractionDigits: Number.isInteger(v) ? 0 : 2 })
 }
 
 // ──────────────────────────────────────────
@@ -38,26 +38,7 @@ function LegendPanel({ breaks, palette }: { breaks: number[]; palette: string })
     ? customColors
     : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
 
-  const allValues: number[] = [breaksStart]
-  breaks.forEach((b, i) => {
-    allValues.push(b)
-    if (i > 0) {
-      allValues.push(getNextStartValue(breaks[i - 1]))
-    }
-  })
-  const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
-
-  const bands: { color: string; label: string }[] = breaks.map((b, i) => {
-    const startVal = i === 0 ? breaksStart : getNextStartValue(breaks[i - 1])
-    return {
-      color: colors[i] ?? colors[colors.length - 1],
-      label: `${startVal.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })} – ${b.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`,
-    }
-  })
-  bands.push({
-    color: colors[breaks.length] ?? colors[colors.length - 1],
-    label: `> ${breaks[breaks.length - 1].toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })}`,
-  })
+  const bands = buildLegendBands(breaks, breaksStart, colors)
 
   return (
     <div className="spatio-glass p-2">
@@ -217,7 +198,7 @@ function StatsPanel() {
       <div className="pt-1.5 mt-1.5 border-t border-spatio-border bg-indigo-500/5 -mx-2 px-2 pb-0.5">
         <div className="flex items-center gap-1 mb-1">
           <div className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
-          <span className="text-[9px] text-indigo-650 dark:text-indigo-400 uppercase tracking-tight font-semibold">
+          <span className="text-[9px] text-indigo-600 dark:text-indigo-400 uppercase tracking-tight font-semibold">
             {t('info_peak_overall')}
           </span>
         </div>
@@ -228,7 +209,7 @@ function StatsPanel() {
           </span>
         </div>
         <div
-          className="text-[9.5px] text-spatio-muted leading-tight mt-1 hover:text-indigo-650 dark:hover:text-indigo-400 hover:underline cursor-pointer transition-all active:scale-95"
+          className="text-[9.5px] text-spatio-muted leading-tight mt-1 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline cursor-pointer transition-all active:scale-95"
           title={language === 'th' ? 'คลิกเพื่อซูมไปยังพื้นที่นี้' : 'Click to zoom to this location'}
           onClick={() => handlePeakLocationClick(globalStats.peak.location)}
         >

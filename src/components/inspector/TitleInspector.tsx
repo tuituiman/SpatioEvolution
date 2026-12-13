@@ -101,7 +101,7 @@ export const TitleInspector: React.FC<Props> = ({ widgetId }) => {
           <div className="flex gap-1.5">
             {(['normal', 'bold'] as const).map(w => (
               <button key={w} onClick={() => setC({ titleFontWeight: w })}
-                className={`flex-1 py-1 rounded text-[10px] transition-all cursor-pointer ${config.titleFontWeight === w ? 'bg-blue-600 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
+                className={`flex-1 py-1 rounded text-[10px] transition-all cursor-pointer ${(config.titleFontWeight ?? 'bold') === w ? 'bg-blue-600 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
                 style={{ fontWeight: w }}>
                 {w === 'normal' ? (isTh ? 'ปกติ' : 'Normal') : (isTh ? 'หนา' : 'Bold')}
               </button>
@@ -114,7 +114,7 @@ export const TitleInspector: React.FC<Props> = ({ widgetId }) => {
           <div className="flex gap-1.5">
             {([{ id: 'left', label: isTh ? '⬅ ซ้าย' : '⬅ Left' }, { id: 'center', label: isTh ? '↔ กลาง' : '↔ Center' }, { id: 'right', label: isTh ? '➡ ขวา' : '➡ Right' }] as const).map(a => (
               <button key={a.id} onClick={() => setC({ align: a.id })}
-                className={`flex-1 py-1 rounded text-[10px] transition-all cursor-pointer ${config.align === a.id ? 'bg-blue-600 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
+                className={`flex-1 py-1 rounded text-[10px] transition-all cursor-pointer ${(config.align ?? 'left') === a.id ? 'bg-blue-600 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
                 {a.label}
               </button>
             ))}
