@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { WidgetInspectorPanel } from '../components/inspector/WidgetInspectorPanel'
-import { exportMapAsImage, exportOnlyMapAsImage, exportTimelineAsVideo, type VideoResolution } from '../core/mapExporter'
+import { exportMapAsImage, exportOnlyMapAsImage, exportTimelineAsVideo, type VideoFormat, type VideoResolution } from '../core/mapExporter'
 import { updateBaseMapVisibility } from '../map/mapController'
 import {
   Image as ImageIcon,
@@ -23,6 +23,9 @@ export function ExportStudio() {
     isWidgetInspectorOpen,
     setIsWidgetInspectorOpen,
     showBaseMap,
+    setShowBaseMap,
+    canvasSettings,
+    setCanvasSettings,
     periods,
     notify,
     selectedWidgetId,
@@ -34,6 +37,9 @@ export function ExportStudio() {
     isWidgetInspectorOpen: s.isWidgetInspectorOpen,
     setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
     showBaseMap: s.showBaseMap,
+    setShowBaseMap: s.setShowBaseMap,
+    canvasSettings: s.canvasSettings,
+    setCanvasSettings: s.setCanvasSettings,
     periods: s.periods,
     notify: s.notify,
     selectedWidgetId: s.selectedWidgetId,
@@ -58,6 +64,9 @@ export function ExportStudio() {
   const [startStepIndex, setStartStepIndex] = useState<number>(0)
   const [endStepIndex, setEndStepIndex] = useState<number>(periods.length > 0 ? periods.length - 1 : 0)
   const [localSpeedPreset, setLocalSpeedPreset] = useState<'slow' | 'normal' | 'fast' | 'very-fast'>('normal')
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>(() => (canvasSettings.transparentBg ? 'gif' : 'mp4'))
+  const [videoTransparent, setVideoTransparent] = useState<boolean>(() => Boolean(canvasSettings.transparentBg))
+  const [videoMapOnly, setVideoMapOnly] = useState<boolean>(false)
   const [isRecordingVideo, setIsRecordingVideo] = useState(false)
   const [videoProgress, setVideoProgress] = useState<{ current: number; total: number; phase: 'capture' | 'record' } | null>(null)
   const [videoExportSuccess, setVideoExportSuccess] = useState(false)
@@ -80,6 +89,15 @@ export function ExportStudio() {
       updateBaseMapVisibility(showBaseMap)
     }
   }, [mapReady, showBaseMap])
+
+  // Sync videoTransparent default when canvas transparent mode toggles
+  useEffect(() => {
+    const isTrans = Boolean(canvasSettings.transparentBg)
+    setVideoTransparent(isTrans)
+    if (isTrans) {
+      setVideoFormat(prev => (prev === 'mp4' ? 'gif' : prev))
+    }
+  }, [canvasSettings.transparentBg])
 
   // Default to empty canvas, user can click presets to load templates
 
@@ -104,7 +122,7 @@ export function ExportStudio() {
     setImageExportSuccess(false)
     try {
       const activePeriod = periods.length > 0 ? periods[currentStep] : null
-      const dataUrl = await exportMapAsImage('spatio-capture-area', imgScale)
+      const dataUrl = await exportMapAsImage('spatio-capture-area', imgScale, Boolean(canvasSettings.transparentBg))
 
       const link = document.createElement('a')
       link.download = `SpatioMap_${activePeriod ? activePeriod.label.replace(/\s+/g, '_') : 'Capture'}_${adminLevel}_${imgScale}x.png`
@@ -200,6 +218,9 @@ export function ExportStudio() {
         resolution: videoResolution,
         startStepIndex: safeStart,
         endStepIndex: safeEnd,
+        transparent: videoTransparent,
+        mapOnly: videoMapOnly,
+        format: videoFormat,
         onProgress: (current, total, phase) => {
           setVideoProgress({ current, total, phase })
         }
@@ -209,7 +230,8 @@ export function ExportStudio() {
       const link = document.createElement('a')
       const startLabel = periods[safeStart]?.label.replace(/\s+/g, '_') || 'Start'
       const endLabel = periods[safeEnd]?.label.replace(/\s+/g, '_') || 'End'
-      link.download = `SpatioTimeline_${startLabel}_to_${endLabel}_${videoResolution}.${filenameExtension}`
+      const modeSuffix = `${videoMapOnly ? '_MapOnly' : ''}${videoTransparent ? '_Transparent' : ''}`
+      link.download = `SpatioTimeline_${startLabel}_to_${endLabel}_${videoResolution}${modeSuffix}.${filenameExtension}`
       link.href = url
       link.click()
 
@@ -449,6 +471,115 @@ export function ExportStudio() {
                       ))}
                     </select>
                   </div>
+                </div>
+
+                {/* Video Format Selector */}
+                <div className="flex flex-col gap-1.5 border-t border-slate-800/80 pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-400">
+                      {isTh ? 'รูปแบบไฟล์แอนิเมชัน' : 'Animation Format'}
+                    </span>
+                    {videoMapOnly && (!showBaseMap || videoTransparent) && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[9px] font-bold">
+                        ⚡ Fast Vector Render
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 bg-slate-800 p-1 rounded-lg">
+                    {([
+                      { id: 'mp4', th: 'MP4 (เร็ว)', en: 'MP4' },
+                      { id: 'gif', th: 'GIF โปร่งใส', en: 'GIF Alpha' },
+                      { id: 'webm', th: 'WebM Alpha', en: 'WebM Alpha' },
+                    ] as const).map(fmt => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        disabled={isRecordingVideo}
+                        onClick={() => {
+                          setVideoFormat(fmt.id)
+                          if (fmt.id === 'mp4') {
+                            setVideoTransparent(false)
+                          } else {
+                            setVideoTransparent(true)
+                            setCanvasSettings({ transparentBg: true })
+                            setShowBaseMap(false)
+                            updateBaseMapVisibility(false)
+                            if (fmt.id === 'gif' && (videoResolution === '2k' || videoResolution === '4k')) {
+                              setVideoResolution('720p')
+                            }
+                          }
+                        }}
+                        className={`py-1 px-1 text-[10.5px] font-bold rounded transition-colors cursor-pointer ${
+                          videoFormat === fmt.id ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {isTh ? fmt.th : fmt.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Video Scope: Full Board vs Map Only */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-400">
+                    {isTh ? 'ขอบเขตการส่งออก' : 'Video Capture Scope'}
+                  </span>
+                  <div className="flex bg-slate-800 p-1 rounded-lg">
+                    <button
+                      type="button"
+                      disabled={isRecordingVideo}
+                      onClick={() => setVideoMapOnly(false)}
+                      className={`flex-1 py-1 text-[11px] font-bold rounded transition-colors cursor-pointer ${!videoMapOnly ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                    >
+                      {isTh ? 'ทั้งกระดาน' : 'Full Board'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRecordingVideo}
+                      onClick={() => setVideoMapOnly(true)}
+                      className={`flex-1 py-1 text-[11px] font-bold rounded transition-colors cursor-pointer ${videoMapOnly ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                    >
+                      {isTh ? 'เฉพาะแผนที่' : 'Map Only'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Transparent Output Toggle + Compatibility Info */}
+                <div className="flex flex-col gap-2 bg-slate-800/50 border border-slate-700/70 rounded-lg p-2.5">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[11px] font-bold text-slate-200">
+                      {isTh ? 'พื้นหลังโปร่งใส' : 'Transparent Background'}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={videoTransparent}
+                      disabled={isRecordingVideo}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        setVideoTransparent(checked)
+                        setCanvasSettings({ transparentBg: checked })
+                        if (checked) {
+                          setShowBaseMap(false)
+                          updateBaseMapVisibility(false)
+                          if (videoFormat === 'mp4') setVideoFormat('gif')
+                        }
+                      }}
+                      className="accent-teal-500 w-4 h-4 cursor-pointer"
+                    />
+                  </label>
+                  <p className="text-[10px] text-teal-300/90 leading-snug">
+                    {videoFormat === 'gif'
+                      ? (isTh
+                          ? 'GIF โปร่งใส: ลากวางลง Canva, PowerPoint, Google Slides แล้วพื้นหลังทะลุทันที'
+                          : 'Transparent GIF works directly in Canva, PowerPoint, and Google Slides.')
+                      : videoFormat === 'webm'
+                        ? (isTh
+                            ? 'WebM (VP9/VP8 Alpha): โปร่งใส 8-bit สำหรับ Premiere, CapCut, DaVinci, OBS'
+                            : 'WebM (VP9/VP8 Alpha): 8-bit alpha for Premiere, CapCut, DaVinci, OBS.')
+                        : (isTh
+                            ? 'MP4 (WebCodecs H.264): ความละเอียดสูง คมชัด เร็วกว่าเวลาจริง 5–10 เท่า (ไม่รองรับพื้นโปร่งใส)'
+                            : 'MP4 (WebCodecs H.264): Fast offline HD/4K video (opaque background).')}
+                  </p>
                 </div>
 
                 {isRecordingVideo && videoProgress && (

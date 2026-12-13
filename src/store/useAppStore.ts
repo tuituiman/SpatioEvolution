@@ -6,6 +6,14 @@ import { calculateGlobalStats, buildDictionary, buildStaticDictionary, buildWide
 import { calcBreaks } from '../map/mapController'
 import { clearScopeCheckCache } from '../data/healthZones'
 import {
+  AREA_COMPARE_PALETTE,
+  makeScopeItemId,
+  getActiveScopeItems,
+  formatScopeItemLabel,
+  getNextScopeColor,
+} from '../utils/scopeHelpers'
+import { LABEL_LEVEL_ORDER, type LabelLevel } from '../utils/labelHelpers'
+import {
   saveDataset,
   loadAllDatasets,
   loadAllUIState,
@@ -82,6 +90,7 @@ export interface CanvasWidget {
 export interface CanvasSettings {
   aspectRatio: '16:9' | '4:3' | 'A4-landscape'
   theme: 'dark' | 'light'
+  transparentBg?: boolean
 }
 
 // ── Widget-specific visual configs (export-only styling) ──
@@ -244,13 +253,20 @@ export const DEFAULT_WIDGET_CONFIGS: Record<CanvasWidget['type'], WidgetConfig> 
 }
 
 import type {
-  DataKeys, Scope, PeriodBucket, SubdistrictCounts, DistrictData, ProvinceData,
+  DataKeys, Scope, ScopeItem, PeriodBucket, SubdistrictCounts, DistrictData, ProvinceData,
   DateDictionary, DatasetMeta, GlobalStats, StatsRecord
 } from '../types'
 
 export type {
-  DataKeys, Scope, PeriodBucket, SubdistrictCounts, DistrictData, ProvinceData,
-  DateDictionary, DatasetMeta, GlobalStats, StatsRecord
+  DataKeys, Scope, ScopeItem, PeriodBucket, SubdistrictCounts, DistrictData, ProvinceData,
+  DateDictionary, DatasetMeta, GlobalStats, StatsRecord, LabelLevel
+}
+export {
+  AREA_COMPARE_PALETTE,
+  makeScopeItemId,
+  getActiveScopeItems,
+  formatScopeItemLabel,
+  getNextScopeColor,
 }
 
 // ──────────────────────────────────────────
@@ -287,12 +303,15 @@ export interface AppState {
   palette: ColorPalette
   isCumulative: boolean
   epiCurveMode: 'cumulative' | 'interval'
+  epiCompareMode: 'combined' | 'compare'
   scaleStatsToRange: boolean
   cropChartToRange: boolean
   showZeroAreas: boolean
   mapReady: boolean
   isMappingOpen: boolean
   isWidgetInspectorOpen: boolean
+  isCompareModalOpen: boolean
+  compareModalMode: 'time' | 'areas'
   globalStats: GlobalStats | null
   globalBreaks: number[]
   isBreaksCustomized: boolean
@@ -348,6 +367,7 @@ export interface AppState {
   mapLabelLimit: 'all' | 'top-5' | 'top-10' | 'top-20' | 'threshold'
   mapLabelThreshold: number
   mapLabelNameLevel: 'default' | 'province' | 'district'
+  mapLabelLevels: LabelLevel[]
   labelCallouts: Record<string, {
     id: string
     areaName: string
@@ -414,10 +434,17 @@ export interface AppActions {
   prevStep: () => void
   setAdminLevel: (l: AdminLevel) => void
   setScope: (s: Partial<Scope>) => void
+  addScopeArea: (item: Omit<ScopeItem, 'id' | 'color'>) => void
+  removeScopeArea: (id: string) => void
+  setScopeAreas: (items: ScopeItem[]) => void
+  clearScopeAreas: () => void
   setDisplayMode: (m: DisplayMode) => void
   setPalette: (p: ColorPalette) => void
   setIsCumulative: (v: boolean) => void
   setEpiCurveMode: (mode: 'cumulative' | 'interval') => void
+  setEpiCompareMode: (mode: 'combined' | 'compare') => void
+  openCompareModal: (mode?: 'time' | 'areas') => void
+  closeCompareModal: () => void
   setScaleStatsToRange: (v: boolean) => void
   setCropChartToRange: (v: boolean) => void
   setIngestionMode: (m: IngestionMode) => void
@@ -476,6 +503,8 @@ export interface AppActions {
   setMapLabelLimit: (limit: 'all' | 'top-5' | 'top-10' | 'top-20' | 'threshold') => void
   setMapLabelThreshold: (val: number) => void
   setMapLabelNameLevel: (level: 'default' | 'province' | 'district') => void
+  setMapLabelLevels: (levels: LabelLevel[]) => void
+  toggleMapLabelLevel: (level: LabelLevel) => void
   updateLabelOffset: (id: string, dx: number, dy: number) => void
   updateLabelStyle: (id: string, style: Partial<{
     fontSize: number
@@ -517,7 +546,7 @@ export interface AppActions {
   updateWidgetGeometry: (id: string, x: number, y: number, w: number, h: number) => void
   setSelectedWidgetId: (id: string | null) => void
   setIsWidgetInspectorOpen: (isOpen: boolean) => void
-  setCanvasSettings: (settings: Partial<{ aspectRatio: '16:9' | '4:3' | 'A4-landscape'; theme: 'dark' | 'light' }>) => void
+  setCanvasSettings: (settings: Partial<CanvasSettings>) => void
   loadCanvasTemplate: (template: 'blank' | 'standard' | 'split') => void
   bringWidgetToFront: (id: string) => void
   sendWidgetToBack: (id: string) => void
@@ -610,6 +639,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   customColors: ['#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
   isCumulative: false,
   epiCurveMode: 'cumulative',
+  epiCompareMode: 'compare',
   scaleStatsToRange: false,
   cropChartToRange: false,
   showZeroAreas: true,
@@ -617,6 +647,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   mapVersion: 0,
   isMappingOpen: false,
   isWidgetInspectorOpen: false,
+  isCompareModalOpen: false,
+  compareModalMode: 'time',
   theme: 'dark',
   language: 'th',
   yearFormat: 'ce',
@@ -662,6 +694,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   mapLabelLimit: 'all',
   mapLabelThreshold: 1,
   mapLabelNameLevel: 'default',
+  mapLabelLevels: [],
   labelCallouts: {},
   globalLabelStyle: {
     fontSize: 10,
@@ -684,7 +717,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   canvasWidgets: [],
   canvasSettings: {
     aspectRatio: '16:9',
-    theme: 'dark'
+    theme: 'dark',
+    transparentBg: false,
   },
   selectedWidgetId: null,
   widgetConfigs: {},
@@ -959,7 +993,112 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     getDebouncedSyncStats(get().syncStats)()
   },
   setScope: (sc) => {
-    set(s => ({ scope: { ...s.scope, ...sc }, labelCallouts: {} }))
+    set(s => {
+      if (sc.areas !== undefined) {
+        const areas = sc.areas
+        if (areas.length === 1) {
+          const single = areas[0]
+          return {
+            scope: {
+              region: single.region,
+              province: single.province,
+              district: single.district,
+              subdistrict: single.subdistrict,
+              areas,
+            },
+            labelCallouts: {},
+          }
+        }
+        return {
+          scope: { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas },
+          labelCallouts: {},
+        }
+      }
+      return { scope: { ...s.scope, ...sc, areas: [] }, labelCallouts: {} }
+    })
+    getDebouncedSyncStats(get().syncStats)()
+  },
+  addScopeArea: (item) => {
+    const id = makeScopeItemId(item)
+    set(s => {
+      const existing = getActiveScopeItems(s.scope)
+      if (existing.some(a => a.id === id)) return s
+      const nextItem: ScopeItem = {
+        id,
+        region: item.region || 'all',
+        province: item.province || 'all',
+        district: item.district || 'all',
+        subdistrict: item.subdistrict || 'all',
+        color: getNextScopeColor(existing),
+      }
+      const nextAreas = [...existing, nextItem]
+      if (nextAreas.length === 1) {
+        return {
+          scope: {
+            region: nextItem.region,
+            province: nextItem.province,
+            district: nextItem.district,
+            subdistrict: nextItem.subdistrict,
+            areas: nextAreas,
+          },
+          labelCallouts: {},
+        }
+      }
+      return {
+        scope: { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: nextAreas },
+        labelCallouts: {},
+      }
+    })
+    getDebouncedSyncStats(get().syncStats)()
+  },
+  removeScopeArea: (id) => {
+    set(s => {
+      const existing = getActiveScopeItems(s.scope)
+      const nextAreas = existing.filter(a => a.id !== id)
+      if (nextAreas.length === 1) {
+        const only = nextAreas[0]
+        return {
+          scope: {
+            region: only.region,
+            province: only.province,
+            district: only.district,
+            subdistrict: only.subdistrict,
+            areas: nextAreas,
+          },
+          labelCallouts: {},
+        }
+      }
+      return {
+        scope: { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: nextAreas },
+        labelCallouts: {},
+      }
+    })
+    getDebouncedSyncStats(get().syncStats)()
+  },
+  setScopeAreas: (items) => {
+    set(() => {
+      if (items.length === 1) {
+        const only = items[0]
+        return {
+          scope: {
+            region: only.region,
+            province: only.province,
+            district: only.district,
+            subdistrict: only.subdistrict,
+            areas: items,
+          },
+          labelCallouts: {},
+        }
+      }
+      return {
+        scope: { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: items },
+        labelCallouts: {},
+      }
+    })
+    getDebouncedSyncStats(get().syncStats)()
+  },
+  clearScopeAreas: () => {
+    set({ scope: { ...DEFAULT_SCOPE, areas: [] }, labelCallouts: {} })
     getDebouncedSyncStats(get().syncStats)()
   },
   setDisplayMode: (m) => { set({ displayMode: m }); saveUIState('displayMode', m).catch(() => { }) },
@@ -973,6 +1112,17 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     set({ epiCurveMode: mode })
     saveUIState('epiCurveMode', mode).catch(() => { })
   },
+  setEpiCompareMode: (mode) => {
+    set({ epiCompareMode: mode })
+    saveUIState('epiCompareMode', mode).catch(() => { })
+  },
+  openCompareModal: (mode) => {
+    set(s => ({
+      isCompareModalOpen: true,
+      compareModalMode: mode ?? (s.periods.length <= 1 ? 'areas' : s.compareModalMode),
+    }))
+  },
+  closeCompareModal: () => set({ isCompareModalOpen: false }),
   setScaleStatsToRange: (v) => {
     set({ scaleStatsToRange: v })
     saveUIState('scaleStatsToRange', v).catch(() => { })
@@ -1491,7 +1641,38 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setMapLabelColumn: (col) => set({ mapLabelColumn: col }),
   setMapLabelLimit: (limit) => set({ mapLabelLimit: limit }),
   setMapLabelThreshold: (val) => set({ mapLabelThreshold: val }),
-  setMapLabelNameLevel: (level) => set({ mapLabelNameLevel: level }),
+  setMapLabelNameLevel: (level) => set({
+    mapLabelNameLevel: level,
+    mapLabelLevels: level === 'default' ? [] : [level],
+  }),
+  setMapLabelLevels: (levels) => {
+    const unique = new Set(levels)
+    const sorted = LABEL_LEVEL_ORDER.filter(l => unique.has(l))
+    set({
+      mapLabelLevels: sorted,
+      mapLabelNameLevel: sorted.length === 1 && (sorted[0] === 'province' || sorted[0] === 'district') ? sorted[0] : 'default',
+    })
+  },
+  toggleMapLabelLevel: (level) => set(state => {
+    const current: LabelLevel[] = state.mapLabelLevels.length > 0
+      ? state.mapLabelLevels
+      : state.mapLabelNameLevel === 'province'
+        ? ['province']
+        : state.mapLabelNameLevel === 'district'
+          ? [state.adminLevel === 'subdistrict' ? 'district' : state.adminLevel]
+          : [state.adminLevel]
+    const has = current.includes(level)
+    const rawNext = has ? current.filter(l => l !== level) : [...current, level]
+    if (rawNext.length === 0) {
+      return { mapLabelLevels: [], mapLabelNameLevel: 'default' }
+    }
+    const valid = new Set(rawNext)
+    const sorted = LABEL_LEVEL_ORDER.filter(l => valid.has(l))
+    return {
+      mapLabelLevels: sorted,
+      mapLabelNameLevel: sorted.length === 1 && (sorted[0] === 'province' || sorted[0] === 'district') ? sorted[0] : 'default',
+    }
+  }),
   updateLabelOffset: (id, dx, dy) => set(state => {
     const callout = state.labelCallouts[id] || {
       id,

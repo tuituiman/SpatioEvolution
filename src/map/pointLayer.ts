@@ -4,7 +4,7 @@
  * สัมพันธ์กับมิติเวลารายวัน/สัปดาห์ (Timeline) และการสะสมความถี่
  */
 import L from 'leaflet'
-import { useAppStore, type DataKeys, type IngestionMode, type PeriodBucket } from '../store/useAppStore'
+import { useAppStore, type AppState, type DataKeys, type IngestionMode, type PeriodBucket } from '../store/useAppStore'
 import { parseDate, toDateKey, isValidWideTimeHeader } from '../data/dateParser'
 import { STATIC_KEY } from '../data/aggregator'
 import { PANES, getMap, getColor } from './mapController'
@@ -137,9 +137,10 @@ export function destroyPointLayer(): void {
 /** 
  * แกะข้อมูลดิบจาก Zustand rows ออกเป็นรายการจุดพิกัดจริงสัมพันธ์กับ Timeline 
  */
-export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointRecord[] {
+export function getActiveCoordinatesSlice(overridePeriodKeys?: string[], overrideScope?: AppState['scope']): PointRecord[] {
   const store = useAppStore.getState()
   const { rawRows, dataKeys, periods, currentStep, isCumulative, selectedPeriods, groupingMode, ingestionMode, scope, language, timelineStartKey } = store
+  const activeScope = overrideScope ?? scope
   const isTh = language === 'th'
 
   if (rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) return []
@@ -187,7 +188,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       if (isNaN(lat) || isNaN(lng)) return
 
       // กรองพื้นที่นอกขอบเขตการดู (Bounding Box Check)
-      if (!isPointInScope(lat, lng, scope)) return
+      if (!isPointInScope(lat, lng, activeScope)) return
 
       const rawColor = hasColorCol ? String(row[dataKeys.color] ?? '').trim() : ''
       const key = rawColor
@@ -263,7 +264,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[]): PointR
       if (isNaN(lat) || isNaN(lng)) return
 
       // กรองพื้นที่นอกขอบเขตการดู (Bounding Box Check)
-      if (!isPointInScope(lat, lng, scope)) return
+      if (!isPointInScope(lat, lng, activeScope)) return
 
       // แกะวันและหา Period Key
       const dateVal = row[dataKeys.date]

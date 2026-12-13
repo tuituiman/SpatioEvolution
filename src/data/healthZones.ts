@@ -5,6 +5,8 @@
 import L from 'leaflet'
 import { cleanName, expandMueang } from './thaiNormalizer'
 import { registry } from './registry'
+import type { Scope, ScopeItem } from '../types'
+import { getActiveScopeItems } from '../utils/scopeHelpers'
 
 // ──────────────────────────────────────────
 // Types
@@ -222,6 +224,44 @@ export function computeSubdistrictBounds(provinceName: string, districtName: str
   const b = computeBoundsFromCoords(coords)
   if (!b) return null
   return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]
+}
+
+/** คำนวณ bounds ของ 1 ScopeItem ตามระดับที่เจาะจง */
+export function computeScopeItemBounds(
+  item: Pick<ScopeItem, 'region' | 'province' | 'district' | 'subdistrict'>
+): L.LatLngBoundsExpression | null {
+  if (item.province !== 'all' && item.district !== 'all' && item.subdistrict && item.subdistrict !== 'all') {
+    return computeSubdistrictBounds(item.province, item.district, item.subdistrict)
+  }
+  if (item.province !== 'all' && item.district !== 'all') {
+    return computeDistrictBounds(item.province, item.district)
+  }
+  if (item.province !== 'all') {
+    return computeProvinceBounds(item.province)
+  }
+  if (item.region !== 'all') {
+    const zone = HEALTH_ZONES.find(z => z.id === Number(item.region))
+    return zone ? zone.bounds : null
+  }
+  return null
+}
+
+/** รวม bounds ของหลาย ScopeItem เข้าด้วยกัน (Union Bounding Box) */
+export function computeMultiScopeBounds(
+  items: Pick<ScopeItem, 'region' | 'province' | 'district' | 'subdistrict'>[]
+): L.LatLngBoundsExpression | null {
+  let minLat = Infinity, maxLat = -Infinity
+  let minLng = Infinity, maxLng = -Infinity
+  for (const item of items) {
+    const b = computeScopeItemBounds(item) as [[number, number], [number, number]] | null
+    if (!b) continue
+    if (b[0][0] < minLat) minLat = b[0][0]
+    if (b[1][0] > maxLat) maxLat = b[1][0]
+    if (b[0][1] < minLng) minLng = b[0][1]
+    if (b[1][1] > maxLng) maxLng = b[1][1]
+  }
+  if (!isFinite(minLat)) return null
+  return [[minLat, minLng], [maxLat, maxLng]]
 }
 
 /** ดึง list ตำบลทั้งหมดในอำเภอ ของจังหวัด จาก registry */
@@ -465,38 +505,24 @@ function findProvinceFeature(pName: string): any | null {
   return null
 }
 
-/** ตรวจสอบว่าพิกัด Lat/Lng อยู่ภายใต้ Scope เขต/จังหวัด/อำเภอ/ตำบล ที่แอกทีฟหรือไม่ (ด้วยรูปปิด Polygon แม่นยำ 100%) */
-export function isPointInScope(
+function checkPointInSingleScope(
   lat: number,
   lng: number,
   scope: { region: string; province: string; district: string; subdistrict?: string }
-): boolean {
-  const cacheKey = `${lat.toFixed(6)},${lng.toFixed(6)}|${scope.region}|${scope.province}|${scope.district}|${scope.subdistrict ?? 'all'}`
-  if (_scopeCheckCache.has(cacheKey)) {
-    return _scopeCheckCache.get(cacheKey)!
-  }
-
-  // Helper inside to save result to cache before returning
-  const setAndReturn = (result: boolean) => {
-    _scopeCheckCache.set(cacheKey, result)
-    return result
-  }
-
+): boolean | null {
   // 0. กรองตามตำบล (Subdistrict) - เข้มงวดสูงสุด
   if (scope.province !== 'all' && scope.district !== 'all' && scope.subdistrict && scope.subdistrict !== 'all') {
     const features = registry.getFeatures('subdistrict')
-    if (features.length === 0) return false
+    if (features.length === 0) return null
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
     const tName = cleanName(scope.subdistrict)
-    
-    // ค้นหาด้วย compound key (ปลอดภัยจาก collision)
+
     const feature = registry.findByName(`${pName}|${dName}|${tName}`, 'subdistrict')
     if (feature) {
-      return setAndReturn(pointInPolygon(lat, lng, feature.geometry))
+      return pointInPolygon(lat, lng, feature.geometry)
     }
 
-    // fallback ค้นหาจาก features ตำบลทั้งหมดโดยตรง
     const fallbackFeature = features.find(f => {
       const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
       const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
@@ -504,69 +530,91 @@ export function isPointInScope(
       const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? f.properties.tambon ?? f.properties.TAMBON_NAME ?? ''))
       return p === pName && a === dName && t === tName
     })
-    if (fallbackFeature) {
-      return setAndReturn(pointInPolygon(lat, lng, fallbackFeature.geometry))
-    }
-    return setAndReturn(false)
+    return fallbackFeature ? pointInPolygon(lat, lng, fallbackFeature.geometry) : false
   }
 
   // 1. กรองตามอำเภอ (District)
   if (scope.province !== 'all' && scope.district !== 'all') {
     const features = registry.getFeatures('district')
-    if (features.length === 0) return false
+    if (features.length === 0) return null
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
-    
-    // ค้นหาด้วย compound key
+
     const feature = registry.findByName(`${pName}|${dName}`, 'district')
     if (feature) {
-      return setAndReturn(pointInPolygon(lat, lng, feature.geometry))
+      return pointInPolygon(lat, lng, feature.geometry)
     }
 
-    // fallback ค้นหาจาก features อำเภอทั้งหมดโดยตรง
     const fallbackFeature = features.find(f => {
       const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
       const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
       const a = expandMueang(aRaw, p)
       return p === pName && a === dName
     })
-    if (fallbackFeature) {
-      return setAndReturn(pointInPolygon(lat, lng, fallbackFeature.geometry))
-    }
-    return setAndReturn(false)
+    return fallbackFeature ? pointInPolygon(lat, lng, fallbackFeature.geometry) : false
   }
 
   // 2. กรองตามจังหวัด (Province) — ค้นหาจาก province features โดยตรงเท่านั้น!
   if (scope.province !== 'all') {
-    if (registry.getFeatures('province').length === 0) return false
+    if (registry.getFeatures('province').length === 0) return null
     const pName = cleanName(scope.province)
     const feature = findProvinceFeature(pName)
-    if (feature) {
-      return setAndReturn(pointInPolygon(lat, lng, feature.geometry))
-    }
-    return setAndReturn(false)
+    return feature ? pointInPolygon(lat, lng, feature.geometry) : false
   }
 
   // 3. กรองตามเขตสุขภาพ (Health Zone) — ค้นหาจาก province features โดยตรง!
   if (scope.region !== 'all' && scope.province === 'all') {
+    if (registry.getFeatures('province').length === 0) return null
     const provincesInZone = getProvincesInZone(Number(scope.region))
     const cleanProvs = provincesInZone.map(p => cleanName(p))
-    
-    // ค้นหาแต่ละจังหวัดจาก province-level features เท่านั้น
-    const provFeatures = cleanProvs
-      .map(pName => findProvinceFeature(pName))
-      .filter(Boolean)
-
-    if (provFeatures.length > 0) {
-      for (const f of provFeatures) {
-        if (pointInPolygon(lat, lng, f.geometry)) return setAndReturn(true)
-      }
-      return setAndReturn(false)
+    const provFeatures = cleanProvs.map(pName => findProvinceFeature(pName)).filter(Boolean)
+    if (provFeatures.length === 0) return null
+    for (const f of provFeatures) {
+      if (pointInPolygon(lat, lng, f.geometry)) return true
     }
     return false
   }
 
-  return setAndReturn(true)
+  return true
+}
+
+/** ตรวจสอบว่าพิกัด Lat/Lng อยู่ภายใต้ Scope เขต/จังหวัด/อำเภอ/ตำบล (รวมหลายพื้นที่ข้ามระดับ) */
+export function isPointInScope(
+  lat: number,
+  lng: number,
+  scope: Scope | { region: string; province: string; district: string; subdistrict?: string; areas?: ScopeItem[] }
+): boolean {
+  const fullScope: Scope = {
+    region: scope.region,
+    province: scope.province,
+    district: scope.district,
+    subdistrict: scope.subdistrict ?? 'all',
+    areas: scope.areas,
+  }
+  const activeItems = getActiveScopeItems(fullScope)
+  if (activeItems.length === 0) return true
+
+  const scopeSig = activeItems.map(a => a.id).join(';')
+  const cacheKey = `${lat.toFixed(6)},${lng.toFixed(6)}|${scopeSig}`
+  if (_scopeCheckCache.has(cacheKey)) {
+    return _scopeCheckCache.get(cacheKey)!
+  }
+
+  let hasUnloaded = false
+  for (const item of activeItems) {
+    const res = checkPointInSingleScope(lat, lng, item)
+    if (res === true) {
+      _scopeCheckCache.set(cacheKey, true)
+      return true
+    }
+    if (res === null) {
+      hasUnloaded = true
+    }
+  }
+
+  if (hasUnloaded) return false
+  _scopeCheckCache.set(cacheKey, false)
+  return false
 }
 
 

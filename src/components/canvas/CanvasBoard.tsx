@@ -106,6 +106,21 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     }
   }, [mapWidth, mapHeight, mapX, mapY, canvasSettings.aspectRatio, canvasWidgets.length, mapVersion])
 
+  // Sync transparent background CSS class on #spatio-map during live preview
+  const isTransparentPreview = Boolean(canvasSettings.transparentBg)
+  useEffect(() => {
+    const el = document.getElementById('spatio-map')
+    if (!el) return
+    if (isTransparentPreview) {
+      el.classList.add('export-transparent-bg')
+    } else {
+      el.classList.remove('export-transparent-bg')
+    }
+    return () => {
+      el.classList.remove('export-transparent-bg')
+    }
+  }, [isTransparentPreview, mapVersion])
+
   // Calculate aspect ratio styling
   const getAspectStyle = () => {
     if (canvasSettings.aspectRatio === '16:9') {
@@ -293,12 +308,15 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       style={{
         maxWidth: canvasSettings.aspectRatio === 'A4-landscape' ? '1120px' : '1200px',
         ...getAspectStyle(),
-        backgroundColor: canvasSettings.theme === 'dark' ? '#0f172a' : '#ffffff',
+        ...(isTransparentPreview
+          ? {}
+          : { backgroundColor: canvasSettings.theme === 'dark' ? '#0f172a' : '#ffffff' }),
         position: 'relative',
         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
       }}
       className={clsx(
         'shadow-2xl overflow-hidden border transition-colors duration-300 relative select-none font-sans',
+        isTransparentPreview && 'spatio-checkerboard',
         canvasSettings.theme === 'dark' ? 'border-slate-800' : 'border-slate-200'
       )}
       onClick={() => setSelectedWidgetId(null)}
@@ -319,6 +337,7 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       {mapWidget && (
         <div
           id="spatio-map-export-wrapper"
+          className={clsx(isTransparentPreview && 'export-transparent-bg')}
           style={{
             position: 'absolute',
             left: `${mapWidget.x}%`,

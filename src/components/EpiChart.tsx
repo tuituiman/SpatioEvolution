@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react'
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { flushSync } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
@@ -6,6 +6,8 @@ import type { ChartWidgetConfig } from '../store/useAppStore'
 import { ZoomIn, ZoomOut, Maximize2, Trash2 } from 'lucide-react'
 import { getScopeFilters } from '../map/layerUtils'
 import { isPointInScope } from '../data/healthZones'
+import { getActiveScopeItems, scopeItemToScope, formatScopeItemLabel } from '../utils/scopeHelpers'
+import type { Scope, DateDictionary } from '../types'
 import { registry } from '../data/registry'
 import { parseDate, toDateKey } from '../data/dateParser'
 import { useTranslation } from '../hooks/useTranslation'
@@ -57,7 +59,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     timelineStartKey,
     timelineEndKey,
     cropChartToRange,
-    setCropChartToRange
+    setCropChartToRange,
+    epiCompareMode,
+    setEpiCompareMode
   } = useAppStore(useShallow(s => ({
     periods: s.periods,
     dictionary: s.dictionary,
@@ -80,6 +84,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     timelineEndKey: s.timelineEndKey,
     cropChartToRange: s.cropChartToRange,
     setCropChartToRange: s.setCropChartToRange,
+    epiCompareMode: s.epiCompareMode,
+    setEpiCompareMode: s.setEpiCompareMode,
   })))
 
   const effectiveEpiCurveMode = config?.cumulativeMode ?? epiCurveMode
@@ -121,7 +127,13 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const [zoom, setZoom] = useState<number>(1.0)
   const [containerWidth, setContainerWidth] = useState<number>(600)
   const [containerHeight, setContainerHeight] = useState<number>(260)
-  const [tooltip, setTooltip] = useState<{ label: string; val: number; x: number; y: number } | null>(null)
+  const [tooltip, setTooltip] = useState<{
+    label: string
+    val: number
+    x: number
+    y: number
+    items?: { label: string; color: string; val: number }[]
+  } | null>(null)
 
   // Drag Selection States
   const [dragStart, setDragStart] = useState<number | null>(null)
@@ -218,27 +230,36 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     }
   }, [hasPeriods])
 
-  // 1.5 Pre-compute scope membership per row (once per scope/dataset/lat/lng change)
-  const rowInScope = useMemo(() => {
+  // 1.5 Pre-compute parsed lat/lng & combined scope membership per row
+  const activeAreas = useMemo(() => getActiveScopeItems(scope), [scope])
+  const isMultiCompare = activeAreas.length > 1 && epiCompareMode === 'compare'
+
+  const parsedRowCoords = useMemo(() => {
     if (geoMode !== 'coordinate' || rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) {
       return []
     }
     return rawRows.map((row) => {
       const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
       const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
-      if (isNaN(lat) || isNaN(lng)) return false
-      return isPointInScope(lat, lng, scope)
+      return isNaN(lat) || isNaN(lng) ? null : { lat, lng }
     })
-  }, [rawRows, scope, dataKeys.lat, dataKeys.lng, geoMode, geoTick])
+  }, [rawRows, dataKeys.lat, dataKeys.lng, geoMode])
 
-  // 2. Prepare data
-  const chartData = useMemo(() => {
+  const rowInScope = useMemo(() => {
+    void geoTick
+    if (parsedRowCoords.length === 0) return []
+    return parsedRowCoords.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, scope) : false))
+  }, [parsedRowCoords, scope, geoTick])
+
+  const computeSeriesForScope = useCallback((
+    targetScope: Scope,
+    targetRowInScope: boolean[]
+  ) => {
     const labels: string[] = []
     const values: number[] = []
     const keys: string[] = []
 
     if (geoMode === 'coordinate' && rawRows.length > 0 && dataKeys.lat && dataKeys.lng) {
-      // ── โหมดพิกัดคู่ขนาน: นับจำนวนพิกัดใน Scope จริง (Bounding Box) แยกรายช่วงเวลา ──
       const hasDateCol = !!dataKeys.date
       const hasValCol = !!dataKeys.value
       const isStatic = periods.length === 1 && periods[0]?.key === '__static__'
@@ -251,15 +272,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         periodCounts.set(p.key, 0)
       })
 
-      rawRows.forEach((row: any, idx: number) => {
-        const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
-        const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
-        if (isNaN(lat) || isNaN(lng)) return
+      rawRows.forEach((row: Record<string, unknown>, idx: number) => {
+        if (!targetRowInScope[idx]) return
 
-        // 1. กรองตามขอบเขตพื้นที่จริง (Scope Bounding Box Check)
-        if (!rowInScope[idx]) return
-
-        // 2. แกะวันหาช่วงเวลา
         if (isWide) {
           periods.forEach(p => {
             const rawVal = row[p.key]
@@ -274,7 +289,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
 
         let periodKey = '__static__'
         if (hasDateCol) {
-          const parsedDate = parseDate(row[dataKeys.date])
+          const parsedDate = parseDate(row[dataKeys.date] as string | number | Date | null | undefined)
           if (!parsedDate || isNaN(parsedDate.getTime())) return
           periodKey = toDateKey(parsedDate, groupingMode)
         }
@@ -293,62 +308,51 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         values.push(periodCounts.get(p.key) || 0)
       })
     } else {
-      // ── โหมดพื้นที่ปกติ: ใช้ Dictionary-based Approach ──
-      const { scopePCodes, scopeACode, scopeTCode } = getScopeFilters(scope)
+      const { rules } = getScopeFilters(targetScope)
+
+      const sumSubdistricts = (distData: { subdistricts?: Record<string, number> }): number =>
+        Object.values(distData.subdistricts ?? {}).reduce<number>(
+          (ss, v) => ss + (typeof v === 'number' ? v : 0), 0
+        )
+
+      const sumProvince = (provData: { _total?: number; districts?: Record<string, { _total?: number; subdistricts?: Record<string, number> }> }): number => {
+        if (adminLevel === 'province') return provData._total || 0
+        if (adminLevel === 'district') {
+          return Object.values(provData.districts ?? {}).reduce<number>((s, d) => s + (d._total || 0), 0)
+        }
+        return Object.values(provData.districts ?? {}).reduce<number>((s, d) => s + sumSubdistricts(d), 0)
+      }
 
       periods.forEach(p => {
         labels.push(p.label)
-        const slice = dictionary[p.key] ?? {}
+        const slice = (dictionary as DateDictionary)[p.key] ?? {}
         let periodTotal = 0
 
-        // Helper: sum a single province according to the current adminLevel
-        const sumProvince = (provData: any): number => {
-          if (adminLevel === 'province') {
-            return provData._total || 0
-          } else if (adminLevel === 'district') {
-            // Sum all district _totals within this province
-            return Object.values(provData.districts ?? {}).reduce<number>(
-              (s, d: any) => s + (d._total || 0), 0
-            )
-          } else {
-            // subdistrict: sum all leaf subdistrict values
-            return Object.values(provData.districts ?? {}).reduce<number>(
-              (s, d: any) =>
-                s + Object.values(d.subdistricts ?? {}).reduce<number>(
-                  (ss, v: any) => ss + (typeof v === 'number' ? v : 0), 0
-                ),
-              0
-            )
-          }
-        }
-
-        if (!scopePCodes) {
-          // ทั้งประเทศ
-          for (const provData of Object.values(slice) as any[]) {
+        if (!rules) {
+          for (const provData of Object.values(slice)) {
             periodTotal += sumProvince(provData)
           }
         } else {
-          // กรองตามจังหวัด/เขตสุขภาพ
-          for (const pCode of scopePCodes) {
-            const provData = slice[pCode]
-            if (!provData) continue
+          for (const [pCode, provData] of Object.entries(slice)) {
+            const pRules = rules.filter(r => r.pCodes === null || r.pCodes.has(pCode))
+            if (pRules.length === 0) continue
 
-            if (!scopeACode) {
-              // ทั้งจังหวัด/เขตสุขภาพ
+            if (pRules.some(r => !r.aCode)) {
               periodTotal += sumProvince(provData)
-            } else {
-              // เจาะจงอำเภอ/ตำบล (scope ระดับอำเภอหรือตำบล)
-              const distData = provData.districts?.[scopeACode]
-              if (distData) {
-                if (scopeTCode) {
-                  const subVal = distData.subdistricts?.[scopeTCode]
+              continue
+            }
+
+            for (const [aCode, distData] of Object.entries(provData.districts ?? {})) {
+              const dRules = pRules.filter(r => r.aCode === aCode)
+              if (dRules.length === 0) continue
+
+              if (dRules.some(r => !r.tCode)) {
+                periodTotal += adminLevel === 'subdistrict' ? sumSubdistricts(distData) : (distData._total || 0)
+              } else {
+                const tCodes = new Set(dRules.map(r => r.tCode!).filter(Boolean))
+                for (const tCode of tCodes) {
+                  const subVal = distData.subdistricts?.[tCode]
                   periodTotal += typeof subVal === 'number' ? subVal : 0
-                } else if (adminLevel === 'subdistrict') {
-                  periodTotal += Object.values(distData.subdistricts ?? {}).reduce(
-                    (s: number, v: any) => s + (typeof v === 'number' ? v : 0), 0
-                  )
-                } else {
-                  periodTotal += distData._total || 0
                 }
               }
             }
@@ -369,24 +373,60 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         }, [])
       : values
 
-    const startIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
-    const endIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
-    const validStartIdx = startIdx === -1 ? 0 : startIdx
-    const validEndIdx = endIdx === -1 ? periods.length - 1 : endIdx
+    const sIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+    const eIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
+    const validStart = sIdx === -1 ? 0 : sIdx
+    const validEnd = eIdx === -1 ? periods.length - 1 : eIdx
 
     let labelsToUse = labels
     let valuesToUse = finalValues
     let keysToUse = keys
 
     if (cropChartToRange && (timelineStartKey || timelineEndKey)) {
-      labelsToUse = labels.slice(validStartIdx, validEndIdx + 1)
-      valuesToUse = finalValues.slice(validStartIdx, validEndIdx + 1)
-      keysToUse = keys.slice(validStartIdx, validEndIdx + 1)
+      labelsToUse = labels.slice(validStart, validEnd + 1)
+      valuesToUse = finalValues.slice(validStart, validEnd + 1)
+      keysToUse = keys.slice(validStart, validEnd + 1)
     }
 
     const maxVal = Math.max(1, ...valuesToUse)
     return { labels: labelsToUse, values: valuesToUse, keys: keysToUse, maxVal }
-  }, [periods, dictionary, scope, geoMode, rawRows, dataKeys, groupingMode, rowInScope, adminLevel, isCumulative, effectiveEpiCurveMode, cropChartToRange, timelineStartKey, timelineEndKey])
+  }, [periods, dictionary, geoMode, rawRows, dataKeys, groupingMode, adminLevel, isCumulative, effectiveEpiCurveMode, cropChartToRange, timelineStartKey, timelineEndKey])
+
+  // 2. Prepare data (Combined / Single)
+  const chartData = useMemo(
+    () => computeSeriesForScope(scope, rowInScope),
+    [computeSeriesForScope, scope, rowInScope]
+  )
+
+  // 2.5 Prepare multi-line series when Compare mode is active with >1 area
+  const compareSeriesData = useMemo(() => {
+    void geoTick
+    if (!isMultiCompare) return []
+    return activeAreas.map((area) => {
+      const targetScope = scopeItemToScope(area)
+      const areaRowFlags = geoMode === 'coordinate' && parsedRowCoords.length > 0
+        ? parsedRowCoords.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, targetScope) : false))
+        : []
+      const series = computeSeriesForScope(targetScope, areaRowFlags)
+      return {
+        id: area.id,
+        label: formatScopeItemLabel(area, language),
+        color: area.color,
+        values: series.values,
+      }
+    })
+  }, [isMultiCompare, activeAreas, geoMode, parsedRowCoords, computeSeriesForScope, language, geoTick])
+
+  const effectiveMaxVal = useMemo(() => {
+    if (!isMultiCompare || compareSeriesData.length === 0) return chartData.maxVal
+    let m = 1
+    for (const s of compareSeriesData) {
+      for (const v of s.values) {
+        if (v > m) m = v
+      }
+    }
+    return m
+  }, [isMultiCompare, compareSeriesData, chartData.maxVal])
 
   if (periods.length === 0) {
     return (
@@ -582,6 +622,34 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             </span>
           </div>
           <div className="flex items-center gap-1.5 bg-spatio-surface p-1 rounded-lg border border-spatio-border z-10 font-sans">
+            {activeAreas.length > 1 && (
+              <div className="flex items-center bg-spatio-surface-alt rounded p-0.5 border border-spatio-border mr-1">
+                <button
+                  type="button"
+                  onClick={() => setEpiCompareMode('combined')}
+                  className={clsx(
+                    "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                    epiCompareMode === 'combined'
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-spatio-muted hover:text-spatio-text"
+                  )}
+                >
+                  {language === 'th' ? 'รวม' : 'Combined'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEpiCompareMode('compare')}
+                  className={clsx(
+                    "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                    epiCompareMode === 'compare'
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-spatio-muted hover:text-spatio-text"
+                  )}
+                >
+                  {language === 'th' ? 'เทียบพื้นที่' : 'Compare'}
+                </button>
+              </div>
+            )}
             {isCumulative && (
               <div className="flex items-center rounded-md bg-spatio-surface-alt p-0.5 border border-spatio-border mr-1 text-[9.5px] font-bold">
                 <button
@@ -640,6 +708,18 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Multi-Area Compare Legend Strip */}
+      {isMultiCompare && compareSeriesData.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1 px-1 shrink-0">
+          {compareSeriesData.map((s) => (
+            <div key={s.id} className="flex items-center gap-1.5 text-[10px] font-semibold text-spatio-text">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
+              <span className="truncate max-w-[140px]">{s.label}</span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -729,7 +809,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               </text>
             )}
             {[0, 0.25, 0.5, 0.75, 1].map(mult => {
-              const val = Math.round(chartData.maxVal * mult)
+              const val = Math.round(effectiveMaxVal * mult)
               const y = height - paddingBottom - (chartH * mult)
               return (
                 <text key={mult} x={paddingLeft - 8} y={y + 3} fill={mutedColor} fontSize={axisFontSize - 1} textAnchor="end">
@@ -765,6 +845,121 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               />
             )}
 
+            {/* Render Multi-Area Comparison Lines OR Single/Combined Series */}
+            {isMultiCompare && compareSeriesData.length > 0 ? (
+              <>
+                {compareSeriesData.map((series) => (
+                  <g key={series.id}>
+                    <path
+                      d={series.values.map((v, i) => {
+                        const x = paddingLeft + i * barSpace + barWidth / 2
+                        const y = height - paddingBottom - (v / effectiveMaxVal) * chartH
+                        return `${i === 0 ? 'M' : 'L'} ${x} ${y}`
+                      }).join(' ')}
+                      fill="none"
+                      stroke={series.color}
+                      strokeWidth={2.2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      className="transition-all duration-300"
+                    />
+                    {series.values.map((v, i) => {
+                      const cx = paddingLeft + i * barSpace + barWidth / 2
+                      const cy = height - paddingBottom - (v / effectiveMaxVal) * chartH
+                      const key = chartData.keys[i]
+                      const isCurrent = key === periods[currentStep]?.key
+                      const isSelected = selectedPeriods.has(key)
+                      return (
+                        <circle
+                          key={`${series.id}-${key}`}
+                          cx={cx}
+                          cy={cy}
+                          r={isCurrent || isSelected ? 4 : 2.5}
+                          fill={series.color}
+                          stroke="var(--color-spatio-surface)"
+                          strokeWidth={1}
+                          pointerEvents="none"
+                        />
+                      )
+                    })}
+                  </g>
+                ))}
+                {chartData.keys.map((key, i) => {
+                  const x = paddingLeft + i * barSpace
+                  const cx = x + barWidth / 2
+                  const isCurrent = key === periods[currentStep]?.key
+                  const isSelected = selectedPeriods.has(key)
+                  const topY = compareSeriesData.reduce((minY, s) => {
+                    const v = s.values[i] || 0
+                    const sy = height - paddingBottom - (v / effectiveMaxVal) * chartH
+                    return Math.min(minY, sy)
+                  }, height - paddingBottom)
+                  return (
+                    <g key={`hit-${key}`}>
+                      {isCurrent && showNowMarker && (
+                        <>
+                          <line
+                            x1={cx}
+                            y1={paddingTop}
+                            x2={cx}
+                            y2={height - paddingBottom}
+                            stroke="#fbbf24"
+                            strokeWidth={1.5}
+                            strokeDasharray="3 3"
+                            opacity={0.85}
+                            pointerEvents="none"
+                          />
+                          <text x={cx} y={paddingTop + 10} fill="#fbbf24" fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
+                            NOW
+                          </text>
+                        </>
+                      )}
+                      {isSelected && (
+                        <rect
+                          x={x}
+                          y={paddingTop}
+                          width={barWidth}
+                          height={chartH}
+                          fill="rgba(79, 70, 229, 0.12)"
+                          pointerEvents="none"
+                        />
+                      )}
+                      <rect
+                        x={x}
+                        y={paddingTop}
+                        width={Math.max(barSpace, 6)}
+                        height={chartH}
+                        fill="transparent"
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (justDragged.current) {
+                            justDragged.current = false
+                            return
+                          }
+                          togglePeriodSelection(key, e.shiftKey)
+                        }}
+                        onMouseEnter={() => {
+                          const items = compareSeriesData
+                            .map((s) => ({ label: s.label, color: s.color, val: s.values[i] || 0 }))
+                            .sort((a, b) => b.val - a.val)
+                          const total = items.reduce((acc, it) => acc + it.val, 0)
+                          setTooltip({
+                            label: chartData.labels[i],
+                            val: total,
+                            x: cx,
+                            y: Math.max(paddingTop + 24, topY - 10),
+                            items,
+                          })
+                        }}
+                        onMouseLeave={() => setTooltip(null)}
+                      />
+                    </g>
+                  )
+                })}
+              </>
+            ) : (
+              <>
             {/* Render Line / Area if selected */}
             {chartData.values.length > 0 && (chartType === 'line' || chartType === 'area') && (
               <path
@@ -916,6 +1111,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 </g>
               )
             })}
+              </>
+            )}
 
             {/* Drag Selection Highlight Overlay */}
             {dragStart !== null && dragCurrent !== null && (
@@ -978,7 +1175,21 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               }}
             >
               <div className="text-spatio-muted mb-0.5">{language === 'th' ? `ช่วงเวลา: ${tooltip.label}` : `Period: ${tooltip.label}`}</div>
-              <div className="font-bold text-indigo-650 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()} cases`}</div>
+              {tooltip.items && tooltip.items.length > 0 ? (
+                <div className="space-y-0.5 min-w-[140px]">
+                  {tooltip.items.map((it, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 truncate max-w-[110px]">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: it.color }} />
+                        <span className="truncate">{it.label}</span>
+                      </span>
+                      <span className="font-bold font-mono">{it.val.toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="font-bold text-indigo-650 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()} cases`}</div>
+              )}
             </div>
           )}
         </div>

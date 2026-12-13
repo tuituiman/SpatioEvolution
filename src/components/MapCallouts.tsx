@@ -1,8 +1,11 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react'
 import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
-import { getMap } from '../map/mapController'
-import { getCentroid, getScopeFilters, isInScope } from '../map/layerUtils'
+import { ensureGeoLevelLoaded, getMap } from '../map/mapController'
+import { getCentroid, getLocKeys, getScopeFilters, isInScope } from '../map/layerUtils'
+import { HEALTH_ZONES } from '../data/healthZones'
+import { cleanName } from '../data/thaiNormalizer'
+import { getEffectiveLabelLevels, type LabelLevel } from '../utils/labelHelpers'
 import { registry, type GeoFeature } from '../data/registry'
 import { clsx } from 'clsx'
 import { locationResolver } from '../data/locationResolver'
@@ -23,6 +26,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     mapLabelLimit,
     mapLabelThreshold,
     mapLabelNameLevel,
+    mapLabelLevels,
     labelCallouts,
     globalLabelStyle,
     selectedLabelId,
@@ -71,6 +75,33 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     }
   }, [])
 
+  const effectiveLevels = useMemo(
+    () => getEffectiveLabelLevels(mapLabelLevels, mapLabelNameLevel, adminLevel),
+    [mapLabelLevels, mapLabelNameLevel, adminLevel]
+  )
+  const isMultiLevel = geoMode !== 'coordinate' && effectiveLevels.length > 1
+
+  // Ensure GeoJSON needed by active multi-level labels is loaded
+  useEffect(() => {
+    if (!labelCallouts || mapLabelSource === 'none' || geoMode === 'coordinate') return
+    let cancelled = false
+    const tasks: Promise<void>[] = []
+    if (effectiveLevels.includes('province') || effectiveLevels.includes('region')) {
+      tasks.push(ensureGeoLevelLoaded('province'))
+    }
+    if (effectiveLevels.includes('district')) {
+      tasks.push(ensureGeoLevelLoaded('district'))
+    }
+    if (effectiveLevels.includes('subdistrict')) {
+      tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    }
+    if (tasks.length === 0) return
+    Promise.all(tasks).then(() => {
+      if (!cancelled) setGeoTick(v => v + 1)
+    })
+    return () => { cancelled = true }
+  }, [effectiveLevels, labelCallouts, mapLabelSource, geoMode])
+
   useEffect(() => {
     if (!map) return
     const onMove = () => setMapVersion(v => v + 1)
@@ -114,7 +145,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
   const stableLayout = useMemo(() => {
     if (!hasLabelCallouts || !map || mapLabelSource === 'none') return []
 
-    let list: Array<{
+    type LayoutItem = {
       id: string
       name: string
       resolvedValue: number
@@ -122,11 +153,15 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
       latLng: [number, number]
       customVal?: string
       nameLevelCode: string
-      nameLevelResolved: string
+      nameLevelResolved: LabelLevel | 'coordinate'
+      isUpper: boolean
+      nameOnly: boolean
       pCode: string
       aCode: string
       tCode: string
-    }> = []
+    }
+
+    let list: LayoutItem[] = []
 
     if (geoMode === 'coordinate') {
       const sliceData = getActiveCoordinatesSlice()
@@ -134,15 +169,15 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         if (pt.value <= 0 && !pt.color) return
 
         const id = `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
-        
+
         let customVal = ''
         if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0) {
           const matchedRow = rawRows.find(row => {
             const rowLat = parseFloat(String(row[dataKeys.lat] || '').trim())
             const rowLng = parseFloat(String(row[dataKeys.lng] || '').trim())
-            return !isNaN(rowLat) && !isNaN(rowLng) && 
-                   Math.abs(rowLat - pt.lat) < 1e-5 && 
-                   Math.abs(rowLng - pt.lng) < 1e-5
+            return !isNaN(rowLat) && !isNaN(rowLng) &&
+              Math.abs(rowLat - pt.lat) < 1e-5 &&
+              Math.abs(rowLng - pt.lng) < 1e-5
           })
           if (matchedRow) {
             customVal = String(matchedRow[mapLabelColumn] || '')
@@ -158,14 +193,17 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
           customVal,
           nameLevelCode: id,
           nameLevelResolved: 'coordinate',
+          isUpper: false,
+          nameOnly: false,
           pCode: '',
           aCode: '',
           tCode: ''
         })
       })
     } else {
-      const features = registry.getFeatures(adminLevel)
       const filters = getScopeFilters(scope)
+      const deepestLevel = effectiveLevels[effectiveLevels.length - 1]
+      const multi = effectiveLevels.length > 1
 
       // Pre-index custom column by resolved area code (filtered by active period slice if date column exists)
       const customByCode = new Map<string, string>()
@@ -193,11 +231,13 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
             dataKeys.subdistrict ? String(row[dataKeys.subdistrict] || '') : ''
           )
           if (!resolvedRow) return
-          const codeKey = adminLevel === 'province'
+          const codeKey = deepestLevel === 'province'
             ? resolvedRow.pCode
-            : adminLevel === 'district'
+            : deepestLevel === 'district'
               ? resolvedRow.aCode
-              : resolvedRow.tCode
+              : deepestLevel === 'subdistrict'
+                ? resolvedRow.tCode
+                : ''
           if (codeKey) {
             const valStr = String(row[mapLabelColumn] ?? '').trim()
             if (valStr) customByCode.set(codeKey, valStr)
@@ -205,122 +245,171 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         })
       }
 
-      features.forEach((f: GeoFeature) => {
-        const p = f.properties
+      const upperItems: LayoutItem[] = []
+      let deepestItems: LayoutItem[] = []
 
-        const pCode = String(p.P_code ?? '').replace(/\D/g, '').padStart(2, '0')
-        const pName = String(p.P_Name_T ?? p.PV_TN ?? '')
-        const aName = String(p.A_Name_T ?? p.AM_TN ?? '')
-        const tName = String(p.T_Name_T ?? p.TB_TN ?? '')
-        let aCode = ''
-        let tCode = ''
+      const isAdminFeatureInLevelScope = (lvl: 'province' | 'district' | 'subdistrict', pCode: string, aCode: string, tCode: string): boolean => {
+        if (!filters.rules) return true
+        if (lvl === 'province') return !filters.scopePCodes || filters.scopePCodes.has(pCode)
+        if (lvl === 'district') {
+          return filters.rules.some(r => (r.pCodes === null || r.pCodes.has(pCode)) && (!r.aCode || r.aCode === aCode))
+        }
+        return isInScope(pCode, aCode, filters, tCode)
+      }
 
-        if (adminLevel === 'district') {
-          aCode = String(p.Admin_code ?? p.A_code_full ?? '').replace(/\D/g, '').padStart(4, '0')
-        } else if (adminLevel === 'subdistrict') {
-          aCode = String(p.Admin_code ?? p.A_code_full ?? '').replace(/\D/g, '').substring(0, 4).padStart(4, '0')
-          tCode = String(p.Admin_code ?? p.T_code ?? '').replace(/\D/g, '').padStart(6, '0')
+      effectiveLevels.forEach(lvl => {
+        const isUpper = multi && lvl !== deepestLevel
+
+        if (lvl === 'region') {
+          const provFeatures = registry.getFeatures('province')
+          HEALTH_ZONES.forEach(zone => {
+            const matchedProvs = provFeatures.filter(f => {
+              const keys = getLocKeys(f.properties, 'province')
+              if (filters.scopePCodes && !filters.scopePCodes.has(keys.pCode)) return false
+              return zone.provinces.includes(cleanName(keys.p))
+            })
+            if (matchedProvs.length === 0) return
+
+            let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity
+            let zoneVal = 0
+            matchedProvs.forEach(f => {
+              const c = getCentroid(f)
+              if (c) {
+                if (c[0] < minLat) minLat = c[0]
+                if (c[0] > maxLat) maxLat = c[0]
+                if (c[1] < minLng) minLng = c[1]
+                if (c[1] > maxLng) maxLng = c[1]
+              }
+              const keys = getLocKeys(f.properties, 'province')
+              if (periodSlice) zoneVal += lookupValue(periodSlice, 'province', keys.pCode, '', '')
+            })
+
+            const latLng: [number, number] = isFinite(minLat)
+              ? [(minLat + maxLat) / 2, (minLng + maxLng) / 2]
+              : [(zone.bounds[0][0] + zone.bounds[1][0]) / 2, (zone.bounds[0][1] + zone.bounds[1][1]) / 2]
+
+            const baseName = language === 'en'
+              ? `Region ${zone.id}`
+              : showLocationPrefix
+                ? zone.label
+                : `เขต ${zone.id}`
+
+            const item: LayoutItem = {
+              id: `region:${zone.id}`,
+              name: baseName,
+              resolvedValue: zoneVal,
+              featureValue: zoneVal,
+              latLng,
+              nameLevelCode: `region:${zone.id}`,
+              nameLevelResolved: 'region',
+              isUpper,
+              nameOnly: isUpper,
+              pCode: '',
+              aCode: '',
+              tCode: '',
+            }
+            if (isUpper) upperItems.push(item)
+            else deepestItems.push(item)
+          })
+          return
         }
 
-        if (!isInScope(pCode, aCode, filters, tCode)) return
+        const features = registry.getFeatures(lvl)
+        features.forEach((f: GeoFeature) => {
+          const props = f.properties
+          const pCode = String(props.P_code ?? '').replace(/\D/g, '').padStart(2, '0')
+          const pName = String(props.P_Name_T ?? props.PV_TN ?? '')
+          const aName = String(props.A_Name_T ?? props.AM_TN ?? '')
+          const tName = String(props.T_Name_T ?? props.TB_TN ?? '')
+          let aCode = ''
+          let tCode = ''
 
-        // Determine the resolved name level and label code
-        let nameLevelResolved = adminLevel
-        let labelCode = adminLevel === 'province' ? pCode : adminLevel === 'district' ? aCode : tCode
-
-        if (mapLabelNameLevel === 'province') {
-          nameLevelResolved = 'province'
-          labelCode = pCode
-        } else if (mapLabelNameLevel === 'district') {
-          nameLevelResolved = adminLevel === 'subdistrict' ? 'district' : adminLevel
-          labelCode = adminLevel === 'subdistrict' ? aCode : labelCode
-        }
-
-        // Resolve area name for label
-        let dispName = nameLevelResolved === 'province' ? pName : nameLevelResolved === 'district' ? aName : tName
-        const resolved = locationResolver.getByCode(labelCode)
-        if (resolved) {
-          if (language === 'en') {
-            dispName = (nameLevelResolved === 'province' ? resolved.pNameEn : nameLevelResolved === 'district' ? resolved.aNameEn : resolved.tNameEn) || dispName
-          } else {
-            dispName = (nameLevelResolved === 'province' ? resolved.pName : nameLevelResolved === 'district' ? resolved.aName : resolved.tName) || dispName
+          if (lvl === 'district') {
+            aCode = String(props.Admin_code ?? props.A_code_full ?? '').replace(/\D/g, '').padStart(4, '0')
+          } else if (lvl === 'subdistrict') {
+            aCode = String(props.Admin_code ?? props.A_code_full ?? '').replace(/\D/g, '').substring(0, 4).padStart(4, '0')
+            tCode = String(props.Admin_code ?? props.T_code ?? '').replace(/\D/g, '').padStart(6, '0')
           }
-        }
-        if (language !== 'en' && !showLocationPrefix) {
-          dispName = stripThaiPrefix(dispName, nameLevelResolved)
-        }
 
-        // Resolve Lat/Lng Centroid based on resolved label code level
-        let latLng: [number, number] | null = null
-        const resolvedFeature = registry.findByCode(labelCode)
-        if (resolvedFeature) {
-          latLng = getCentroid(resolvedFeature)
-        }
-        if (!latLng) {
-          latLng = getCentroid(f)
-        }
-        if (!latLng || isNaN(latLng[0]) || isNaN(latLng[1])) return
+          if (!isAdminFeatureInLevelScope(lvl, pCode, aCode, tCode)) return
 
-        // Resolve custom column value if source is custom-column
-        let customVal = ''
-        if (mapLabelSource === 'custom-column' && mapLabelColumn) {
-          const codeKey = adminLevel === 'province' ? pCode : adminLevel === 'district' ? aCode : tCode
-          customVal = customByCode.get(codeKey) || ''
-        }
+          const labelCode = lvl === 'province' ? pCode : lvl === 'district' ? aCode : tCode
+          let dispName = lvl === 'province' ? pName : lvl === 'district' ? aName : tName
+          const resolved = locationResolver.getByCode(labelCode)
+          if (resolved) {
+            if (language === 'en') {
+              dispName = (lvl === 'province' ? resolved.pNameEn : lvl === 'district' ? resolved.aNameEn : resolved.tNameEn) || dispName
+            } else {
+              dispName = (lvl === 'province' ? resolved.pName : lvl === 'district' ? resolved.aName : resolved.tName) || dispName
+            }
+          }
+          if (language !== 'en' && !showLocationPrefix) {
+            dispName = stripThaiPrefix(dispName, lvl)
+          }
 
-        // Calculate featureValue & resolvedValue for the current active frame (periodSlice)
-        let featureValue = 0
-        let resolvedValue = 0
-        if (periodSlice) {
-          featureValue = lookupValue(periodSlice, adminLevel, pCode, aCode, tCode)
-          resolvedValue = lookupValue(periodSlice, nameLevelResolved, pCode, aCode, tCode)
-        }
+          const latLng = getCentroid(f)
+          if (!latLng || isNaN(latLng[0]) || isNaN(latLng[1])) return
 
-        const id = labelCode
-        list.push({
-          id,
-          name: dispName,
-          resolvedValue,
-          featureValue,
-          latLng,
-          customVal,
-          nameLevelCode: labelCode,
-          nameLevelResolved,
-          pCode,
-          aCode,
-          tCode,
+          const resolvedValue = periodSlice ? lookupValue(periodSlice, lvl, pCode, aCode, tCode) : 0
+          const customVal = (!isUpper && mapLabelSource === 'custom-column' && mapLabelColumn)
+            ? (customByCode.get(labelCode) || '')
+            : ''
+
+          const item: LayoutItem = {
+            id: labelCode,
+            name: dispName,
+            resolvedValue,
+            featureValue: resolvedValue,
+            latLng,
+            customVal,
+            nameLevelCode: labelCode,
+            nameLevelResolved: lvl,
+            isUpper,
+            nameOnly: isUpper,
+            pCode,
+            aCode,
+            tCode,
+          }
+          if (isUpper) upperItems.push(item)
+          else deepestItems.push(item)
         })
       })
 
-      // Deduplicate by nameLevelCode (keep the representative with the highest native featureValue for centroid placement)
-      if (mapLabelNameLevel && mapLabelNameLevel !== 'default') {
-        const grouped: Record<string, typeof list[number]> = {}
-        list.forEach(item => {
-          const key = item.nameLevelCode
-          if (!grouped[key] || item.featureValue > grouped[key].featureValue) {
-            grouped[key] = item
-          }
-        })
-        list = Object.values(grouped)
+      // Apply Density Limit Filters ONLY on deepest level (Upper levels show complete hierarchy names per 1.A)
+      if (mapLabelLimit === 'top-5') {
+        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        deepestItems = deepestItems.slice(0, 5)
+      } else if (mapLabelLimit === 'top-10') {
+        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        deepestItems = deepestItems.slice(0, 10)
+      } else if (mapLabelLimit === 'top-20') {
+        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        deepestItems = deepestItems.slice(0, 20)
+      } else if (mapLabelLimit === 'threshold') {
+        deepestItems = deepestItems.filter(item => item.resolvedValue >= mapLabelThreshold)
+      }
+
+      list = [...upperItems, ...deepestItems]
+    }
+
+    // Apply limit filter cleanly for coordinate mode as well
+    if (geoMode === 'coordinate') {
+      if (mapLabelLimit === 'top-5') {
+        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        list = list.slice(0, 5)
+      } else if (mapLabelLimit === 'top-10') {
+        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        list = list.slice(0, 10)
+      } else if (mapLabelLimit === 'top-20') {
+        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
+        list = list.slice(0, 20)
+      } else if (mapLabelLimit === 'threshold') {
+        list = list.filter(item => item.resolvedValue >= mapLabelThreshold)
       }
     }
 
-    // Apply Density Limit Filters ─ sorting and filtering by the resolved level value in the current period
-    if (mapLabelLimit === 'top-5') {
-      list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-      list = list.slice(0, 5)
-    } else if (mapLabelLimit === 'top-10') {
-      list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-      list = list.slice(0, 10)
-    } else if (mapLabelLimit === 'top-20') {
-      list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-      list = list.slice(0, 20)
-    } else if (mapLabelLimit === 'threshold') {
-      list = list.filter(item => item.resolvedValue >= mapLabelThreshold)
-    }
-
     return list
-  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelNameLevel, adminLevel, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode, geoTick, groupingMode, ingestionMode, selectedPeriods, isCumulative, currentStep, timelineStartKey])
+  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, effectiveLevels, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode, geoTick, groupingMode, selectedPeriods, isCumulative, currentStep, timelineStartKey])
 
   // ─── 3) ข้อมูล label สุดท้าย ───
   const labelData = useMemo(() => {
@@ -447,9 +536,9 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         const screenCentroid = map.latLngToContainerPoint(item.latLng)
         const style = { ...globalLabelStyle, ...(callout?.style ?? {}) }
 
-        // Compile display text
+        // Compile display text (upper levels show name only when multi-level is active)
         let displayHtml = ''
-        if (mapLabelSource === 'name') {
+        if (item.nameOnly || mapLabelSource === 'name') {
           displayHtml = item.name
         } else if (mapLabelSource === 'value') {
           displayHtml = item.value.toLocaleString()
@@ -458,6 +547,13 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         } else if (mapLabelSource === 'custom-column') {
           displayHtml = item.customVal || item.name
         }
+
+        const baseFontSize = style.fontSize || 10
+        const effectiveFontSize = isMultiLevel
+          ? item.isUpper
+            ? Math.round(baseFontSize * 1.25)
+            : Math.max(8, Math.round(baseFontSize * 0.95))
+          : baseFontSize
 
         const isSelected = selectedLabelId === item.id
 
@@ -469,7 +565,8 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
               left: `${screenCentroid.x + dx}px`,
               top: `${screenCentroid.y + dy}px`,
               transform: 'translate(-50%, -50%)',
-              fontSize: `${style.fontSize || 10}px`,
+              fontSize: `${effectiveFontSize}px`,
+              zIndex: item.isUpper ? 25 : 20,
               color: style.color || '#ffffff',
               backgroundColor: isExportMode ? 'transparent' : (style.bgOpacity !== undefined ? `rgba(${hexToRgb(style.bgColor || '#0f172a')}, ${style.bgOpacity})` : style.bgColor || '#0f172a'),
               borderColor: isExportMode ? 'transparent' : (style.borderColor || '#475569'),
@@ -505,7 +602,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
                   useAppStore.getState().resetLabelOffset(item.id)
                   if (isSelected) setSelectedLabelId(null)
                 }}
-                className="no-export w-3.5 h-3.5 rounded bg-spatio-surface-alt hover:bg-spatio-border text-[8px] flex items-center justify-center shrink-0 border border-spatio-border font-mono transition-colors text-spatio-muted cursor-pointer"
+                className="no-export w-3.5 h-3.5 rounded bg-spatio-bg hover:bg-spatio-border text-[8px] flex items-center justify-center shrink-0 border border-spatio-border font-mono transition-colors text-spatio-muted cursor-pointer"
                 title={language === 'th' ? 'กลับตำแหน่งเดิม' : 'Reset Position'}
               >
                 ↺
@@ -546,9 +643,11 @@ function createTextOutline(width: number, color: string): string {
   return shadows.join(', ')
 }
 
-function stripThaiPrefix(name: string, level: 'province' | 'district' | 'subdistrict'): string {
+function stripThaiPrefix(name: string, level: LabelLevel): string {
   if (!name) return ''
-  if (level === 'province') {
+  if (level === 'region') {
+    return name.replace(/^เขตสุขภาพที่\s*/, 'เขต ')
+  } else if (level === 'province') {
     return name.replace(/^จังหวัด/, '')
   } else if (level === 'district') {
     return name.replace(/^(อำเภอ|เขต)/, '')

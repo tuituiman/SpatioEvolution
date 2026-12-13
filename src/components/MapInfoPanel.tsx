@@ -2,10 +2,13 @@
  * MapInfoPanel.tsx — Legend + Stats panel (bottom-right)
  * แสดง: ตำนานสี (Legend) + สถิติ (Max, Min, Mean, Median, P25, P75)
  */
+import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
-import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces } from '../map/mapController'
+import { COLOR_PALETTES, getNextStartValue, getDecimalPlaces, fitToScopeObject } from '../map/mapController'
 import { getPointCategoryLegend, hasNumericPointValues } from '../map/pointLayer'
+import { calculatePerAreaSummaries } from '../data/aggregator'
+import { getActiveScopeItems, formatScopeItemLabel, scopeItemToScope } from '../utils/scopeHelpers'
 import { PointShapeIcon } from './PointShapeIcon'
 import { useTranslation } from '../hooks/useTranslation'
 import { MapPin } from 'lucide-react'
@@ -133,11 +136,63 @@ function handlePeakLocationClick(locationStr: string) {
 // Stats Panel
 // ──────────────────────────────────────────
 function StatsPanel() {
-  const { isCumulative, globalStats } = useAppStore(useShallow(s => ({
+  const {
+    isCumulative,
+    globalStats,
+    scope,
+    dictionary,
+    periods,
+    adminLevel,
+    geoMode,
+    rawRows,
+    dataKeys,
+    groupingMode,
+    scaleStatsToRange,
+    timelineStartKey,
+    timelineEndKey,
+    selectedPeriods,
+  } = useAppStore(useShallow(s => ({
     isCumulative: s.isCumulative,
     globalStats: s.globalStats,
+    scope: s.scope,
+    dictionary: s.dictionary,
+    periods: s.periods,
+    adminLevel: s.adminLevel,
+    geoMode: s.geoMode,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    groupingMode: s.groupingMode,
+    scaleStatsToRange: s.scaleStatsToRange,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    selectedPeriods: s.selectedPeriods,
   })))
   const { t, language } = useTranslation()
+
+  const activeAreas = useMemo(() => getActiveScopeItems(scope), [scope])
+  const areaSummaries = useMemo(() => {
+    if (activeAreas.length <= 1 || periods.length === 0) return []
+    let periodsToUse = periods
+    if (selectedPeriods && selectedPeriods.size > 0) {
+      periodsToUse = periods.filter(p => selectedPeriods.has(p.key))
+    } else if (scaleStatsToRange) {
+      const sIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+      const eIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
+      periodsToUse = periods.slice(sIdx === -1 ? 0 : sIdx, (eIdx === -1 ? periods.length - 1 : eIdx) + 1)
+    }
+    if (periodsToUse.length === 0) return []
+    return calculatePerAreaSummaries(
+      dictionary,
+      periodsToUse,
+      adminLevel,
+      activeAreas,
+      isCumulative,
+      geoMode,
+      rawRows,
+      dataKeys,
+      groupingMode
+    )
+  }, [activeAreas, dictionary, periods, adminLevel, isCumulative, geoMode, rawRows, dataKeys, groupingMode, scaleStatsToRange, timelineStartKey, timelineEndKey, selectedPeriods])
 
   if (!globalStats) return null
 
@@ -189,6 +244,32 @@ function StatsPanel() {
           </div>
         )}
       </div>
+
+      {areaSummaries.length > 1 && (
+        <div className="pt-1.5 mt-1.5 border-t border-spatio-border">
+          <div className="text-[9px] text-spatio-muted uppercase tracking-wider font-semibold mb-1">
+            {language === 'th' ? `เทียบรายพื้นที่ (${areaSummaries.length})` : `Area Breakdown (${areaSummaries.length})`}
+          </div>
+          <div className="flex flex-col gap-1 max-h-28 overflow-y-auto pr-0.5">
+            {areaSummaries.map(({ item, sum, max }) => (
+              <button
+                key={item.id}
+                onClick={() => fitToScopeObject(scopeItemToScope(item))}
+                className="flex items-center justify-between gap-1.5 text-left px-1 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                title={language === 'th' ? 'คลิกเพื่อซูมไปยังพื้นที่นี้' : 'Click to zoom'}
+              >
+                <span className="flex items-center gap-1 min-w-0">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                  <span className="text-[9.5px] text-spatio-text truncate">{formatScopeItemLabel(item, language)}</span>
+                </span>
+                <span className="text-[9.5px] font-mono font-bold text-spatio-text shrink-0 tabular-nums">
+                  {fmt(sum)} <span className="text-spatio-muted font-normal">/ {fmt(max)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

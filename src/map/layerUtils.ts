@@ -4,6 +4,20 @@ import { cleanName, PROVINCE_CODE_MAP } from '../data/thaiNormalizer'
 import { getProvincesInZone } from '../data/healthZones'
 import type { AppState } from '../store/useAppStore'
 import { locationResolver } from '../data/locationResolver'
+import { getActiveScopeItems } from '../utils/scopeHelpers'
+
+export interface CompiledScopeRule {
+  pCodes: Set<string> | null
+  aCode: string | null
+  tCode: string | null
+}
+
+export interface ScopeFilters {
+  rules: CompiledScopeRule[] | null
+  scopePCodes: Set<string> | null
+  scopeACode: string | null
+  scopeTCode: string | null
+}
 
 /** แกะรหัสและชื่อสถานที่จาก GeoJSON Properties */
 export const getLocKeys = getLocKeysRaw
@@ -46,11 +60,12 @@ export function getCentroid(feature: any): [number, number] | null {
   } catch { return null }
 }
 
-/** แปลงค่า Scope จาก Store ให้เป็น "บาร์โค้ด" (Codes) ที่ใช้งานได้จริง */
-export function getScopeFilters(scope: AppState['scope']) {
-  let scopePCodes: Set<string> | null = null
-  let scopeACode: string | null = null
-  let scopeTCode: string | null = null
+/** แปลงค่า Scope จาก Store ให้เป็น "บาร์โค้ด" (Codes) ที่ใช้งานได้จริง รองรับหลายพื้นที่ข้ามระดับ */
+export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
+  const items = getActiveScopeItems(scope)
+  if (items.length === 0) {
+    return { rules: null, scopePCodes: null, scopeACode: null, scopeTCode: null }
+  }
 
   // สร้างดัชนีระบุรหัสจังหวัดแบบ Static เพื่อความเสถียร 100% ป้องกันจังหวัดหายหาก Resolver ยังโหลดไม่เสร็จ!
   const nameToCode = new Map<string, string>()
@@ -58,43 +73,57 @@ export function getScopeFilters(scope: AppState['scope']) {
     nameToCode.set(cleanName(name), code)
   })
 
-  if (scope.province !== 'all') {
-    const cleanedProv = cleanName(scope.province)
-    const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(scope.province, '', '')?.pCode
-    if (pCode) {
-      scopePCodes = new Set([pCode])
-      if (scope.district !== 'all') {
-        const resDist = locationResolver.resolve(scope.province, scope.district, '')
-        if (resDist) {
-          scopeACode = resDist.aCode
-          if (scope.subdistrict && scope.subdistrict !== 'all') {
-            const resSub = locationResolver.resolve(scope.province, scope.district, scope.subdistrict)
-            if (resSub) {
-              scopeTCode = resSub.tCode
-            }
-          }
+  const rules: CompiledScopeRule[] = []
+  const unionPCodes = new Set<string>()
+
+  for (const item of items) {
+    if (item.province !== 'all') {
+      const cleanedProv = cleanName(item.province)
+      const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
+      if (!pCode) continue
+
+      let aCode: string | null = null
+      let tCode: string | null = null
+      if (item.district !== 'all') {
+        const resDist = locationResolver.resolve(item.province, item.district, '')
+        if (!resDist) continue
+        aCode = resDist.aCode
+        if (item.subdistrict && item.subdistrict !== 'all') {
+          const resSub = locationResolver.resolve(item.province, item.district, item.subdistrict)
+          if (!resSub) continue
+          tCode = resSub.tCode
         }
       }
+      unionPCodes.add(pCode)
+      rules.push({ pCodes: new Set([pCode]), aCode, tCode })
+    } else if (item.region !== 'all') {
+      const provinceNames = getProvincesInZone(Number(item.region))
+      const codes = provinceNames.map(n => {
+        const cleaned = cleanName(n)
+        return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
+      }).filter(Boolean) as string[]
+      if (codes.length === 0) continue
+      codes.forEach(c => unionPCodes.add(c))
+      rules.push({ pCodes: new Set(codes), aCode: null, tCode: null })
     }
-  } else if (scope.region !== 'all') {
-    const provinceNames = getProvincesInZone(Number(scope.region))
-    const codes = provinceNames.map(n => {
-      const cleaned = cleanName(n)
-      return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
-    }).filter(Boolean) as string[]
-    scopePCodes = new Set(codes)
   }
 
-  return { scopePCodes, scopeACode, scopeTCode }
+  return {
+    rules,
+    scopePCodes: unionPCodes.size > 0 ? unionPCodes : new Set<string>(),
+    scopeACode: rules.length === 1 ? rules[0].aCode : null,
+    scopeTCode: rules.length === 1 ? rules[0].tCode : null,
+  }
 }
 
-/** ตรวจสอบว่า Location นี้อยู่ใน Scope หรือไม่ */
-export function isInScope(pCode: string, aCode: string, filters: ReturnType<typeof getScopeFilters>, tCode?: string) {
-  const { scopePCodes, scopeACode, scopeTCode } = filters
-  const inProv = !scopePCodes || scopePCodes.has(pCode)
-  // หากไม่มี aCode (เช่น ขอบเขตระดับจังหวัด) หรือไม่มีตัวกรองระดับอำเภอ ให้ถือว่าอยู่ใน Scope เสมอ
-  const inDist = !scopeACode || !aCode || aCode === scopeACode
-  // กรองระดับตำบล
-  const inSub = !scopeTCode || !tCode || tCode === scopeTCode
-  return inProv && inDist && inSub
+/** ตรวจสอบว่า Location นี้อยู่ใน Scope หรือไม่ (รองรับ Multi-Area Union ข้ามระดับ) */
+export function isInScope(pCode: string, aCode: string, filters: ScopeFilters, tCode?: string) {
+  if (filters.rules === null) return true
+  if (filters.rules.length === 0) return false
+  return filters.rules.some(rule => {
+    const inProv = !rule.pCodes || rule.pCodes.has(pCode)
+    const inDist = !rule.aCode || !aCode || aCode === rule.aCode
+    const inSub = !rule.tCode || !tCode || tCode === rule.tCode
+    return inProv && inDist && inSub
+  })
 }

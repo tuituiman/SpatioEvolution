@@ -7,7 +7,9 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
-import { initMap, destroyMap, loadGeoDataFromJSON, ensureGeoLevelLoaded, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, fitToScope } from '../map/mapController'
+import { initMap, destroyMap, loadGeoDataFromJSON, ensureGeoLevelLoaded, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, fitToScopeObject } from '../map/mapController'
+import { getScopeFilters } from '../map/layerUtils'
+import { getActiveScopeItems } from '../utils/scopeHelpers'
 import { mountChoropleth, updateChoropleth, clearChoroplethColors, maskChoropleth, destroyChoropleth, forceRedrawChoropleth } from '../map/choroplethLayer'
 import { mountBubbles, destroyBubbles } from '../map/bubbleLayer'
 import { mountBorders, updateBorderVisibility, applyBorderScope, destroyBorders } from '../map/borderLayer'
@@ -75,7 +77,6 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   const mapRef = useRef<HTMLDivElement>(null)
   const [geoLoaded, setGeoLoaded] = useState(false)
   const [showChart, setShowChart] = useState(false)
-  const [isCompareOpen, setIsCompareOpen] = useState(false)
   const playTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const isDragging = useRef(false)
   const [layoutTrigger, setLayoutTrigger] = useState(0)
@@ -109,6 +110,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     timelineEndKey,
     setTimelineStartKey,
     setTimelineEndKey,
+    isCompareModalOpen,
+    openCompareModal,
+    closeCompareModal,
   } = useAppStore(useShallow(s => ({
     rawRows: s.rawRows,
     dataKeys: s.dataKeys,
@@ -174,6 +178,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     timelineEndKey: s.timelineEndKey,
     setTimelineStartKey: s.setTimelineStartKey,
     setTimelineEndKey: s.setTimelineEndKey,
+    isCompareModalOpen: s.isCompareModalOpen,
+    openCompareModal: s.openCompareModal,
+    closeCompareModal: s.closeCompareModal,
   })))
 
   const startIdx = useMemo(() => {
@@ -217,16 +224,17 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     if (adminLevel === 'subdistrict') {
       tasks.push(ensureGeoLevelLoaded('subdistrict'))
     }
+    const activeItems = getActiveScopeItems(scope)
     if (geoMode === 'coordinate') {
-      if (scope.district !== 'all') tasks.push(ensureGeoLevelLoaded('district'))
-      if (scope.subdistrict && scope.subdistrict !== 'all') tasks.push(ensureGeoLevelLoaded('subdistrict'))
+      if (activeItems.some(i => i.district !== 'all')) tasks.push(ensureGeoLevelLoaded('district'))
+      if (activeItems.some(i => i.subdistrict && i.subdistrict !== 'all')) tasks.push(ensureGeoLevelLoaded('subdistrict'))
     }
     if (tasks.length === 0) return
     Promise.all(tasks).then(() => {
       if (!cancelled) setGeoTick(t => t + 1)
     })
     return () => { cancelled = true }
-  }, [geoLoaded, adminLevel, geoMode, scope.district, scope.subdistrict])
+  }, [geoLoaded, adminLevel, geoMode, scope])
 
   // Synchronize zoom state from map
   useEffect(() => {
@@ -264,9 +272,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   // ── 1.65 Auto-fit Map to Scope on Change ──
   useEffect(() => {
     if (mapReady) {
-      fitToScope(scope.province, scope.district, scope.subdistrict, scope.region)
+      fitToScopeObject(scope)
     }
-  }, [mapReady, scope.province, scope.district, scope.subdistrict, scope.region, mapVersion])
+  }, [mapReady, scope, mapVersion])
 
   // ── 1.7 Refresh map size on layout change & container resizing (EpiChart toggle, Export Mode) ──
   useEffect(() => {
@@ -282,8 +290,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             setLayoutTrigger(prev => prev + 1)
           }
           if (isExportMode && delay === 500) {
-            const currentScope = useAppStore.getState().scope
-            fitToScope(currentScope.province, currentScope.district, currentScope.subdistrict, currentScope.region)
+            fitToScopeObject(useAppStore.getState().scope)
           }
         }, delay)
       )
@@ -293,24 +300,15 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   }, [mapReady, isExportMode, includeEpiCurve, mapVersion])  // ── 1.8 Dedicated Border & Scope Mask Effect (decoupled from timeline playback) ──
   useEffect(() => {
     if (!mapReady || !geoLoaded) return
-    let cancelled = false
 
     if (showBorders) {
       mountBorders(adminLevel)
       updateBorderVisibility(adminLevel)
-
-      import('../data/healthZones').then(({ getProvincesInZone }) => {
-        if (cancelled) return
-        let sp: Set<string> | null = null
-        if (scope.province !== 'all') sp = new Set([scope.province])
-        else if (scope.region !== 'all') sp = new Set(getProvincesInZone(Number(scope.region)))
-        applyBorderScope(sp, adminLevel)
-      })
+      applyBorderScope(getScopeFilters(scope), adminLevel)
     } else {
       destroyBorders()
     }
-    return () => { cancelled = true }
-  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, scope.province, scope.region, baseMapStyle, showBaseMap, showBoundaries, showZeroAreas, mapVersion])
+  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, scope, baseMapStyle, showBaseMap, showBoundaries, showZeroAreas, mapVersion])
 
   // ── 2. Unified Map Data Update (The Source of Truth) ──
   useEffect(() => {
@@ -834,7 +832,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
         periods.length > 0 ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
       )}>
         <button
-          onClick={() => fitToScope(scope.province, scope.district, scope.subdistrict, scope.region)}
+          onClick={() => fitToScopeObject(scope)}
           className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 border-b border-spatio-border/20 transition-colors shrink-0 cursor-pointer"
           title={t('exp_zoom_reset')}
         >
@@ -899,8 +897,21 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       </div>
 
       <MappingModal />
-      <MapComparisonModal isOpen={isCompareOpen} onClose={() => setIsCompareOpen(false)} />
+      <MapComparisonModal isOpen={isCompareModalOpen} onClose={closeCompareModal} />
       <NotificationBar />
+
+      {/* Floating Compare Areas trigger for Static Map (no bottom timeline bar) */}
+      {periods.length > 0 && isStatic && !isZenMode && !isExportMode && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[1000]">
+          <button
+            onClick={() => openCompareModal('areas')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold border spatio-glass border-spatio-border text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 shadow-lg transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
+          >
+            <span>🗺️</span>
+            <span>{language === 'th' ? 'เปรียบเทียบต่างพื้นที่' : 'Compare Areas'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Timeline Control */}
       {periods.length > 0 && !isStatic && (
@@ -1054,7 +1065,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
             {/* Compare Map Button */}
             <button
-              onClick={() => setIsCompareOpen(true)}
+              onClick={() => openCompareModal()}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold border bg-spatio-surface border-spatio-border text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 transition-all flex items-center gap-1.5 shrink-0 active:scale-95 cursor-pointer"
             >
               <span>🗺️</span>

@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { useAppStore } from '../../store/useAppStore'
 import type { MapWidgetConfig } from '../../store/useAppStore'
-import { Map, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react'
-import { fitToScope, getMap } from '../../map/mapController'
+import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ensureGeoLevelLoaded, fitToScopeObject, getMap, updateBaseMapVisibility } from '../../map/mapController'
+import { getEffectiveLabelLevels, type LabelLevel } from '../../utils/labelHelpers'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
@@ -57,10 +58,26 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
     mapLabelSource, setMapLabelSource,
     mapLabelLimit, setMapLabelLimit,
     mapLabelThreshold, setMapLabelThreshold,
-    mapLabelNameLevel, setMapLabelNameLevel,
+    mapLabelNameLevel,
+    mapLabelLevels, setMapLabelLevels, toggleMapLabelLevel,
+    adminLevel,
     globalLabelStyle, updateGlobalLabelStyle,
     showLocationPrefix, setShowLocationPrefix,
+    showBaseMap, setShowBaseMap,
+    canvasSettings, setCanvasSettings,
   } = useAppStore()
+
+  const effectiveLabelLevels = getEffectiveLabelLevels(mapLabelLevels, mapLabelNameLevel, adminLevel)
+  const isTransparentBg = Boolean(canvasSettings.transparentBg)
+
+  const handleToggleLabelLevel = (lvl: LabelLevel) => {
+    const willAdd = !effectiveLabelLevels.includes(lvl)
+    if (willAdd) {
+      if (lvl === 'district') void ensureGeoLevelLoaded('district')
+      if (lvl === 'subdistrict') void ensureGeoLevelLoaded('subdistrict')
+    }
+    toggleMapLabelLevel(lvl)
+  }
 
   const config = (widgetConfigs[widgetId] ?? {}) as MapWidgetConfig
   const setC = (patch: Partial<MapWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
@@ -69,9 +86,9 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
     const scope = useAppStore.getState().scope
     const map = getMap()
     if (map) {
-      map.invalidateSize()
+      map.invalidateSize({ animate: false })
       setTimeout(() => {
-        fitToScope(scope.province, scope.district, scope.subdistrict, scope.region)
+        fitToScopeObject(scope, { padding: [20, 20], duration: 0.6 })
       }, 100)
     }
   }
@@ -110,6 +127,51 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
           </label>
         </div>
 
+        {/* Base Map Visibility */}
+        <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
+          <div className="space-y-0.5 pr-2">
+            <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🗺️ แสดงแผนที่พื้นหลัง (Base Map)' : '🗺️ Show Base Map'}</span>
+            <span className="text-[8px] text-slate-500 block">{isTh ? 'ปิดเพื่อแสดงเฉพาะขอบเขตและข้อมูลบนพื้นหลังเปล่า' : 'Hide tile map to show boundaries and data cleanly'}</span>
+          </div>
+          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={showBaseMap}
+              onChange={e => {
+                const next = e.target.checked
+                setShowBaseMap(next)
+                updateBaseMapVisibility(next)
+              }}
+              className="sr-only peer"
+            />
+            <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+          </label>
+        </div>
+
+        {/* Transparent Canvas Background */}
+        <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
+          <div className="space-y-0.5 pr-2">
+            <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🪟 โหมดพื้นหลังโปร่งใส' : '🪟 Transparent Background'}</span>
+            <span className="text-[8px] text-slate-500 block">{isTh ? 'ซ่อนพื้นหลังกระดาน/แผนที่เพื่อส่งออก PNG/WebM โปร่งใส' : 'Transparent canvas preview for PNG & WebM alpha export'}</span>
+          </div>
+          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={isTransparentBg}
+              onChange={e => {
+                const next = e.target.checked
+                setCanvasSettings({ transparentBg: next })
+                if (next) {
+                  setShowBaseMap(false)
+                  updateBaseMapVisibility(false)
+                }
+              }}
+              className="sr-only peer"
+            />
+            <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-teal-500 peer-checked:after:bg-white" />
+          </label>
+        </div>
+
         {/* Auto Fit Scope Viewport */}
         <div className="space-y-1.5 pt-1">
           <label className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🎯 ซูมกึ่งกลางพื้นที่วิเคราะห์' : '🎯 Center Map on Scope'}</label>
@@ -140,15 +202,54 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
         {/* Label font size */}
         {mapLabelSource !== 'none' && (
           <>
-            {/* Label Name Level Override */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ระดับชื่อพื้นที่บนป้าย' : 'Label Name Level'}</label>
-              <select value={mapLabelNameLevel} onChange={e => setMapLabelNameLevel(e.target.value as any)}
-                className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1 text-[10px] cursor-pointer focus:outline-none">
-                <option value="default">{isTh ? 'ตามระดับแผนที่ (Default)' : 'Map Level (Default)'}</option>
-                <option value="district">{isTh ? 'ระดับอำเภอ (District)' : 'District Level'}</option>
-                <option value="province">{isTh ? 'ระดับจังหวัด (Province)' : 'Province Level'}</option>
-              </select>
+            {/* Multi-Level Name Selector */}
+            <div className="space-y-1.5 pb-1">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-semibold text-slate-400">
+                  {isTh ? 'ระดับชื่อพื้นที่ (เลือกได้หลายระดับ)' : 'Label Levels (Multi-select)'}
+                </label>
+                {mapLabelLevels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMapLabelLevels([])}
+                    className="text-[9px] text-blue-400 hover:underline cursor-pointer"
+                  >
+                    {isTh ? 'รีเซ็ต (1 ระดับ)' : 'Reset (Default)'}
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  { key: 'region', th: 'เขตสุขภาพ', en: 'Health Region' },
+                  { key: 'province', th: 'จังหวัด', en: 'Province' },
+                  { key: 'district', th: 'อำเภอ / เขต', en: 'District' },
+                  { key: 'subdistrict', th: 'ตำบล / แขวง', en: 'Subdistrict' },
+                ] as const).map(opt => {
+                  const active = effectiveLabelLevels.includes(opt.key)
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => handleToggleLabelLevel(opt.key)}
+                      className={`px-2 py-1 rounded text-[10px] font-bold border text-left transition-colors cursor-pointer flex items-center justify-between ${
+                        active
+                          ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      <span>{isTh ? opt.th : opt.en}</span>
+                      <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-blue-400' : 'bg-slate-700'}`} />
+                    </button>
+                  )
+                })}
+              </div>
+              {effectiveLabelLevels.length > 1 && (
+                <p className="text-[8.5px] text-slate-400 leading-snug">
+                  {isTh
+                    ? 'ระดับบนแสดงชื่อครบทุกพื้นที่ • ระดับล่างแสดงค่าและกรองตามเงื่อนไข'
+                    : 'Upper levels show all names • Deepest level applies values & filter'}
+                </p>
+              )}
             </div>
             {/* Label Density Limit */}
             <div className="space-y-1">

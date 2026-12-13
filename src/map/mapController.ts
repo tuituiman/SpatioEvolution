@@ -4,9 +4,10 @@
  */
 import L from 'leaflet'
 import { registry } from '../data/registry'
-import type { AdminLevel } from '../store/useAppStore'
+import type { AdminLevel, AppState } from '../store/useAppStore'
 import { useAppStore } from '../store/useAppStore'
 import { locationResolver } from '../data/locationResolver'
+import { getActiveScopeItems } from '../utils/scopeHelpers'
 
 // ──────────────────────────────────────────
 // Constants
@@ -238,10 +239,12 @@ export function fitToScope(
   province = 'all',
   district = 'all',
   subdistrict = 'all',
-  region = 'all'
+  region = 'all',
+  options?: L.FitBoundsOptions
 ): void {
   const map = _map
   if (!map) return
+  const fitOpts: L.FitBoundsOptions = { padding: [40, 40], duration: 1.0, ...options }
 
   // 1. Zoom to subdistrict
   if (province !== 'all' && district !== 'all' && subdistrict && subdistrict !== 'all') {
@@ -249,7 +252,7 @@ export function fitToScope(
       if (map !== _map) return
       const bounds = computeSubdistrictBounds(province, district, subdistrict)
       if (bounds) {
-        map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
+        map.flyToBounds(bounds, fitOpts)
       }
     })
     return
@@ -261,7 +264,7 @@ export function fitToScope(
       if (map !== _map) return
       const bounds = computeDistrictBounds(province, district)
       if (bounds) {
-        map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
+        map.flyToBounds(bounds, fitOpts)
       }
     })
     return
@@ -273,7 +276,7 @@ export function fitToScope(
       if (map !== _map) return
       const bounds = computeProvinceBounds(province)
       if (bounds) {
-        map.flyToBounds(bounds, { padding: [40, 40], duration: 1.0 })
+        map.flyToBounds(bounds, fitOpts)
       }
     })
     return
@@ -285,14 +288,45 @@ export function fitToScope(
       if (map !== _map) return
       const zone = HEALTH_ZONES.find(z => z.id === Number(region))
       if (zone && zone.bounds) {
-        map.flyToBounds(zone.bounds as L.LatLngBoundsExpression, { padding: [40, 40], duration: 1.0 })
+        map.flyToBounds(zone.bounds as L.LatLngBoundsExpression, fitOpts)
       }
     })
     return
   }
 
   // 5. Zoom to whole country (fitBounds to Thailand coordinates instead of fixed zoom level)
-  map.flyToBounds([[5.61, 97.34], [20.46, 105.63]], { padding: [40, 40], duration: 1.0 })
+  map.flyToBounds([[5.61, 97.34], [20.46, 105.63]], fitOpts)
+}
+
+/** ย้ายแผนที่ครอบคลุมทุกพื้นที่ใน Multi-Area Scope (Union Bounding Box) */
+export function fitToScopeObject(scope: AppState['scope'], options?: L.FitBoundsOptions): void {
+  const map = _map
+  if (!map) return
+  const fitOpts: L.FitBoundsOptions = { padding: [40, 40], duration: 1.0, ...options }
+  const items = getActiveScopeItems(scope)
+  if (items.length === 0) {
+    fitToScope('all', 'all', 'all', 'all', fitOpts)
+    return
+  }
+  if (items.length === 1) {
+    const only = items[0]
+    fitToScope(only.province, only.district, only.subdistrict, only.region, fitOpts)
+    return
+  }
+
+  const loadTasks: Promise<void>[] = []
+  if (items.some(i => i.province !== 'all' || i.region !== 'all')) loadTasks.push(ensureGeoLevelLoaded('province'))
+  if (items.some(i => i.district !== 'all')) loadTasks.push(ensureGeoLevelLoaded('district'))
+  if (items.some(i => i.subdistrict && i.subdistrict !== 'all')) loadTasks.push(ensureGeoLevelLoaded('subdistrict'))
+
+  Promise.all([...loadTasks, import('../data/healthZones')]).then((results) => {
+    if (map !== _map) return
+    const { computeMultiScopeBounds } = results[results.length - 1] as typeof import('../data/healthZones')
+    const bounds = computeMultiScopeBounds(items)
+    if (bounds) {
+      map.flyToBounds(bounds, fitOpts)
+    }
+  })
 }
 
 export function getNextStartValue(v: number): number {
@@ -326,6 +360,39 @@ export function getDecimalPlaces(v: number): number {
     if (exp < 0) return decimals - exp
   }
   return str.length - dotIdx - 1
+}
+
+/** Format class intervals from breaks without inverted or redundant X-X labels */
+export function buildLegendBands(
+  breaks: number[],
+  breaksStart: number,
+  paletteColors: string[]
+): Array<{ color: string; label: string }> {
+  if (breaks.length === 0 || paletteColors.length === 0) return []
+  const allValues: number[] = []
+  const starts = breaks.map((b, i) => {
+    const rawStart = i === 0 ? Math.min(breaksStart, b) : getNextStartValue(breaks[i - 1])
+    const startVal = Math.min(rawStart, b)
+    allValues.push(startVal, b)
+    return startVal
+  })
+  const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
+  const fmt = (v: number) =>
+    v.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })
+
+  const bands = breaks.map((b, i) => {
+    const startVal = starts[i]
+    return {
+      color: paletteColors[i] ?? paletteColors[paletteColors.length - 1],
+      label: startVal === b ? fmt(b) : `${fmt(startVal)}–${fmt(b)}`,
+    }
+  })
+
+  bands.push({
+    color: paletteColors[breaks.length] ?? paletteColors[paletteColors.length - 1],
+    label: `>${fmt(breaks[breaks.length - 1])}`,
+  })
+  return bands
 }
 
 export function calcBreaks(values: number[], numClasses: number = 5): number[] {

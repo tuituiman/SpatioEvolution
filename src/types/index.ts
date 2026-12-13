@@ -13,11 +13,21 @@ export interface DataKeys {
   color: string
 }
 
+export interface ScopeItem {
+  id: string
+  region: string      // 'all' | '1'-'13'
+  province: string    // 'all' | ชื่อจังหวัด
+  district: string    // 'all' | ชื่ออำเภอ
+  subdistrict: string // 'all' | ชื่อตำบล
+  color: string
+}
+
 export interface Scope {
   region: string      // 'all' | '1'-'13'
   province: string    // 'all' | ชื่อจังหวัด
   district: string    // 'all' | ชื่ออำเภอ
   subdistrict: string  // 'all' | ชื่อตำบล
+  areas?: ScopeItem[]
 }
 
 // Dictionary structure

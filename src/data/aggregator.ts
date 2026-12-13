@@ -5,7 +5,8 @@ import { locationResolver } from './locationResolver'
 import { parseDate, toDateKey, getPeriodLabel, generatePeriods, parseWideTimeHeader, isValidWideTimeHeader, getFullYearCE, createDateCE, type DateMode, type PeriodBucket } from './dateParser'
 import { isExplicitCssColor } from '../map/pointShapes'
 import { useAppStore } from '../store/useAppStore'
-import { type DateDictionary } from '../types'
+import { type DateDictionary, type Scope, type ScopeItem } from '../types'
+import { getActiveScopeItems, scopeItemToScope } from '../utils/scopeHelpers'
 
 export const STATIC_KEY = '__static__'
 
@@ -612,7 +613,7 @@ export function calculateGlobalStats(
   dictionary: DateDictionary,
   periods: PeriodBucket[],
   level: 'province' | 'district' | 'subdistrict',
-  scope: { region: string; province: string; district: string; subdistrict?: string },
+  scope: Scope | { region: string; province: string; district: string; subdistrict?: string; areas?: ScopeItem[] },
   isCumulative: boolean,
   geoMode?: 'admin' | 'coordinate',
   rawRows?: any[],
@@ -794,42 +795,62 @@ export function calculateGlobalStats(
     }
   }
 
-  // เตรียม Scope Filter เพื่อความเร็ว
-  let scopePCodes: Set<string> | null = null
-  let scopeACode: string | null = null
-  let scopeTCode: string | null = null
-
   // สร้างดัชนีระบุรหัสจังหวัดแบบ Static เพื่อความเสถียร 100% ป้องกันจังหวัดหายหาก Resolver ยังโหลดไม่เสร็จ!
   const nameToCode = new Map<string, string>()
   Object.entries(PROVINCE_CODE_MAP).forEach(([code, name]) => {
     nameToCode.set(cleanName(name), code)
   })
 
+  interface AggScopeRule {
+    pCodes: Set<string>
+    aCode: string | null
+    tCode: string | null
+  }
+
+  const fullScope: Scope = {
+    region: scope.region,
+    province: scope.province,
+    district: scope.district,
+    subdistrict: scope.subdistrict ?? 'all',
+    areas: scope.areas,
+  }
+  const activeItems = getActiveScopeItems(fullScope)
+  let scopeRules: AggScopeRule[] | null = null
   let scopeUnresolved = false
-  if (scope.province !== 'all') {
-    const cleanedProv = cleanName(scope.province)
-    const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(scope.province, '', '')?.pCode
-    if (pCode) {
-      scopePCodes = new Set([pCode])
-      if (scope.district !== 'all') {
-        scopeACode = locationResolver.resolve(scope.province, scope.district, '')?.aCode || null
-        if (!scopeACode) {
-          scopeUnresolved = true
-        } else if (scope.subdistrict && scope.subdistrict !== 'all') {
-          scopeTCode = locationResolver.resolve(scope.province, scope.district, scope.subdistrict)?.tCode || null
-          if (!scopeTCode) scopeUnresolved = true
+
+  if (activeItems.length > 0) {
+    const compiled: AggScopeRule[] = []
+    for (const item of activeItems) {
+      if (item.province !== 'all') {
+        const cleanedProv = cleanName(item.province)
+        const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
+        if (!pCode) continue
+
+        let aCode: string | null = null
+        let tCode: string | null = null
+        if (item.district !== 'all') {
+          aCode = locationResolver.resolve(item.province, item.district, '')?.aCode || null
+          if (!aCode) continue
+          if (item.subdistrict && item.subdistrict !== 'all') {
+            tCode = locationResolver.resolve(item.province, item.district, item.subdistrict)?.tCode || null
+            if (!tCode) continue
+          }
         }
+        compiled.push({ pCodes: new Set([pCode]), aCode, tCode })
+      } else if (item.region !== 'all') {
+        const list = getProvincesInZone(Number(item.region))
+        const codes = list.map(n => {
+          const cleaned = cleanName(n)
+          return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
+        }).filter(Boolean) as string[]
+        if (codes.length === 0) continue
+        compiled.push({ pCodes: new Set(codes), aCode: null, tCode: null })
       }
-    } else {
+    }
+    scopeRules = compiled
+    if (compiled.length === 0) {
       scopeUnresolved = true
     }
-  } else if (scope.region !== 'all') {
-    const list = getProvincesInZone(Number(scope.region))
-    const codes = list.map(n => {
-      const cleaned = cleanName(n)
-      return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
-    }).filter(Boolean) as string[]
-    scopePCodes = new Set(codes)
   }
 
   if (scopeUnresolved) {
@@ -841,12 +862,12 @@ export function calculateGlobalStats(
 
   const language = useAppStore.getState().language
 
-  // วนลูปตามข้อมูลที่มี (Dictionary) แทนการวนลูปพื้นที่ทั้งหมด
+  // วนลูปตามข้อมูลที่มี (Dictionary) แทนการวนลูปพื้นที่ทั้งหมด (รองรับ union หลายพื้นที่แบบไม่นับซ้ำ)
   const processSlice = (slice: any, dateLabel: string) => {
     if (!slice) return
     for (const [pCode, pData] of Object.entries(slice)) {
       if (pCode === '99') continue
-      if (scopePCodes && !scopePCodes.has(pCode)) continue
+      if (scopeRules && !scopeRules.some(r => r.pCodes.has(pCode))) continue
       const pd = pData as any
       const pRes = locationResolver.getByCode(pCode)
       const pName = pRes?.pName || pCode
@@ -866,7 +887,7 @@ export function calculateGlobalStats(
       }
 
       for (const [aCode, aData] of Object.entries(pd.districts)) {
-        if (scopeACode && aCode !== scopeACode) continue
+        if (scopeRules && !scopeRules.some(r => r.pCodes.has(pCode) && (!r.aCode || r.aCode === aCode))) continue
         const ad = aData as any
         const aRes = locationResolver.getByCode(aCode)
         const aName = aRes?.aName || aCode
@@ -887,7 +908,7 @@ export function calculateGlobalStats(
         }
 
         for (const [tCode, v] of Object.entries(ad.subdistricts)) {
-          if (scopeTCode && tCode !== scopeTCode) continue
+          if (scopeRules && !scopeRules.some(r => r.pCodes.has(pCode) && (!r.aCode || r.aCode === aCode) && (!r.tCode || r.tCode === tCode))) continue
           const val = v as number
           if (val > 0) {
             const tRes = locationResolver.getByCode(tCode)
@@ -942,4 +963,37 @@ function calcQuantile(sorted: number[], q: number): number {
   return sorted[base + 1] !== undefined
     ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
     : sorted[base]
+}
+
+/** 5.5 คำนวณสรุปยอดรวม/ค่าสูงสุดแยกรายพื้นที่ สำหรับโหมด Multi-Area Comparison */
+export function calculatePerAreaSummaries(
+  dictionary: DateDictionary,
+  periods: PeriodBucket[],
+  level: 'province' | 'district' | 'subdistrict',
+  items: ScopeItem[],
+  isCumulative: boolean,
+  geoMode?: 'admin' | 'coordinate',
+  rawRows?: any[],
+  dataKeys?: any,
+  groupingMode?: DateMode
+): Array<{ item: ScopeItem; sum: number; max: number; peakDate: string }> {
+  return items.map(item => {
+    const res = calculateGlobalStats(
+      dictionary,
+      periods,
+      level,
+      scopeItemToScope(item),
+      isCumulative,
+      geoMode,
+      rawRows,
+      dataKeys,
+      groupingMode
+    )
+    return {
+      item,
+      sum: res.sum,
+      max: res.max,
+      peakDate: res.peak.date,
+    }
+  })
 }
