@@ -44,7 +44,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       <div className="spatio-card w-full max-w-md border border-spatio-border p-6 space-y-5 bg-spatio-surface shadow-2xl relative text-spatio-text">
         <button
           onClick={() => setIsExportOpen(false)}
-          className="absolute top-4 right-4 text-spatio-muted hover:text-spatio-text transition-colors p-1 rounded-lg bg-spatio-surface-alt hover:bg-spatio-border cursor-pointer"
+          disabled={isExporting}
+          className="absolute top-4 right-4 text-spatio-muted hover:text-spatio-text transition-colors p-1 rounded-lg bg-spatio-surface-alt hover:bg-spatio-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <X size={14} />
         </button>
@@ -139,7 +140,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </label>
             <div className="space-y-2">
               <label
-                onClick={() => setExportLayoutFormat('wide')}
                 className={clsx(
                   'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all',
                   exportLayoutFormat === 'wide' 
@@ -163,7 +163,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </label>
 
               <label
-                onClick={() => setExportLayoutFormat('long')}
                 className={clsx(
                   'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all',
                   exportLayoutFormat === 'long' 
@@ -192,14 +191,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <div className="flex gap-3 pt-3 border-t border-spatio-border text-xs">
           <button
             onClick={() => setIsExportOpen(false)}
-            className="flex-1 py-2.5 rounded-lg border border-spatio-border text-spatio-muted hover:text-spatio-text transition-colors bg-spatio-surface cursor-pointer"
+            disabled={isExporting}
+            className="flex-1 py-2.5 rounded-lg border border-spatio-border text-spatio-muted hover:text-spatio-text transition-colors bg-spatio-surface cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {t('ex_cancel')}
           </button>
           <button
             onClick={handleExportLineListing}
             disabled={isExporting}
-            className="flex-1 py-2.5 rounded-lg font-bold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all shadow-indigo-950/30 cursor-pointer"
+            className="flex-1 py-2.5 rounded-lg font-bold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all shadow-indigo-950/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isExporting ? (
               <>

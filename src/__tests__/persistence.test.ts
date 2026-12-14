@@ -23,7 +23,7 @@ vi.mock('../data/db', () => ({
   },
 }))
 
-import { saveDataset, loadAllDatasets, deleteDataset, saveUIState, loadUIState } from '../data/persistence'
+import { saveDataset, loadAllDatasets, saveUIState, loadUIState } from '../data/persistence'
 import { db } from '../data/db'
 
 describe('saveDataset', () => {

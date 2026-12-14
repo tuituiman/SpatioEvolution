@@ -1,12 +1,11 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useMemo, useRef, useEffect, useCallback, useId, memo } from 'react'
 import { flushSync } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
-import { useAppStore } from '../store/useAppStore'
-import type { ChartWidgetConfig } from '../store/useAppStore'
+import { useAppStore, type ChartWidgetConfig } from '../store/useAppStore'
 import { ZoomIn, ZoomOut, Maximize2, Trash2 } from 'lucide-react'
 import { getScopeFilters } from '../map/layerUtils'
 import { isPointInScope } from '../data/healthZones'
-import { getActiveScopeItems, scopeItemToScope, formatScopeItemLabel } from '../utils/scopeHelpers'
+import { formatScopeItemLabel, resolveChartAreas, scopeItemToScope } from '../utils/scopeHelpers'
 import type { Scope, DateDictionary } from '../types'
 import { registry } from '../data/registry'
 import { parseDate, toDateKey } from '../data/dateParser'
@@ -18,8 +17,11 @@ const MONTHS_SHORT_TH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', '
 const MONTHS_FULL_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const MONTHS_SHORT_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidgetConfig }> = ({ isExportPreview = false, config }) => {
-  const { t, language } = useTranslation()
+export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidgetConfig; widgetId?: string }> = memo(({ isExportPreview = false, config, widgetId: _widgetId }) => {
+  void _widgetId
+  const rawUid = useId()
+  const gradUid = rawUid.replace(/:/g, '')
+  const { language } = useTranslation()
   const [geoTick, setGeoTick] = useState(0)
   useEffect(() => {
     const onGeoLoad = () => setGeoTick(v => v + 1)
@@ -29,7 +31,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
     }
   }, [])
-  const padding = isExportPreview ? 25 : 40
   // Resolved config values (with defaults)
   const barColor = config?.barColor ?? '#4f46e5'
   const barActiveColor = config?.barActiveColor ?? '#a855f7'
@@ -37,6 +38,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const showGrid = config?.showGrid ?? true
   const showMaxMarker = config?.showMaxMarker ?? true
   const showNowMarker = config?.showNowMarker ?? true
+  const maxLabelFormat = config?.maxLabelFormat ?? 'label'
+  const legendPosition = config?.legendPosition ?? 'top'
+  const legendAlign = config?.legendAlign ?? 'left'
 
   const {
     periods,
@@ -62,7 +66,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     cropChartToRange,
     setCropChartToRange,
     epiCompareMode,
-    setEpiCompareMode
+    setEpiCompareMode,
+    canvasScopeSig,
   } = useAppStore(useShallow(s => ({
     periods: s.periods,
     dictionary: s.dictionary,
@@ -88,6 +93,15 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     setCropChartToRange: s.setCropChartToRange,
     epiCompareMode: s.epiCompareMode,
     setEpiCompareMode: s.setEpiCompareMode,
+    canvasScopeSig: isExportPreview
+      ? s.canvasWidgets
+          .filter(w => w.type === 'map')
+          .map(w => {
+            const c = s.widgetConfigs[w.id] as { customScope?: Scope | null } | undefined
+            return `${w.id}:${JSON.stringify(c?.customScope ?? null)}`
+          })
+          .join(';')
+      : '',
   })))
 
   const effectiveEpiCurveMode = config?.cumulativeMode ?? epiCurveMode
@@ -96,7 +110,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     : (isCumulative && effectiveEpiCurveMode === 'cumulative' ? 'Cumulative Cases' : 'Cases')
   const yAxisLabel = config?.yAxisLabel ?? defaultYAxisLabel
   const xAxisLabel = config?.xAxisLabel ?? ''
-  const chartType = config?.chartType ?? 'bar'
   const axisFontSize = config?.fontSize ?? 9
 
 
@@ -111,10 +124,19 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return idx === -1 ? periods.length - 1 : idx
   }, [periods, timelineEndKey])
 
-  const isSystemDark =
+  const [isSystemDark, setIsSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (e: MediaQueryListEvent) => setIsSystemDark(e.matches)
+    setIsSystemDark(mql.matches)
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
   const isDark = isExportPreview
     ? canvasSettings.theme === 'dark'
     : theme === 'dark' || (theme === 'system' && isSystemDark)
@@ -134,6 +156,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   }
 
   const [zoom, setZoom] = useState<number>(1.0)
+  const [explorerChartOverride, setExplorerChartOverride] = useState<'line' | 'bar' | null>(null)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
   const [containerWidth, setContainerWidth] = useState<number>(600)
   const [containerHeight, setContainerHeight] = useState<number>(260)
   const [tooltip, setTooltip] = useState<{
@@ -157,9 +181,16 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const paddingBottomConfig = config?.paddingBottom ?? 80
   const paddingTopConfig = config?.paddingTop ?? 35
 
+  const rawPaddingBottom = isExportPreview ? Math.max(44, paddingBottomConfig - 24) : paddingBottomConfig
+  const rawPaddingTop = isExportPreview ? Math.max(20, paddingTopConfig - 12) : paddingTopConfig
+  const availH = Math.max(70, containerHeight)
   const paddingLeft = isExportPreview ? Math.max(40, paddingLeftConfig - 10) : paddingLeftConfig
-  const paddingBottom = isExportPreview ? Math.max(50, paddingBottomConfig - 15) : paddingBottomConfig
-  const paddingTop = isExportPreview ? Math.max(25, paddingTopConfig - 10) : paddingTopConfig
+  const paddingBottom = isExportPreview
+    ? Math.min(rawPaddingBottom, Math.max(34, Math.floor(availH * 0.42)))
+    : rawPaddingBottom
+  const paddingTop = isExportPreview
+    ? Math.min(rawPaddingTop, Math.max(16, Math.floor(availH * 0.2)))
+    : rawPaddingTop
   const paddingRight = isExportPreview ? 20 : 30
 
   const paddingLeftRef = useRef(paddingLeft)
@@ -178,9 +209,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     const el = scrollWrapperRef.current
     if (!el) return
 
-    // Set initial width
-    setContainerWidth(el.clientWidth)
-    setContainerHeight(el.clientHeight)
+    // Set initial content-box dimensions (subtract p-2 = 16px)
+    setContainerWidth(Math.max(80, el.clientWidth - 16))
+    setContainerHeight(Math.max(60, el.clientHeight - 16))
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -215,6 +246,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         const oldZoom = zoomRef.current
         const scaleFactor = e.deltaY < 0 ? 0.08 : -0.08
         const newZoom = Math.max(0.5, Math.min(10.0, oldZoom + scaleFactor))
+        if (newZoom === oldZoom) return
 
         // Force synchronous DOM render so that clientWidth and scrollable area update immediately
         flushSync(() => {
@@ -240,26 +272,82 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     }
   }, [hasPeriods])
 
-  // 1.5 Pre-compute parsed lat/lng & combined scope membership per row
-  const activeAreas = useMemo(() => getActiveScopeItems(scope), [scope])
-  const isMultiCompare = activeAreas.length > 1 && epiCompareMode === 'compare'
-
-  const parsedRowCoords = useMemo(() => {
-    if (geoMode !== 'coordinate' || rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) {
-      return []
-    }
-    return rawRows.map((row) => {
-      const lat = parseFloat(String(row[dataKeys.lat] || '').trim())
-      const lng = parseFloat(String(row[dataKeys.lng] || '').trim())
-      return isNaN(lat) || isNaN(lng) ? null : { lat, lng }
+  // 1.5 Pre-compute active areas & union scope for this chart (supports auto-canvas, linked-map, custom-areas, global)
+  const { areas: activeAreas, combinedScope: effectiveChartScope, autoMulti: hasMultiMapAreas } = useMemo(() => {
+    void canvasScopeSig
+    const { canvasWidgets, widgetConfigs } = useAppStore.getState()
+    return resolveChartAreas({
+      dataSourceMode: config?.dataSourceMode,
+      linkedMapId: config?.linkedMapId,
+      customAreas: config?.customAreas,
+      globalScope: scope,
+      canvasWidgets,
+      widgetConfigs,
+      isExportPreview,
     })
-  }, [rawRows, dataKeys.lat, dataKeys.lng, geoMode])
+  }, [config?.dataSourceMode, config?.linkedMapId, config?.customAreas, scope, canvasScopeSig, isExportPreview])
+
+  const isMultiCompare =
+    config?.compareMode === 'combined'
+      ? false
+      : config?.compareMode === 'compare'
+        ? activeAreas.length > 1
+        : activeAreas.length > 1 && (epiCompareMode === 'compare' || hasMultiMapAreas)
+
+  const chartType = isExportPreview
+    ? (config?.chartType ?? (isMultiCompare ? 'line' : 'bar'))
+    : (explorerChartOverride ?? (isMultiCompare ? 'line' : 'bar'))
+
+  const rangeStart = Math.min(startIdx, endIdx)
+  const rangeEnd = Math.max(startIdx, endIdx)
+
+  const parsedCoordEvents = useMemo(() => {
+    if (geoMode !== 'coordinate' || rawRows.length === 0 || !dataKeys.lat || !dataKeys.lng) {
+      return null
+    }
+    const hasDateCol = !!dataKeys.date
+    const hasValCol = !!dataKeys.value
+    const isStatic = periods.length === 1 && periods[0]?.key === '__static__'
+    const isWide = !hasDateCol && !isStatic
+
+    return rawRows.map((row) => {
+      const lat = parseFloat(String(row[dataKeys.lat] ?? '').trim())
+      const lng = parseFloat(String(row[dataKeys.lng] ?? '').trim())
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+
+      if (isWide) {
+        const wideVals: Array<{ key: string; val: number }> = []
+        for (let i = 0; i < periods.length; i++) {
+          const pk = periods[i].key
+          const rawVal = row[pk]
+          if (rawVal === undefined || rawVal === null || rawVal === '') continue
+          const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
+          if (!isNaN(parsed) && parsed > 0) wideVals.push({ key: pk, val: parsed })
+        }
+        return { lat, lng, isWide: true as const, wideVals }
+      }
+
+      let periodKey = '__static__'
+      if (hasDateCol) {
+        const parsedDate = parseDate(row[dataKeys.date] as string | number | Date | null | undefined)
+        if (!parsedDate || isNaN(parsedDate.getTime())) return null
+        periodKey = toDateKey(parsedDate, groupingMode)
+      }
+      let weight = 1
+      if (hasValCol) {
+        const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
+        weight = isNaN(parsed) ? 0 : parsed
+      }
+      if (weight <= 0) return null
+      return { lat, lng, isWide: false as const, periodKey, weight }
+    })
+  }, [rawRows, dataKeys.lat, dataKeys.lng, dataKeys.date, dataKeys.value, geoMode, periods, groupingMode])
 
   const rowInScope = useMemo(() => {
     void geoTick
-    if (parsedRowCoords.length === 0) return []
-    return parsedRowCoords.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, scope) : false))
-  }, [parsedRowCoords, scope, geoTick])
+    if (!parsedCoordEvents || parsedCoordEvents.length === 0) return []
+    return parsedCoordEvents.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, effectiveChartScope) : false))
+  }, [parsedCoordEvents, effectiveChartScope, geoTick])
 
   const computeSeriesForScope = useCallback((
     targetScope: Scope,
@@ -269,12 +357,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     const values: number[] = []
     const keys: string[] = []
 
-    if (geoMode === 'coordinate' && rawRows.length > 0 && dataKeys.lat && dataKeys.lng) {
-      const hasDateCol = !!dataKeys.date
-      const hasValCol = !!dataKeys.value
-      const isStatic = periods.length === 1 && periods[0]?.key === '__static__'
-      const isWide = !hasDateCol && !isStatic
-
+    if (geoMode === 'coordinate' && parsedCoordEvents && parsedCoordEvents.length > 0) {
       const periodCounts = new Map<string, number>()
       periods.forEach(p => {
         labels.push(p.label)
@@ -282,37 +365,19 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         periodCounts.set(p.key, 0)
       })
 
-      rawRows.forEach((row: Record<string, unknown>, idx: number) => {
-        if (!targetRowInScope[idx]) return
-
-        if (isWide) {
-          periods.forEach(p => {
-            const rawVal = row[p.key]
-            if (rawVal === undefined || rawVal === null || rawVal === '') return
-            const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
-            if (!isNaN(parsed) && parsed > 0) {
-              periodCounts.set(p.key, (periodCounts.get(p.key) || 0) + parsed)
-            }
-          })
-          return
+      for (let idx = 0; idx < parsedCoordEvents.length; idx++) {
+        if (!targetRowInScope[idx]) continue
+        const ev = parsedCoordEvents[idx]
+        if (!ev) continue
+        if (ev.isWide) {
+          for (let j = 0; j < ev.wideVals.length; j++) {
+            const { key, val } = ev.wideVals[j]
+            periodCounts.set(key, (periodCounts.get(key) || 0) + val)
+          }
+        } else {
+          periodCounts.set(ev.periodKey, (periodCounts.get(ev.periodKey) || 0) + ev.weight)
         }
-
-        let periodKey = '__static__'
-        if (hasDateCol) {
-          const parsedDate = parseDate(row[dataKeys.date] as string | number | Date | null | undefined)
-          if (!parsedDate || isNaN(parsedDate.getTime())) return
-          periodKey = toDateKey(parsedDate, groupingMode)
-        }
-
-        let weight = 1
-        if (hasValCol) {
-          const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
-          weight = isNaN(parsed) ? 0 : parsed
-        }
-        if (weight <= 0) return
-
-        periodCounts.set(periodKey, (periodCounts.get(periodKey) || 0) + weight)
-      })
+      }
 
       periods.forEach(p => {
         values.push(periodCounts.get(p.key) || 0)
@@ -402,14 +467,17 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       keysToUse = keys.slice(validStart, validEnd + 1)
     }
 
-    const maxVal = Math.max(1, ...valuesToUse)
+    let maxVal = 1
+    for (let i = 0; i < valuesToUse.length; i++) {
+      if (valuesToUse[i] > maxVal) maxVal = valuesToUse[i]
+    }
     return { labels: labelsToUse, values: valuesToUse, keys: keysToUse, maxVal }
-  }, [periods, dictionary, geoMode, rawRows, dataKeys, groupingMode, adminLevel, isCumulative, effectiveEpiCurveMode, cropChartToRange, timelineStartKey, timelineEndKey])
+  }, [periods, dictionary, geoMode, parsedCoordEvents, adminLevel, isCumulative, effectiveEpiCurveMode, cropChartToRange, timelineStartKey, timelineEndKey])
 
-  // 2. Prepare data (Combined / Single)
+  // 2. Prepare data (Combined / Single for effectiveChartScope)
   const chartData = useMemo(
-    () => computeSeriesForScope(scope, rowInScope),
-    [computeSeriesForScope, scope, rowInScope]
+    () => computeSeriesForScope(effectiveChartScope, rowInScope),
+    [computeSeriesForScope, effectiveChartScope, rowInScope]
   )
 
   // 2.5 Prepare multi-line series when Compare mode is active with >1 area
@@ -418,18 +486,18 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     if (!isMultiCompare) return []
     return activeAreas.map((area) => {
       const targetScope = scopeItemToScope(area)
-      const areaRowFlags = geoMode === 'coordinate' && parsedRowCoords.length > 0
-        ? parsedRowCoords.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, targetScope) : false))
+      const areaRowFlags = geoMode === 'coordinate' && parsedCoordEvents && parsedCoordEvents.length > 0
+        ? parsedCoordEvents.map((pt) => (pt ? isPointInScope(pt.lat, pt.lng, targetScope) : false))
         : []
       const series = computeSeriesForScope(targetScope, areaRowFlags)
       return {
         id: area.id,
         label: formatScopeItemLabel(area, language),
-        color: area.color,
+        color: config?.seriesColors?.[area.id] || area.color,
         values: series.values,
       }
     })
-  }, [isMultiCompare, activeAreas, geoMode, parsedRowCoords, computeSeriesForScope, language, geoTick])
+  }, [isMultiCompare, activeAreas, geoMode, parsedCoordEvents, computeSeriesForScope, language, geoTick, config?.seriesColors])
 
   const effectiveMaxVal = useMemo(() => {
     if (!isMultiCompare || compareSeriesData.length === 0) return chartData.maxVal
@@ -451,7 +519,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     Math.max(containerWidth, 100) * activeZoom - paddingLeft - paddingRight,
     isExportPreview ? 0 : chartData.labels.length * minBarSpace
   )
-  const chartH = Math.max(40, Math.max(containerHeight, 100) - paddingTop - paddingBottom)
+  const chartH = isExportPreview
+    ? Math.max(24, availH - paddingTop - paddingBottom)
+    : Math.max(40, Math.max(containerHeight, 100) - paddingTop - paddingBottom)
   const width = chartW + paddingLeft + paddingRight
   const height = chartH + paddingTop + paddingBottom
 
@@ -459,12 +529,30 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
   const barGap = (chartW / Math.max(chartData.labels.length, 1)) * 0.2
   const barSpace = Math.max(1, barWidth + barGap)
 
+  const periodIndexMap = useMemo(() => new Map(periods.map((p, i) => [p.key, i])), [periods])
+
   // Adaptive labels
   const labelStep = Math.max(1, Math.ceil(80 / barSpace))
+
+  const dragMetaRef = useRef({
+    barSpace,
+    barWidth,
+    paddingLeft,
+    keys: chartData.keys,
+    selectedPeriods,
+  })
+  dragMetaRef.current = {
+    barSpace,
+    barWidth,
+    paddingLeft,
+    keys: chartData.keys,
+    selectedPeriods,
+  }
 
   useEffect(() => {
     if (dragStart === null) return
     let latestX = dragStart
+    let resetClickTimer: ReturnType<typeof setTimeout> | null = null
     const onMove = (ev: MouseEvent) => {
       const svg = svgRef.current
       if (!svg) return
@@ -476,12 +564,16 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       const minX = Math.min(dragStart, latestX)
       const maxX = Math.max(dragStart, latestX)
       if (maxX - minX >= 5) {
+        const meta = dragMetaRef.current
         justDragged.current = true
-        const newSelected = new Set<string>(selectedPeriods)
+        resetClickTimer = setTimeout(() => {
+          justDragged.current = false
+        }, 0)
+        const newSelected = new Set<string>(meta.selectedPeriods)
         let addedAny = false
-        chartData.keys.forEach((key, idx) => {
-          const xBar = paddingLeft + idx * barSpace
-          const xBarEnd = xBar + barWidth
+        meta.keys.forEach((key, idx) => {
+          const xBar = meta.paddingLeft + idx * meta.barSpace
+          const xBarEnd = xBar + meta.barWidth
           if (xBarEnd >= minX && xBar <= maxX) {
             newSelected.add(key)
             addedAny = true
@@ -499,8 +591,145 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      if (resetClickTimer) clearTimeout(resetClickTimer)
     }
-  }, [dragStart, barSpace, barWidth, paddingLeft, chartData.keys, selectedPeriods, setSelectedPeriods])
+  }, [dragStart, setSelectedPeriods])
+
+  const multiCompareLayout = useMemo(() => {
+    if (!isMultiCompare || compareSeriesData.length === 0) return null
+    const comparePeaks = compareSeriesData.map(s => {
+      let maxV = 0
+      let maxIdx = -1
+      for (let i = 0; i < s.values.length; i++) {
+        if (s.values[i] > maxV) {
+          maxV = s.values[i]
+          maxIdx = i
+        }
+      }
+      return maxIdx
+    })
+    const seriesCount = compareSeriesData.length
+    const groupGap = barWidth >= 10 && seriesCount <= 4 ? 1 : 0
+    const subBarW = Math.max(1.5, (barWidth - groupGap * (seriesCount - 1)) / seriesCount)
+
+    interface MaxCalloutItem {
+      key: string
+      color: string
+      text: string
+      ax: number
+      ay: number
+      lx: number
+      ly: number
+      tx: number
+      ty: number
+      pillW: number
+      pillH: number
+    }
+    const maxCallouts: MaxCalloutItem[] = []
+    if (showMaxMarker) {
+      const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
+      if (showNowMarker) {
+        const nowIdx = chartData.keys.indexOf(periods[currentStep]?.key ?? '')
+        if (nowIdx >= 0) {
+          const rawNowCx = paddingLeft + nowIdx * barSpace + barWidth / 2
+          const nowCx = Math.max(paddingLeft + 16, Math.min(width - paddingRight - 16, rawNowCx))
+          placedBoxes.push({
+            x1: nowCx - 18,
+            y1: Math.max(2, paddingTop - 16),
+            x2: nowCx + 18,
+            y2: paddingTop + 2,
+          })
+        }
+      }
+
+      const sortedPeaks = compareSeriesData
+        .map((series, sIdx) => {
+          const pIdx = comparePeaks[sIdx]
+          const pv = pIdx >= 0 ? (series.values[pIdx] || 0) : 0
+          return { series, sIdx, pIdx, pv }
+        })
+        .filter(item => item.pIdx >= 0 && item.pv > 0)
+        .sort((a, b) => b.pv - a.pv)
+
+      const candidateOffsets: Array<[number, number]> = [
+        [0, -22], [28, -20], [-28, -20], [0, -38],
+        [42, -10], [-42, -10], [28, -36], [-28, -36],
+        [0, 22], [32, 16], [-32, 16],
+      ]
+
+      sortedPeaks.forEach(({ series, sIdx, pIdx, pv }) => {
+        const text = maxLabelFormat === 'label-value' ? `MAX ${pv.toLocaleString()}` : 'MAX'
+        const pillW = Math.max(30, Math.round(text.length * 5.8 + 10))
+        const pillH = 15
+        const barH = (pv / effectiveMaxVal) * chartH
+        const ax = chartType === 'bar'
+          ? paddingLeft + pIdx * barSpace + sIdx * (subBarW + groupGap) + subBarW / 2
+          : paddingLeft + pIdx * barSpace + barWidth / 2
+        const ay = height - paddingBottom - barH
+
+        const minX = paddingLeft + pillW / 2 + 2
+        const maxX = Math.max(minX, width - paddingRight - pillW / 2 - 2)
+        const minY = paddingTop + pillH / 2 + 2
+        const maxY = Math.max(minY, height - paddingBottom - pillH / 2 - 2)
+
+        let bestLx = Math.max(minX, Math.min(maxX, ax))
+        let bestLy = Math.max(minY, Math.min(maxY, ay - 22))
+        let bestScore = Infinity
+
+        for (const [dx, dy] of candidateOffsets) {
+          const cx = Math.max(minX, Math.min(maxX, ax + dx))
+          const cy = Math.max(minY, Math.min(maxY, ay + dy))
+          const box = { x1: cx - pillW / 2 - 2, y1: cy - pillH / 2 - 2, x2: cx + pillW / 2 + 2, y2: cy + pillH / 2 + 2 }
+          let overlapArea = 0
+          for (const prev of placedBoxes) {
+            const ox = Math.max(0, Math.min(box.x2, prev.x2) - Math.max(box.x1, prev.x1))
+            const oy = Math.max(0, Math.min(box.y2, prev.y2) - Math.max(box.y1, prev.y1))
+            overlapArea += ox * oy
+          }
+          if (overlapArea === 0) {
+            bestLx = cx
+            bestLy = cy
+            break
+          }
+          if (overlapArea < bestScore) {
+            bestScore = overlapArea
+            bestLx = cx
+            bestLy = cy
+          }
+        }
+
+        placedBoxes.push({
+          x1: bestLx - pillW / 2 - 2,
+          y1: bestLy - pillH / 2 - 2,
+          x2: bestLx + pillW / 2 + 2,
+          y2: bestLy + pillH / 2 + 2,
+        })
+
+        const vx = ax - bestLx
+        const vy = ay - bestLy
+        const dist = Math.hypot(vx, vy)
+        const stopDist = chartType === 'bar' ? 2 : 5
+        const tx = dist > stopDist ? ax - (vx / dist) * stopDist : ax
+        const ty = dist > stopDist ? ay - (vy / dist) * stopDist : ay
+
+        maxCallouts.push({
+          key: `${series.id}-max`,
+          color: series.color,
+          text,
+          ax,
+          ay,
+          lx: bestLx,
+          ly: bestLy,
+          tx,
+          ty,
+          pillW,
+          pillH,
+        })
+      })
+    }
+
+    return { comparePeaks, groupGap, subBarW, maxCallouts }
+  }, [isMultiCompare, compareSeriesData, barWidth, showMaxMarker, showNowMarker, chartData.keys, periods, currentStep, paddingLeft, barSpace, paddingTop, maxLabelFormat, effectiveMaxVal, chartH, chartType, height, paddingBottom, width, paddingRight])
 
   if (periods.length === 0) {
     return (
@@ -527,6 +756,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
 
           const oldZoom = zoom
           const newZoom = Math.max(0.5, Math.min(10.0, oldZoom + delta))
+          if (newZoom === oldZoom) return
 
           flushSync(() => {
             setZoom(newZoom)
@@ -635,7 +865,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             )}
             <span className="text-[10px] text-spatio-muted/60 font-normal ml-2">
               {language === 'th'
-                ? '(ลากเพื่อสะสมพื้นที่ | คลิกพื้นที่ว่างเพื่อล้าง | Pinch หรือ Ctrl + Scroll เพื่อซูม)'
+                ? '(ลากเพื่อเลือกช่วงเวลา | คลิกพื้นที่ว่างเพื่อล้าง | Pinch หรือ Ctrl + Scroll เพื่อซูม)'
                 : '(Drag to select range | Click empty space to clear | Pinch or Ctrl + Scroll to zoom)'}
             </span>
           </div>
@@ -644,7 +874,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               <div className="flex items-center bg-spatio-surface-alt rounded p-0.5 border border-spatio-border mr-1">
                 <button
                   type="button"
-                  onClick={() => setEpiCompareMode('combined')}
+                  onClick={() => {
+                    setExplorerChartOverride(null)
+                    setEpiCompareMode('combined')
+                  }}
                   className={clsx(
                     "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
                     epiCompareMode === 'combined'
@@ -656,7 +889,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEpiCompareMode('compare')}
+                  onClick={() => {
+                    setExplorerChartOverride(null)
+                    setEpiCompareMode('compare')
+                  }}
                   className={clsx(
                     "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
                     epiCompareMode === 'compare'
@@ -668,6 +904,34 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 </button>
               </div>
             )}
+            <div className="flex items-center bg-spatio-surface-alt rounded p-0.5 border border-spatio-border mr-1">
+              <button
+                type="button"
+                onClick={() => setExplorerChartOverride('line')}
+                className={clsx(
+                  "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                  chartType === 'line'
+                    ? "bg-spatio-primary text-white shadow-sm"
+                    : "text-spatio-muted hover:text-spatio-text"
+                )}
+                title={language === 'th' ? 'แสดงแบบกราฟเส้น' : 'Line chart view'}
+              >
+                {language === 'th' ? 'เส้น' : 'Line'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExplorerChartOverride('bar')}
+                className={clsx(
+                  "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                  chartType === 'bar'
+                    ? "bg-spatio-primary text-white shadow-sm"
+                    : "text-spatio-muted hover:text-spatio-text"
+                )}
+                title={language === 'th' ? 'แสดงแบบกราฟแท่ง' : 'Bar chart view'}
+              >
+                {language === 'th' ? 'แท่ง' : 'Bar'}
+              </button>
+            </div>
             {isCumulative && (
               <div className="flex items-center rounded-md bg-spatio-surface-alt p-0.5 border border-spatio-border mr-1 text-[9.5px] font-bold">
                 <button
@@ -710,13 +974,13 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                 {language === 'th' ? 'แสดงเฉพาะช่วงที่เลือก' : 'Show Only Selected'}
               </button>
             )}
-            <button onClick={() => handleZoom(0.25)} title="Zoom In" className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
+            <button onClick={() => handleZoom(0.25)} title={language === 'th' ? 'ขยายกราฟ' : 'Zoom In'} className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
               <ZoomIn size={14} />
             </button>
-            <button onClick={() => handleZoom(-0.25)} title="Zoom Out" className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
+            <button onClick={() => handleZoom(-0.25)} title={language === 'th' ? 'ย่อกราฟ' : 'Zoom Out'} className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
               <ZoomOut size={14} />
             </button>
-            <button onClick={() => handleZoom(0)} title="Fit Width" className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
+            <button onClick={() => handleZoom(0)} title={language === 'th' ? 'พอดีความกว้าง' : 'Fit Width'} className="p-1 rounded text-spatio-muted hover:text-spatio-text hover:bg-spatio-surface-alt transition-colors cursor-pointer">
               <Maximize2 size={13} />
             </button>
             <span className="text-[10px] text-spatio-muted font-mono px-1 select-none">{Math.round(zoom * 100)}%</span>
@@ -729,20 +993,49 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
         </div>
       )}
 
-      {/* Multi-Area Compare Legend Strip */}
-      {isMultiCompare && compareSeriesData.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1 px-1 shrink-0">
-          {compareSeriesData.map((s) => (
-            <div key={s.id} className="flex items-center gap-1.5 text-[10px] font-semibold text-spatio-text">
-              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
-              <span className="truncate max-w-[140px]">{s.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {/* Body with Configurable Multi-Area Legend Position */}
+      {(() => {
+        const showLegend = isMultiCompare && compareSeriesData.length > 0 && legendPosition !== 'hidden'
+        const isSideLegend = legendPosition === 'left' || legendPosition === 'right'
+        const isInsideLegend = legendPosition === 'inside-top-left' || legendPosition === 'inside-top-right'
+        const alignClass = legendAlign === 'center' ? 'justify-center' : legendAlign === 'right' ? 'justify-end' : 'justify-start'
 
-      {/* SVG Chart Scroll Wrapper */}
-      <div ref={scrollWrapperRef}
+        const renderLegend = () => {
+          if (!showLegend) return null
+          return (
+            <div
+              className={clsx(
+                isInsideLegend
+                  ? clsx(
+                      'absolute top-2 z-20 pointer-events-none flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2 py-1 rounded-lg border backdrop-blur-sm max-w-[65%]',
+                      legendPosition === 'inside-top-left' ? 'left-2' : 'right-2',
+                      isDark ? 'bg-slate-900/75 border-slate-700/70' : 'bg-white/80 border-slate-200/80'
+                    )
+                  : isSideLegend
+                    ? 'shrink-0 flex flex-col justify-center gap-1.5 px-1.5 max-w-[135px]'
+                    : clsx('shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-1', legendPosition === 'top' ? 'mb-1' : 'mt-1', alignClass)
+              )}
+            >
+              {compareSeriesData.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center gap-1.5 text-[10px] font-semibold"
+                  style={config?.textColor ? { color: config.textColor } : undefined}
+                >
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
+                  <span className={clsx('truncate', isSideLegend ? 'max-w-[110px]' : 'max-w-[140px]', !config?.textColor && 'text-spatio-text')}>{s.label}</span>
+                </div>
+              ))}
+            </div>
+          )
+        }
+
+        return (
+          <div className={clsx('flex-1 min-h-0 flex', isSideLegend ? 'flex-row gap-1.5 items-stretch' : 'flex-col')}>
+            {(legendPosition === 'top' || legendPosition === 'left') && renderLegend()}
+            <div className="flex-1 min-w-0 min-h-0 relative flex flex-col">
+              {/* SVG Chart Scroll Wrapper */}
+              <div ref={scrollWrapperRef}
         style={config ? {
           backgroundColor: (config.bgColor || config.bgOpacity !== undefined)
             ? hexToRgba(config.bgColor || (isDark ? '#0f172a' : '#f1f5f9'), config.bgOpacity ?? 1)
@@ -765,35 +1058,39 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             viewBox={`0 0 ${width} ${height}`}
             onMouseDown={handleMouseDown}
             onClick={handleSvgClick}
+            onMouseLeave={() => {
+              setTooltip(null)
+              setHoveredIdx(null)
+            }}
             className="select-none cursor-crosshair font-sans"
             style={{ fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif" }}
           >
             <defs>
-              <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`barGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#4f46e5" />
                 <stop offset="100%" stopColor="#312e81" />
               </linearGradient>
-              <linearGradient id="peakGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`peakGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#fbbf24" />
                 <stop offset="100%" stopColor="#d97706" />
               </linearGradient>
-              <linearGradient id="currentGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`currentGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#a855f7" />
                 <stop offset="100%" stopColor="#7e22ce" />
               </linearGradient>
-              <linearGradient id="blueGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`blueGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#3b82f6" />
                 <stop offset="100%" stopColor="#1d4ed8" />
               </linearGradient>
-              <linearGradient id="greenGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`greenGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#10b981" />
                 <stop offset="100%" stopColor="#047857" />
               </linearGradient>
-              <linearGradient id="redGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`redGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#ef4444" />
                 <stop offset="100%" stopColor="#b91c1c" />
               </linearGradient>
-              <linearGradient id="yellowGradient" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`yellowGradient-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#fbbf24" />
                 <stop offset="100%" stopColor="#d97706" />
               </linearGradient>
@@ -851,9 +1148,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             {/* Range Highlight Background Frame */}
             {!cropChartToRange && (timelineStartKey || timelineEndKey) && (
               <rect
-                x={paddingLeft + startIdx * barSpace}
+                x={paddingLeft + rangeStart * barSpace}
                 y={paddingTop}
-                width={Math.max(2, (endIdx - startIdx + 1) * barSpace - barGap)}
+                width={Math.max(2, (rangeEnd - rangeStart + 1) * barSpace - barGap)}
                 height={chartH}
                 fill={isDark ? "rgba(16, 185, 129, 0.06)" : "rgba(16, 185, 129, 0.04)"}
                 stroke={isDark ? "rgba(16, 185, 129, 0.35)" : "rgba(16, 185, 129, 0.25)"}
@@ -864,50 +1161,165 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               />
             )}
 
-            {/* Render Multi-Area Comparison Lines OR Single/Combined Series */}
-            {isMultiCompare && compareSeriesData.length > 0 ? (
+            {/* Render Multi-Area Comparison OR Single/Combined Series */}
+            {multiCompareLayout ? (() => {
+              const { comparePeaks, groupGap, subBarW, maxCallouts } = multiCompareLayout
+
+              return (
               <>
-                {compareSeriesData.map((series) => (
-                  <g key={series.id}>
-                    <path
-                      d={series.values.map((v, i) => {
-                        const x = paddingLeft + i * barSpace + barWidth / 2
-                        const y = height - paddingBottom - (v / effectiveMaxVal) * chartH
-                        return `${i === 0 ? 'M' : 'L'} ${x} ${y}`
-                      }).join(' ')}
-                      fill="none"
-                      stroke={series.color}
-                      strokeWidth={2.2}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      className="transition-all duration-300"
-                    />
-                    {series.values.map((v, i) => {
-                      const cx = paddingLeft + i * barSpace + barWidth / 2
-                      const cy = height - paddingBottom - (v / effectiveMaxVal) * chartH
-                      const key = chartData.keys[i]
-                      const isCurrent = key === periods[currentStep]?.key
-                      const isSelected = selectedPeriods.has(key)
-                      return (
-                        <circle
-                          key={`${series.id}-${key}`}
-                          cx={cx}
-                          cy={cy}
-                          r={isCurrent || isSelected ? 4 : 2.5}
-                          fill={series.color}
-                          stroke="var(--color-surface)"
-                          strokeWidth={1}
-                          pointerEvents="none"
+                {chartType === 'bar' ? (
+                  <>
+                    {compareSeriesData.map((series, sIdx) => (
+                      <g key={series.id}>
+                        {series.values.map((v, i) => {
+                          if (v <= 0) return null
+                          const h = (v / effectiveMaxVal) * chartH
+                          const bx = paddingLeft + i * barSpace + sIdx * (subBarW + groupGap)
+                          const by = height - paddingBottom - h
+                          const key = chartData.keys[i]
+                          const isCurrent = key === periods[currentStep]?.key
+                          const isSelected = selectedPeriods.has(key)
+                          const isActive = (isCurrent && showNowMarker) || isSelected
+                          return (
+                            <rect
+                              key={`${series.id}-bar-${key}`}
+                              x={bx}
+                              y={by}
+                              width={subBarW}
+                              height={h}
+                              rx={Math.min(2, subBarW / 2)}
+                              fill={series.color}
+                              opacity={hasSelection && !isSelected && !isCurrent ? 0.35 : 0.92}
+                              stroke={isActive ? barActiveColor : 'none'}
+                              strokeWidth={isActive ? 1.8 : 0}
+                              className="transition-all duration-300"
+                              pointerEvents="none"
+                            />
+                          )
+                        })}
+                      </g>
+                    ))}
+                  </>
+                ) : (
+                  compareSeriesData.map((series, sIdx) => {
+                    const pIdx = comparePeaks[sIdx]
+                    const lineD = series.values.map((v, i) => {
+                      const x = paddingLeft + i * barSpace + barWidth / 2
+                      const y = height - paddingBottom - (v / effectiveMaxVal) * chartH
+                      return `${i === 0 ? 'M' : 'L'} ${x} ${y}`
+                    }).join(' ')
+                    const lastX = paddingLeft + Math.max(0, series.values.length - 1) * barSpace + barWidth / 2
+                    const firstX = paddingLeft + barWidth / 2
+                    const baseY = height - paddingBottom
+                    return (
+                      <g key={series.id}>
+                        {chartType === 'area' && series.values.length > 0 && (
+                          <path
+                            d={`${lineD} L ${lastX} ${baseY} L ${firstX} ${baseY} Z`}
+                            fill={series.color}
+                            opacity={0.18}
+                            stroke="none"
+                            pointerEvents="none"
+                            className="transition-all duration-300"
+                          />
+                        )}
+                        <path
+                          d={lineD}
+                          fill="none"
+                          stroke={series.color}
+                          strokeWidth={2.2}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          className="transition-all duration-300"
                         />
-                      )
-                    })}
+                        {series.values.map((v, i) => {
+                          const cx = paddingLeft + i * barSpace + barWidth / 2
+                          const cy = height - paddingBottom - (v / effectiveMaxVal) * chartH
+                          const key = chartData.keys[i]
+                          const isCurrent = key === periods[currentStep]?.key
+                          const isSelected = selectedPeriods.has(key)
+                          const isPeak = showMaxMarker && i === pIdx
+                          const isHovered = hoveredIdx === i
+                          const isActive = (isCurrent && showNowMarker) || isSelected
+                          if (barSpace < 14 && !isActive && !isPeak && !isHovered) return null
+                          const ringStroke = isActive ? barActiveColor : 'var(--color-surface)'
+                          const ringWidth = isActive ? 2 : isPeak ? 1.5 : 1
+                          return (
+                            <g key={`${series.id}-${key}`}>
+                              {isPeak && (
+                                <circle
+                                  cx={cx}
+                                  cy={cy}
+                                  r={6.5}
+                                  fill="none"
+                                  stroke={series.color}
+                                  strokeWidth={1.6}
+                                  opacity={0.9}
+                                  pointerEvents="none"
+                                />
+                              )}
+                              <circle
+                                cx={cx}
+                                cy={cy}
+                                r={isActive || isPeak || isHovered ? 4.5 : 2.5}
+                                fill={series.color}
+                                opacity={hasSelection && !isSelected && !isCurrent ? 0.45 : 1}
+                                stroke={ringStroke}
+                                strokeWidth={ringWidth}
+                                pointerEvents="none"
+                              />
+                            </g>
+                          )
+                        })}
+                      </g>
+                    )
+                  })
+                )}
+                {maxCallouts.map(c => (
+                  <g key={c.key} pointerEvents="none">
+                    <line
+                      x1={c.lx}
+                      y1={c.ly}
+                      x2={c.tx}
+                      y2={c.ty}
+                      stroke={c.color}
+                      strokeWidth={1.25}
+                      opacity={0.9}
+                    />
+                    {chartType === 'bar' && (
+                      <circle cx={c.ax} cy={c.ay} r={2.2} fill={c.color} />
+                    )}
+                    <rect
+                      x={c.lx - c.pillW / 2}
+                      y={c.ly - c.pillH / 2}
+                      width={c.pillW}
+                      height={c.pillH}
+                      rx={4}
+                      fill={isDark ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.94)'}
+                      stroke={c.color}
+                      strokeWidth={1.1}
+                    />
+                    <text
+                      x={c.lx}
+                      y={c.ly}
+                      fill={c.color}
+                      fontSize={8.5}
+                      fontWeight="bold"
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                    >
+                      {c.text}
+                    </text>
                   </g>
                 ))}
                 {chartData.keys.map((key, i) => {
                   const x = paddingLeft + i * barSpace
                   const cx = x + barWidth / 2
+                  const nowX = Math.max(paddingLeft + 16, Math.min(width - paddingRight - 16, cx))
+                  const nowY = Math.max(12, paddingTop - 6)
                   const isCurrent = key === periods[currentStep]?.key
                   const isSelected = selectedPeriods.has(key)
+                  const isHovered = hoveredIdx === i
                   const topY = compareSeriesData.reduce((minY, s) => {
                     const v = s.values[i] || 0
                     const sy = height - paddingBottom - (v / effectiveMaxVal) * chartH
@@ -915,6 +1327,19 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                   }, height - paddingBottom)
                   return (
                     <g key={`hit-${key}`}>
+                      {isHovered && !isCurrent && (
+                        <line
+                          x1={cx}
+                          y1={paddingTop}
+                          x2={cx}
+                          y2={height - paddingBottom}
+                          stroke={mutedColor}
+                          strokeWidth={1}
+                          strokeDasharray="2 3"
+                          opacity={0.6}
+                          pointerEvents="none"
+                        />
+                      )}
                       {isCurrent && showNowMarker && (
                         <>
                           <line
@@ -928,7 +1353,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                             opacity={0.85}
                             pointerEvents="none"
                           />
-                          <text x={cx} y={paddingTop + 10} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
+                          <text x={nowX} y={nowY} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
                             NOW
                           </text>
                         </>
@@ -939,7 +1364,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                           y={paddingTop}
                           width={barWidth}
                           height={chartH}
-                          fill="rgba(79, 70, 229, 0.12)"
+                          fill={hexToRgba(barActiveColor, 0.16)}
                           pointerEvents="none"
                         />
                       )}
@@ -959,6 +1384,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                           togglePeriodSelection(key, e.shiftKey)
                         }}
                         onMouseEnter={() => {
+                          setHoveredIdx(i)
                           const items = compareSeriesData
                             .map((s) => ({ label: s.label, color: s.color, val: s.values[i] || 0 }))
                             .sort((a, b) => b.val - a.val)
@@ -971,13 +1397,17 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                             items,
                           })
                         }}
-                        onMouseLeave={() => setTooltip(null)}
+                        onMouseLeave={() => {
+                          setTooltip(null)
+                          setHoveredIdx(null)
+                        }}
                       />
                     </g>
                   )
                 })}
               </>
-            ) : (
+              )
+            })() : (
               <>
             {/* Render Line / Area if selected */}
             {chartData.values.length > 0 && (chartType === 'line' || chartType === 'area') && (
@@ -1019,18 +1449,21 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               const isCurrent = key === periods[currentStep]?.key
               const isMax = v === chartData.maxVal && v > 0
 
-              const origIdx = periods.findIndex(p => p.key === key)
+              const origIdx = periodIndexMap.get(key) ?? -1
               const isInRange = !isExportPreview && (timelineStartKey || timelineEndKey)
-                ? (origIdx >= startIdx && origIdx <= endIdx)
+                ? (origIdx >= rangeStart && origIdx <= rangeEnd)
                 : false
+              const isHovered = hoveredIdx === i
+              const nowX = Math.max(paddingLeft + 16, Math.min(width - paddingRight - 16, cx))
+              const nowY = Math.max(12, paddingTop - 6)
 
-              let fill = config?.barColor ?? "url(#blueGradient)"
+              let fill = config?.barColor ?? `url(#blueGradient-${gradUid})`
               if (isCurrent && showNowMarker) {
-                fill = config?.barActiveColor ?? "url(#yellowGradient)"
+                fill = config?.barActiveColor ?? `url(#yellowGradient-${gradUid})`
               } else if (isMax && showMaxMarker) {
-                fill = config?.peakColor ?? "url(#redGradient)"
+                fill = config?.peakColor ?? `url(#redGradient-${gradUid})`
               } else if (isInRange) {
-                fill = "url(#greenGradient)"
+                fill = `url(#greenGradient-${gradUid})`
               }
 
               let opacity = isCurrent || isMax ? 1.0 : 0.8
@@ -1066,6 +1499,20 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                     />
                   )}
 
+                  {isHovered && !isCurrent && (
+                    <line
+                      x1={cx}
+                      y1={paddingTop}
+                      x2={cx}
+                      y2={height - paddingBottom}
+                      stroke={mutedColor}
+                      strokeWidth={1}
+                      strokeDasharray="2 3"
+                      opacity={0.6}
+                      pointerEvents="none"
+                    />
+                  )}
+
                   {chartType === 'bar' ? (
                     <rect
                       x={x}
@@ -1087,43 +1534,62 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                         togglePeriodSelection(key, e.shiftKey)
                       }}
                       onMouseEnter={() => {
+                        setHoveredIdx(i)
                         setTooltip({ label: chartData.labels[i], val: v, x: cx, y: y - 10 })
                       }}
-                      onMouseLeave={() => setTooltip(null)}
+                      onMouseLeave={() => {
+                        setTooltip(null)
+                        setHoveredIdx(null)
+                      }}
                     />
                   ) : (
-                    /* Circle Markers for Line/Area chart */
-                    <circle
-                      cx={cx}
-                      cy={y}
-                      r={isCurrent || isSelected || (isMax && showMaxMarker) ? 4 : 2}
-                      fill={fill}
-                      opacity={opacity}
-                      stroke={stroke !== 'none' ? stroke : 'var(--color-surface)'}
-                      strokeWidth={strokeWidth > 0 ? strokeWidth : 1}
-                      className="transition-all duration-200 cursor-pointer hover:brightness-125"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (justDragged.current) {
-                          justDragged.current = false
-                          return
-                        }
-                        togglePeriodSelection(key, e.shiftKey)
-                      }}
-                      onMouseEnter={() => {
-                        setTooltip({ label: chartData.labels[i], val: v, x: cx, y: y - 10 })
-                      }}
-                      onMouseLeave={() => setTooltip(null)}
-                    />
+                    <>
+                      {(barSpace >= 14 || isCurrent || isSelected || (isMax && showMaxMarker) || isHovered) && (
+                        <circle
+                          cx={cx}
+                          cy={y}
+                          r={isCurrent || isSelected || (isMax && showMaxMarker) || isHovered ? 4 : 2.5}
+                          fill={fill}
+                          opacity={opacity}
+                          stroke={stroke !== 'none' ? stroke : 'var(--color-surface)'}
+                          strokeWidth={strokeWidth > 0 ? strokeWidth : 1}
+                          pointerEvents="none"
+                        />
+                      )}
+                      <rect
+                        x={x}
+                        y={paddingTop}
+                        width={Math.max(barSpace, 6)}
+                        height={chartH}
+                        fill="transparent"
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (justDragged.current) {
+                            justDragged.current = false
+                            return
+                          }
+                          togglePeriodSelection(key, e.shiftKey)
+                        }}
+                        onMouseEnter={() => {
+                          setHoveredIdx(i)
+                          setTooltip({ label: chartData.labels[i], val: v, x: cx, y: Math.max(paddingTop + 20, y - 10) })
+                        }}
+                        onMouseLeave={() => {
+                          setTooltip(null)
+                          setHoveredIdx(null)
+                        }}
+                      />
+                    </>
                   )}
 
                   {isMax && !isCurrent && showMaxMarker && (
-                    <text x={cx} y={y - 8} fill={peakColor} fontSize={10} fontWeight="bold" textAnchor="middle">
-                      MAX
+                    <text x={cx} y={Math.max(paddingTop + 10, y - 8)} fill={peakColor} fontSize={10} fontWeight="bold" textAnchor="middle">
+                      {maxLabelFormat === 'label-value' ? `MAX ${v.toLocaleString()}` : 'MAX'}
                     </text>
                   )}
                   {isCurrent && showNowMarker && (
-                    <text x={cx} y={y - 8} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
+                    <text x={nowX} y={nowY} fill={barActiveColor} fontSize={10} fontWeight="bold" textAnchor="middle" className="animate-pulse">
                       NOW
                     </text>
                   )}
@@ -1166,7 +1632,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             {chartData.labels.map((l, i) => {
               if (i % labelStep !== 0) return null
               const x = paddingLeft + i * barSpace + barWidth / 2
-              const y = height - paddingBottom + 18
+              const y = height - paddingBottom + (isExportPreview ? 12 : 18)
               return (
                 <text
                   key={i}
@@ -1210,13 +1676,19 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                     ))}
                   </div>
                 ) : (
-                  <div className="font-bold text-indigo-600 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()} cases`}</div>
+                  <div className="font-bold text-indigo-600 dark:text-indigo-400">{language === 'th' ? `จำนวน: ${tooltip.val.toLocaleString()} ราย` : `Cases: ${tooltip.val.toLocaleString()}`}</div>
                 )}
               </div>
             )
           })()}
-        </div>
-      </div>
+                </div>
+              </div>
+              {isInsideLegend && renderLegend()}
+            </div>
+            {(legendPosition === 'bottom' || legendPosition === 'right') && renderLegend()}
+          </div>
+        )
+      })()}
     </div>
   )
-}
+})

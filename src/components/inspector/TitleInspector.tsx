@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import type { TitleWidgetConfig } from '../../store/useAppStore'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -50,32 +51,52 @@ export const TitleInspector: React.FC<Props> = ({ widgetId }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const {
-    widgetConfigs, setWidgetConfig,
+    widgetConfig, setWidgetConfig,
     exportTitle, setExportTitle,
     exportSubtitle, setExportSubtitle,
-    periods, currentStep
-  } = useAppStore()
+    canvasWidgets,
+  } = useAppStore(useShallow(s => ({
+    widgetConfig: s.widgetConfigs[widgetId] as TitleWidgetConfig | undefined,
+    setWidgetConfig: s.setWidgetConfig,
+    exportTitle: s.exportTitle,
+    setExportTitle: s.setExportTitle,
+    exportSubtitle: s.exportSubtitle,
+    setExportSubtitle: s.setExportSubtitle,
+    canvasWidgets: s.canvasWidgets,
+  })))
 
-  const config = (widgetConfigs[widgetId] ?? {}) as TitleWidgetConfig
+  const config = widgetConfig ?? ({} as TitleWidgetConfig)
   const setC = (patch: Partial<TitleWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
-  const activePeriod = periods[currentStep]
+  const titleWidgets = canvasWidgets.filter(w => w.type === 'title')
+  const titleIndex = Math.max(0, titleWidgets.findIndex(w => w.id === widgetId))
+  const isPrimaryTitle = titleIndex === 0
+  const currentTitle = config.customTitle !== undefined ? config.customTitle : exportTitle
+  const currentSubtitle = config.customSubtitle !== undefined ? config.customSubtitle : exportSubtitle
 
   return (
     <div className="space-y-4 text-xs">
       {/* Text Content */}
-      <CollapsibleSection title={isTh ? '📝 เนื้อหา' : '📝 Content'} defaultOpen={true}>
+      <CollapsibleSection title={isTh ? `📝 เนื้อหา (${titleWidgets.length > 1 ? `#${titleIndex + 1}` : 'Title'})` : `📝 Content (${titleWidgets.length > 1 ? `#${titleIndex + 1}` : 'Title'})`} defaultOpen={true}>
         <div className="space-y-1">
           <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'หัวข้อหลัก (Title)' : 'Title'}</label>
-          <input type="text" value={exportTitle}
-            onChange={e => setExportTitle(e.target.value)}
+          <input type="text" value={currentTitle}
+            onChange={e => {
+              const val = e.target.value
+              setC({ customTitle: val })
+              if (isPrimaryTitle) setExportTitle(val)
+            }}
             placeholder={isTh ? 'พิมพ์หัวข้อสถิติระบาดวิทยา...' : 'Enter map title...'}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] focus:outline-none focus:border-blue-500" />
         </div>
 
         <div className="space-y-1">
           <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'คำบรรยาย (Subtitle)' : 'Subtitle'}</label>
-          <input type="text" value={exportSubtitle}
-            onChange={e => setExportSubtitle(e.target.value)}
+          <input type="text" value={currentSubtitle}
+            onChange={e => {
+              const val = e.target.value
+              setC({ customSubtitle: val })
+              if (isPrimaryTitle) setExportSubtitle(val)
+            }}
             placeholder={isTh ? 'ขอบเขตเวลา พื้นที่ หรือรายละเอียดประกอบ...' : 'Time range, area scope, or notes...'}
             className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] focus:outline-none focus:border-blue-500" />
         </div>

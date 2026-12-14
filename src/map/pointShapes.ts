@@ -18,35 +18,28 @@ export function isExplicitCssColor(val: string): boolean {
   return /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(s) || /^(rgb|hsl)a?\(/i.test(s)
 }
 
+const UNIT_STAR_VERTICES: ReadonlyArray<readonly [number, number]> = Array.from({ length: 10 }, (_, i) => {
+  const angle = -Math.PI / 2 + (i * Math.PI) / 5
+  const rad = i % 2 === 0 ? 1.2 : 0.52
+  return [Math.cos(angle) * rad, Math.sin(angle) * rad] as const
+})
+
+const UNIT_CROSS_VERTICES: ReadonlyArray<readonly [number, number]> = (() => {
+  const o = 1.05
+  const a = 0.36
+  return [
+    [-a, -o], [a, -o], [a, -a], [o, -a],
+    [o, a], [a, a], [a, o], [-a, o],
+    [-a, a], [-o, a], [-o, -a], [-a, -a],
+  ] as const
+})()
+
 function getStarVertices(cx: number, cy: number, r: number): Array<[number, number]> {
-  const outer = r * 1.2
-  const inner = r * 0.52
-  const pts: Array<[number, number]> = []
-  for (let i = 0; i < 10; i++) {
-    const angle = -Math.PI / 2 + (i * Math.PI) / 5
-    const rad = i % 2 === 0 ? outer : inner
-    pts.push([cx + Math.cos(angle) * rad, cy + Math.sin(angle) * rad])
-  }
-  return pts
+  return UNIT_STAR_VERTICES.map(([ux, uy]) => [cx + ux * r, cy + uy * r])
 }
 
 function getCrossVertices(cx: number, cy: number, r: number): Array<[number, number]> {
-  const o = r * 1.05
-  const a = r * 0.36
-  return [
-    [cx - a, cy - o],
-    [cx + a, cy - o],
-    [cx + a, cy - a],
-    [cx + o, cy - a],
-    [cx + o, cy + a],
-    [cx + a, cy + a],
-    [cx + a, cy + o],
-    [cx - a, cy + o],
-    [cx - a, cy + a],
-    [cx - o, cy + a],
-    [cx - o, cy - a],
-    [cx - a, cy - a],
-  ]
+  return UNIT_CROSS_VERTICES.map(([ux, uy]) => [cx + ux * r, cy + uy * r])
 }
 
 export function drawShapeOnCanvas(
@@ -79,19 +72,17 @@ export function drawShapeOnCanvas(
       break
     }
     case 'star': {
-      const pts = getStarVertices(x, y, r)
-      ctx.moveTo(pts[0][0], pts[0][1])
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i][0], pts[i][1])
+      ctx.moveTo(x + UNIT_STAR_VERTICES[0][0] * r, y + UNIT_STAR_VERTICES[0][1] * r)
+      for (let i = 1; i < UNIT_STAR_VERTICES.length; i++) {
+        ctx.lineTo(x + UNIT_STAR_VERTICES[i][0] * r, y + UNIT_STAR_VERTICES[i][1] * r)
       }
       ctx.closePath()
       break
     }
     case 'cross': {
-      const pts = getCrossVertices(x, y, r)
-      ctx.moveTo(pts[0][0], pts[0][1])
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i][0], pts[i][1])
+      ctx.moveTo(x + UNIT_CROSS_VERTICES[0][0] * r, y + UNIT_CROSS_VERTICES[0][1] * r)
+      for (let i = 1; i < UNIT_CROSS_VERTICES.length; i++) {
+        ctx.lineTo(x + UNIT_CROSS_VERTICES[i][0] * r, y + UNIT_CROSS_VERTICES[i][1] * r)
       }
       ctx.closePath()
       break

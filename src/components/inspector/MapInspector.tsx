@@ -1,9 +1,13 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import type { MapWidgetConfig } from '../../store/useAppStore'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { ensureGeoLevelLoaded, fitToScopeObject, getMap, updateBaseMapVisibility } from '../../map/mapController'
+import { ensureGeoLevelLoaded, fitLeafletMapToScope, updateBaseMapVisibility } from '../../map/mapController'
+import { getExportMap } from '../../map/exportMapRegistry'
 import { getEffectiveLabelLevels, type LabelLevel } from '../../utils/labelHelpers'
+import { AREA_COMPARE_PALETTE, getActiveScopeItems, scopeItemToScope } from '../../utils/scopeHelpers'
+import { AreaPickerPopover } from '../comparison/AreaPickerPopover'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
@@ -54,23 +58,75 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const {
-    widgetConfigs, setWidgetConfig,
+    widgetConfig, setWidgetConfig,
     mapLabelSource, setMapLabelSource,
     mapLabelColumn, setMapLabelColumn,
     mapLabelLimit, setMapLabelLimit,
     mapLabelThreshold, setMapLabelThreshold,
+    mapLabelTopPerArea, setMapLabelTopPerArea,
+    mapLabelAvoidOverlap, setMapLabelAvoidOverlap,
     mapLabelNameLevel,
     mapLabelLevels, setMapLabelLevels, toggleMapLabelLevel,
     adminLevel,
     geoMode,
-    rawRows,
+    scope,
+    canvasWidgets,
+    firstRawRow,
     globalLabelStyle, updateGlobalLabelStyle,
     showLocationPrefix, setShowLocationPrefix,
     showBaseMap, setShowBaseMap,
     canvasSettings, setCanvasSettings,
-  } = useAppStore()
+    applyMapSettingsToAll,
+    notify,
+  } = useAppStore(useShallow(s => ({
+    widgetConfig: s.widgetConfigs[widgetId] as MapWidgetConfig | undefined,
+    setWidgetConfig: s.setWidgetConfig,
+    mapLabelSource: s.mapLabelSource,
+    setMapLabelSource: s.setMapLabelSource,
+    mapLabelColumn: s.mapLabelColumn,
+    setMapLabelColumn: s.setMapLabelColumn,
+    mapLabelLimit: s.mapLabelLimit,
+    setMapLabelLimit: s.setMapLabelLimit,
+    mapLabelThreshold: s.mapLabelThreshold,
+    setMapLabelThreshold: s.setMapLabelThreshold,
+    mapLabelTopPerArea: s.mapLabelTopPerArea,
+    setMapLabelTopPerArea: s.setMapLabelTopPerArea,
+    mapLabelAvoidOverlap: s.mapLabelAvoidOverlap,
+    setMapLabelAvoidOverlap: s.setMapLabelAvoidOverlap,
+    mapLabelNameLevel: s.mapLabelNameLevel,
+    mapLabelLevels: s.mapLabelLevels,
+    setMapLabelLevels: s.setMapLabelLevels,
+    toggleMapLabelLevel: s.toggleMapLabelLevel,
+    adminLevel: s.adminLevel,
+    geoMode: s.geoMode,
+    scope: s.scope,
+    canvasWidgets: s.canvasWidgets,
+    firstRawRow: s.rawRows[0],
+    globalLabelStyle: s.globalLabelStyle,
+    updateGlobalLabelStyle: s.updateGlobalLabelStyle,
+    showLocationPrefix: s.showLocationPrefix,
+    setShowLocationPrefix: s.setShowLocationPrefix,
+    showBaseMap: s.showBaseMap,
+    setShowBaseMap: s.setShowBaseMap,
+    canvasSettings: s.canvasSettings,
+    setCanvasSettings: s.setCanvasSettings,
+    applyMapSettingsToAll: s.applyMapSettingsToAll,
+    notify: s.notify,
+  })))
 
-  const availableColumns = rawRows.length > 0 ? Object.keys(rawRows[0]) : []
+  const availableColumns = useMemo(() => (firstRawRow ? Object.keys(firstRawRow) : []), [firstRawRow])
+  const mountedRef = useRef(true)
+  const autoFitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (autoFitTimerRef.current) {
+        clearTimeout(autoFitTimerRef.current)
+        autoFitTimerRef.current = null
+      }
+    }
+  }, [widgetId])
 
   const effectiveLabelLevels = getEffectiveLabelLevels(mapLabelLevels, mapLabelNameLevel, adminLevel)
   const isTransparentBg = Boolean(canvasSettings.transparentBg)
@@ -84,24 +140,53 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
     toggleMapLabelLevel(lvl)
   }
 
-  const config = (widgetConfigs[widgetId] ?? {}) as MapWidgetConfig
+  const config = widgetConfig ?? ({} as MapWidgetConfig)
   const setC = (patch: Partial<MapWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
-
-  const handleAutoFit = () => {
-    const scope = useAppStore.getState().scope
-    const map = getMap()
-    if (map) {
-      map.invalidateSize({ animate: false })
-      setTimeout(() => {
-        fitToScopeObject(scope, { padding: [20, 20], duration: 0.6 })
-      }, 100)
-    }
+  const effectiveScope = config.customScope ?? scope
+  const activeScopeItems = getActiveScopeItems(effectiveScope)
+  const mapWidgets = canvasWidgets.filter(w => w.type === 'map')
+  const mapIndex = Math.max(
+    0,
+    mapWidgets.findIndex(w => w.id === widgetId)
+  )
+  const effectiveShowBaseMap = !isTransparentBg && (config.showBaseMap ?? showBaseMap)
+  const pickerItem = activeScopeItems[0] ?? {
+    id: 'all',
+    region: effectiveScope.region || 'all',
+    province: effectiveScope.province || 'all',
+    district: effectiveScope.district || 'all',
+    subdistrict: effectiveScope.subdistrict || 'all',
+    color: AREA_COMPARE_PALETTE[mapIndex % AREA_COMPARE_PALETTE.length],
   }
+
+  const handleAutoFit = (overrideTargetScope?: typeof effectiveScope) => {
+    const targetMap = getExportMap(widgetId)
+    if (!targetMap) return
+    if (autoFitTimerRef.current) {
+      clearTimeout(autoFitTimerRef.current)
+      autoFitTimerRef.current = null
+    }
+    targetMap.invalidateSize({ animate: false })
+    const targetScope = overrideTargetScope ?? effectiveScope
+    autoFitTimerRef.current = setTimeout(() => {
+      autoFitTimerRef.current = null
+      if (!mountedRef.current || getExportMap(widgetId) !== targetMap) return
+      fitLeafletMapToScope(
+        targetMap,
+        targetScope,
+        { padding: [20, 20], duration: 0.6 },
+        () => !mountedRef.current || getExportMap(widgetId) !== targetMap
+      )
+    }, 100)
+  }
+
+  const scopeBadgeBox = isTh ? `เฉพาะกล่อง #${mapIndex + 1}` : `Map #${mapIndex + 1} Only`
+  const scopeBadgeAll = isTh ? 'ทุกแผนที่' : 'All Maps'
 
   return (
     <div className="space-y-4 text-xs">
-      {/* ── Map Layout & Interaction Controls (Option 2, 3, 4) ── */}
-      <CollapsibleSection title={isTh ? '⚙️ การจัดวางและจัดสัดส่วน' : '⚙️ Layout & Aspect Ratio'} defaultOpen={true}>
+      {/* ── Map Layout & Interaction Controls ── */}
+      <CollapsibleSection title={isTh ? `⚙️ การจัดวางและพื้นหลัง (${scopeBadgeBox})` : `⚙️ Layout & Base Map (${scopeBadgeBox})`} defaultOpen={true}>
         {/* Lock Map Interaction */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
           <div className="space-y-0.5 pr-2">
@@ -132,28 +217,56 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
           </label>
         </div>
 
-        {/* Base Map Visibility */}
-        <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
-          <div className="space-y-0.5 pr-2">
-            <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🗺️ แสดงแผนที่พื้นหลัง (Base Map)' : '🗺️ Show Base Map'}</span>
-            <span className="text-[8px] text-slate-500 block">{isTh ? 'ปิดเพื่อแสดงเฉพาะขอบเขตและข้อมูลบนพื้นหลังเปล่า' : 'Hide tile map to show boundaries and data cleanly'}</span>
+        {/* Base Map Visibility (Per-Map Widget + Apply to All) */}
+        <div className="space-y-1.5 pb-2 border-b border-slate-800/60">
+          <div className="flex items-center justify-between">
+            <div className="space-y-0.5 pr-2">
+              <span className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🗺️ แสดงแผนที่พื้นหลัง (Base Map)' : '🗺️ Show Base Map'}</span>
+              <span className="text-[8px] text-slate-500 block">{isTh ? 'เปิด/ปิดแผนที่พื้นหลังเฉพาะกล่องนี้ หรือใช้กับทุกกล่อง' : 'Toggle base tile map for this box or all boxes'}</span>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={effectiveShowBaseMap}
+                onChange={e => {
+                  const next = e.target.checked
+                  setC({ showBaseMap: next })
+                  if (mapIndex === 0 || mapWidgets.length <= 1) {
+                    setShowBaseMap(next)
+                    updateBaseMapVisibility(next)
+                  }
+                  if (next && isTransparentBg) {
+                    setCanvasSettings({ transparentBg: false })
+                  }
+                }}
+                className="sr-only peer"
+              />
+              <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+            </label>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer shrink-0">
-            <input
-              type="checkbox"
-              checked={showBaseMap}
-              onChange={e => {
-                const next = e.target.checked
-                setShowBaseMap(next)
-                updateBaseMapVisibility(next)
-                if (next) {
-                  setCanvasSettings({ transparentBg: false })
+          {mapWidgets.length > 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetShowBaseMap = isTransparentBg ? (config.showBaseMap ?? showBaseMap) : effectiveShowBaseMap
+                applyMapSettingsToAll({
+                  showBaseMap: targetShowBaseMap,
+                  showLabelCallouts: config.showLabelCallouts ?? true,
+                  borderRadius: config.borderRadius ?? 12,
+                  borderWidth: config.borderWidth ?? 0,
+                  borderColor: config.borderColor ?? '#334155',
+                  boxShadow: config.boxShadow ?? 'none',
+                })
+                if (!isTransparentBg) {
+                  updateBaseMapVisibility(targetShowBaseMap)
                 }
+                notify('success', isTh ? `นำสไตล์กล่อง #${mapIndex + 1} ไปใช้กับแผนที่ทั้ง ${mapWidgets.length} กล่องแล้ว` : `Applied Map #${mapIndex + 1} style & base map to all ${mapWidgets.length} maps`)
               }}
-              className="sr-only peer"
-            />
-            <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
-          </label>
+              className="w-full py-1.5 rounded bg-indigo-950/50 hover:bg-indigo-900/60 border border-indigo-700/50 text-indigo-300 text-[9.5px] font-semibold cursor-pointer transition-colors"
+            >
+              {isTh ? 'ใช้สไตล์กล่องนี้ (พื้นหลัง + Callout + กรอบ) กับทุกแผนที่' : 'Apply Style & Base Map to All Maps'}
+            </button>
+          )}
         </div>
 
         {/* Transparent Canvas Background */}
@@ -169,10 +282,10 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
               onChange={e => {
                 const next = e.target.checked
                 setCanvasSettings({ transparentBg: next })
-                if (next) {
-                  setShowBaseMap(false)
-                  updateBaseMapVisibility(false)
-                }
+                const primaryCfg = mapWidgets[0]
+                  ? (useAppStore.getState().widgetConfigs[mapWidgets[0].id] as MapWidgetConfig | undefined)
+                  : undefined
+                updateBaseMapVisibility(!next && (primaryCfg?.showBaseMap ?? showBaseMap))
               }}
               className="sr-only peer"
             />
@@ -180,21 +293,74 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
           </label>
         </div>
 
-        {/* Auto Fit Scope Viewport */}
-        <div className="space-y-1.5 pt-1">
-          <label className="text-[10px] font-semibold text-slate-400 block">{isTh ? '🎯 ซูมกึ่งกลางพื้นที่วิเคราะห์' : '🎯 Center Map on Scope'}</label>
+        {/* Per-Map Area Scope + Auto Fit Viewport */}
+        <div className="space-y-2 pt-1">
+          <div className="space-y-1">
+            <label className="text-[10px] font-semibold text-slate-400 block">
+              {isTh ? '📍 พื้นที่ของกล่องแผนที่นี้' : '📍 Map Widget Area Scope'}
+            </label>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setC({ customScope: null })
+                  handleAutoFit(scope)
+                }}
+                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                  !config.customScope
+                    ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {isTh ? 'ตามขอบเขตหลัก' : 'Global Scope'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!config.customScope) {
+                    setC({ customScope: scopeItemToScope(pickerItem) })
+                  }
+                }}
+                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                  config.customScope
+                    ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {isTh ? 'กำหนดเฉพาะกล่อง' : 'Custom Area'}
+              </button>
+            </div>
+          </div>
+
+          {config.customScope && (
+            <div className="pt-0.5">
+              <AreaPickerPopover
+                value={pickerItem}
+                language={language}
+                screenIndex={mapIndex}
+                onChange={(nextItem) => {
+                  const nextScope = scopeItemToScope(nextItem)
+                  setC({ customScope: nextScope })
+                  handleAutoFit(nextScope)
+                }}
+                onFit={() => handleAutoFit()}
+              />
+            </div>
+          )}
+
+          <label className="text-[10px] font-semibold text-slate-400 block pt-1">{isTh ? '🎯 ซูมกึ่งกลางพื้นที่วิเคราะห์' : '🎯 Center Map on Scope'}</label>
           <button
-            onClick={handleAutoFit}
+            onClick={() => handleAutoFit()}
             className="w-full py-2 bg-blue-950/40 hover:bg-blue-900/60 border border-blue-800/50 hover:border-blue-600/70 rounded-lg text-blue-400 hover:text-blue-300 text-[10px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
-            title={isTh ? 'ซูมและจัดกึ่งกลางแผนที่ให้พอดีกับ Scope พื้นที่ที่กำลังเลือกวิเคราะห์อยู่' : 'Fit and center map to current active scope'}
+            title={isTh ? 'ซูมและจัดกึ่งกลางแผนที่ให้พอดีกับ Scope พื้นที่ของกล่องนี้' : 'Fit and center this map to its active scope'}
           >
             {isTh ? 'จัดแผนที่ให้พอดีขอบเขตวิเคราะห์' : 'Fit Map to Analysis Scope'}
           </button>
         </div>
       </CollapsibleSection>
 
-      {/* ── Label Settings (export-specific overrides) ── */}
-      <CollapsibleSection title={isTh ? '🏷️ ป้ายกำกับบนแผนที่' : '🏷️ Map Labels'} defaultOpen={false}>
+      {/* ── Label Settings (shared across all maps) ── */}
+      <CollapsibleSection title={isTh ? `🏷️ ป้ายกำกับบนแผนที่ (${scopeBadgeAll})` : `🏷️ Map Labels (${scopeBadgeAll})`} defaultOpen={false}>
         {/* Label Source */}
         <div className="space-y-1">
           <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'แสดงป้าย' : 'Label Content'}</label>
@@ -293,6 +459,40 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
               </select>
             </div>
 
+            {(mapLabelLimit === 'top-5' || mapLabelLimit === 'top-10' || mapLabelLimit === 'top-20') && activeScopeItems.length > 1 && (
+              <div className="space-y-1">
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setMapLabelTopPerArea(true)}
+                    className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                      mapLabelTopPerArea
+                        ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {isTh ? 'แยกต่อพื้นที่' : 'Per Area'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapLabelTopPerArea(false)}
+                    className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                      !mapLabelTopPerArea
+                        ? 'bg-blue-600/25 border-blue-500 text-blue-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {isTh ? 'รวมทุกพื้นที่' : 'Combined'}
+                  </button>
+                </div>
+                <p className="text-[8.5px] text-slate-400 leading-snug">
+                  {mapLabelTopPerArea
+                    ? (isTh ? 'แยกแสดง Top N ของแต่ละพื้นที่ (เฉพาะค่า > 0)' : 'Show Top N separately per selected area (values > 0)')
+                    : (isTh ? 'จัดอันดับ Top N รวมทุกพื้นที่ที่เลือก' : 'Rank Top N combined across all selected areas')}
+                </p>
+              </div>
+            )}
+
             {/* Threshold Input */}
             {mapLabelLimit === 'threshold' && (
               <div className="space-y-1">
@@ -352,6 +552,29 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
               </div>
             )}
 
+            {/* Auto Avoid Overlap */}
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800/60">
+              <div className="space-y-0.5 pr-2">
+                <span className="text-[10px] font-semibold text-slate-400 block">
+                  {isTh ? 'หลบป้ายซ้อนทับอัตโนมัติ' : 'Auto Avoid Label Overlap'}
+                </span>
+                <span className="text-[8px] text-slate-500 block">
+                  {isTh
+                    ? 'ขยับป้ายที่ทับกันออกจากจุดกึ่งกลางอัตโนมัติ (คงตำแหน่งป้ายที่ลากเอง)'
+                    : 'Automatically shift colliding labels while preserving dragged labels'}
+                </span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={mapLabelAvoidOverlap}
+                  onChange={e => setMapLabelAvoidOverlap(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+              </label>
+            </div>
+
             {/* Show callouts */}
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-semibold text-slate-400">{isTh ? 'เส้นชี้เป้า (Callout)' : 'Callout Leader Lines'}</span>
@@ -366,7 +589,7 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
       </CollapsibleSection>
 
       {/* ── Box Card Styling for Map Widget ── */}
-      <CollapsibleSection title={isTh ? '📦 กรอบและรูปเล่มแผนที่' : '📦 Map Frame & Shadow'} defaultOpen={false}>
+      <CollapsibleSection title={isTh ? `📦 กรอบและรูปเล่มแผนที่ (${scopeBadgeBox})` : `📦 Map Frame & Shadow (${scopeBadgeBox})`} defaultOpen={false}>
 
         {/* Border Radius */}
         <div className="space-y-1">

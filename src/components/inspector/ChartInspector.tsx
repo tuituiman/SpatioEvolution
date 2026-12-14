@@ -1,8 +1,12 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useAppStore } from '../../store/useAppStore'
-import type { ChartWidgetConfig } from '../../store/useAppStore'
+import { useShallow } from 'zustand/react/shallow'
+import { useAppStore, type ChartWidgetConfig, type MapWidgetConfig } from '../../store/useAppStore'
 import { getDateModeLabel } from '../../utils/dateGrouping'
+import {
+  formatScopeItemLabel,
+  resolveChartAreas,
+} from '../../utils/scopeHelpers'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
@@ -54,16 +58,160 @@ const CollapsibleSection: React.FC<{ title: string; children: React.ReactNode; d
 export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
-  const { widgetConfigs, setWidgetConfig, groupingMode, rawRows, isCumulative } = useAppStore()
+  const {
+    widgetConfigs,
+    setWidgetConfig,
+    groupingMode,
+    hasData,
+    isCumulative,
+    epiCurveMode,
+    canvasWidgets,
+    scope,
+    epiCompareMode,
+  } = useAppStore(useShallow(s => ({
+    widgetConfigs: s.widgetConfigs,
+    setWidgetConfig: s.setWidgetConfig,
+    groupingMode: s.groupingMode,
+    hasData: s.rawRows.length > 0,
+    isCumulative: s.isCumulative,
+    epiCurveMode: s.epiCurveMode,
+    canvasWidgets: s.canvasWidgets,
+    scope: s.scope,
+    epiCompareMode: s.epiCompareMode,
+  })))
   const config = (widgetConfigs[widgetId] ?? {}) as ChartWidgetConfig
   const setC = (patch: Partial<ChartWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
+  const effectiveCumulativeMode = config.cumulativeMode ?? epiCurveMode
 
-  const hasData = rawRows.length > 0
+  const mapWidgets = canvasWidgets.filter(w => w.type === 'map')
+  const chartWidgets = canvasWidgets.filter(w => w.type === 'chart')
+  const chartIdx = Math.max(0, chartWidgets.findIndex(w => w.id === widgetId))
+  const dataSourceMode = config.dataSourceMode === 'linked-map' ? 'linked-map' : 'auto-canvas'
+  const validLinkedMapId =
+    config.linkedMapId && mapWidgets.some(m => m.id === config.linkedMapId)
+      ? config.linkedMapId
+      : (mapWidgets[0]?.id ?? '')
+
+  const { areas: resolvedAreas, autoMulti } = useMemo(
+    () =>
+      resolveChartAreas({
+        dataSourceMode,
+        linkedMapId: config.linkedMapId,
+        customAreas: config.customAreas,
+        globalScope: scope,
+        canvasWidgets,
+        widgetConfigs,
+        isExportPreview: true,
+      }),
+    [dataSourceMode, config.linkedMapId, config.customAreas, scope, canvasWidgets, widgetConfigs]
+  )
+
+  const effectiveCompare =
+    config.compareMode === 'combined'
+      ? false
+      : config.compareMode === 'compare'
+        ? resolvedAreas.length > 1
+        : resolvedAreas.length > 1 && (epiCompareMode === 'compare' || autoMulti)
+
+  const formatMapOptionLabel = (mapWId: string, idx: number) => {
+    const cfg = widgetConfigs[mapWId] as MapWidgetConfig | undefined
+    const mScope = cfg?.customScope ?? scope
+    const first = mScope.areas?.[0] ?? {
+      region: mScope.region,
+      province: mScope.province,
+      district: mScope.district,
+      subdistrict: mScope.subdistrict || 'all',
+    }
+    const label = formatScopeItemLabel(first, language)
+    const extraCount = (mScope.areas?.length ?? 0) > 1 ? ` +${mScope.areas!.length - 1}` : ''
+    return isTh ? `แผนที่ #${idx + 1}: ${label}${extraCount}` : `Map #${idx + 1}: ${label}${extraCount}`
+  }
 
   return (
     <div className="space-y-4 text-xs">
+      {/* 0. Data Source & Multi-Series Controls */}
+      <CollapsibleSection
+        title={isTh ? `🔗 แหล่งข้อมูลและเส้นกราฟ (#${chartIdx + 1})` : `🔗 Data Source & Series (#${chartIdx + 1})`}
+        defaultOpen={true}
+      >
+        <div className="space-y-1">
+          <label className="text-[10px] font-semibold text-slate-400">
+            {isTh ? 'แหล่งพื้นที่ของกราฟนี้' : 'Chart Area Source'}
+          </label>
+          <select
+            value={dataSourceMode}
+            onChange={e => {
+              const mode = e.target.value as NonNullable<ChartWidgetConfig['dataSourceMode']>
+              const patch: Partial<ChartWidgetConfig> = { dataSourceMode: mode }
+              if (
+                mode === 'linked-map' &&
+                mapWidgets.length > 0 &&
+                (!config.linkedMapId || !mapWidgets.some(m => m.id === config.linkedMapId))
+              ) {
+                patch.linkedMapId = mapWidgets[Math.min(chartIdx, mapWidgets.length - 1)]?.id ?? mapWidgets[0].id
+              }
+              setC(patch)
+            }}
+            className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] cursor-pointer focus:outline-none"
+          >
+            <option value="auto-canvas">{isTh ? 'ทุกแผนที่บนกระดาน (Auto Canvas)' : 'All Canvas Maps (Auto)'}</option>
+            <option value="linked-map" disabled={mapWidgets.length === 0}>
+              {isTh ? 'ผูกกับแผนที่เฉพาะกล่อง (Linked Map)' : 'Link to Specific Map Box'}
+            </option>
+          </select>
+        </div>
+
+        {dataSourceMode === 'linked-map' && mapWidgets.length > 0 && (
+          <div className="space-y-1">
+            <label className="text-[10px] font-semibold text-slate-400">
+              {isTh ? 'เลือกกล่องแผนที่' : 'Linked Map Box'}
+            </label>
+            <select
+              value={validLinkedMapId}
+              onChange={e => setC({ linkedMapId: e.target.value || null })}
+              className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] cursor-pointer focus:outline-none"
+            >
+              {mapWidgets.map((mw, idx) => (
+                <option key={mw.id} value={mw.id}>
+                  {formatMapOptionLabel(mw.id, idx)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {resolvedAreas.length > 1 && (
+          <div className="space-y-1.5 pt-1 border-t border-slate-800/60">
+            <label className="text-[10px] font-semibold text-slate-400 block">
+              {isTh ? 'การแสดงผลหลายพื้นที่' : 'Multi-Area Display'}
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setC({ compareMode: 'compare' })}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                  effectiveCompare ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                }`}
+              >
+                {isTh ? 'แยกเส้นเปรียบเทียบ' : 'Separate Lines'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setC({ compareMode: 'combined' })}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                  !effectiveCompare ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                }`}
+              >
+                {isTh ? 'รวมกราฟเดียว' : 'Combined'}
+              </button>
+            </div>
+          </div>
+        )}
+
+      </CollapsibleSection>
+
       {/* 1. Chart Style & Colors */}
-      <CollapsibleSection title={isTh ? '📊 รูปแบบและสีของกราฟ' : '📊 Chart Type & Colors'} defaultOpen={true}>
+      <CollapsibleSection title={isTh ? '📊 รูปแบบและสีของกราฟ' : '📊 Chart Type & Colors'} defaultOpen={false}>
         <div className="space-y-1">
           <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'ประเภทกราฟ' : 'Chart Type'}</label>
           <div className="grid grid-cols-3 gap-1.5">
@@ -71,12 +219,15 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
               { id: 'bar', label: isTh ? '📊 แท่ง' : '📊 Bar' },
               { id: 'line', label: isTh ? '📈 เส้น' : '📈 Line' },
               { id: 'area', label: isTh ? '🏔 พื้นที่' : '🏔 Area' },
-            ] as const).map(opt => (
-              <button key={opt.id} onClick={() => setC({ chartType: opt.id })}
-                className={`py-2 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.chartType ?? 'bar') === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
-                {opt.label}
-              </button>
-            ))}
+            ] as const).map(opt => {
+              const effectiveChartType = config.chartType ?? (effectiveCompare ? 'line' : 'bar')
+              return (
+                <button key={opt.id} onClick={() => setC({ chartType: opt.id })}
+                  className={`py-2 rounded text-[10px] font-bold transition-all cursor-pointer ${effectiveChartType === opt.id ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>
+                  {opt.label}
+                </button>
+              )
+            })}
           </div>
         </div>
 
@@ -86,13 +237,13 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 onClick={() => setC({ cumulativeMode: 'cumulative' })}
-                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${(config.cumulativeMode ?? 'cumulative') === 'cumulative' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${effectiveCumulativeMode === 'cumulative' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
               >
                 {isTh ? '∑ สะสม (ค่อยๆ สูงขึ้น)' : '∑ Cumulative'}
               </button>
               <button
                 onClick={() => setC({ cumulativeMode: 'interval' })}
-                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${config.cumulativeMode === 'interval' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
+                className={`py-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${effectiveCumulativeMode === 'interval' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
               >
                 {isTh ? 'รายช่วงเวลา' : 'Per Period'}
               </button>
@@ -101,29 +252,211 @@ export const ChartInspector: React.FC<Props> = ({ widgetId }) => {
         )}
 
         <hr className="border-slate-800" />
-        <Swatch value={config.barColor ?? '#3b82f6'} onChange={v => setC({ barColor: v })} label={isTh ? 'สีแท่ง/เส้นหลัก' : 'Primary Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
-        <Swatch value={config.barActiveColor ?? '#f59e0b'} onChange={v => setC({ barActiveColor: v })} label={isTh ? 'สีช่วงเวลาที่เลือก' : 'Active Period Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
-        <Swatch value={config.peakColor ?? '#ef4444'} onChange={v => setC({ peakColor: v })} label={isTh ? 'สีจุดสูงสุด (Peak)' : 'Peak Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
-        <Swatch value={config.gridColor ?? ''} onChange={v => setC({ gridColor: v })} label={isTh ? 'สีเส้น Grid' : 'Grid Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+
+        {effectiveCompare && resolvedAreas.length > 1 ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[10px] font-semibold text-slate-400">
+                {isTh ? '🎨 สีแยกตามพื้นที่' : '🎨 Area Series Colors'}
+              </label>
+              {config.seriesColors && Object.keys(config.seriesColors).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setC({ seriesColors: undefined })}
+                  className="text-[9px] font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+                >
+                  {isTh ? 'รีเซ็ตสี' : 'Reset'}
+                </button>
+              )}
+            </div>
+            <div className="space-y-1">
+              {resolvedAreas.map(area => {
+                const activeColor = config.seriesColors?.[area.id] || area.color
+                return (
+                  <div key={area.id} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/70 border border-slate-800">
+                    <span className="text-[10px] text-slate-200 truncate">{formatScopeItemLabel(area, language)}</span>
+                    <input
+                      type="color"
+                      value={safeHex(activeColor, '#3b82f6')}
+                      onChange={e =>
+                        setC({
+                          seriesColors: {
+                            ...(config.seriesColors || {}),
+                            [area.id]: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent shrink-0"
+                      title={isTh ? 'เปลี่ยนสีพื้นที่นี้' : 'Customize series color'}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Chart Legend Position & Alignment */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-800/60">
+              <label className="text-[10px] font-semibold text-slate-400 block">
+                {isTh ? '📍 ตำแหน่งคำอธิบายสีกราฟ' : '📍 Chart Legend Position'}
+              </label>
+              <div className="grid grid-cols-4 gap-1">
+                {([
+                  { id: 'top', label: isTh ? 'บน' : 'Top' },
+                  { id: 'bottom', label: isTh ? 'ล่าง' : 'Bottom' },
+                  { id: 'left', label: isTh ? 'ซ้าย' : 'Left' },
+                  { id: 'right', label: isTh ? 'ขวา' : 'Right' },
+                  { id: 'inside-top-left', label: isTh ? 'ใน:ซ้าย' : 'In:Left' },
+                  { id: 'inside-top-right', label: isTh ? 'ใน:ขวา' : 'In:Right' },
+                  { id: 'hidden', label: isTh ? 'ซ่อน' : 'Hide' },
+                ] as const).map(pos => (
+                  <button
+                    key={pos.id}
+                    type="button"
+                    onClick={() => setC({ legendPosition: pos.id })}
+                    className={`py-1 rounded text-[9.5px] font-bold transition-all cursor-pointer ${
+                      (config.legendPosition ?? 'top') === pos.id
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                    }`}
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+              {((config.legendPosition ?? 'top') === 'top' || (config.legendPosition ?? 'top') === 'bottom') && (
+                <div className="grid grid-cols-3 gap-1 pt-0.5">
+                  {([
+                    { id: 'left', label: isTh ? 'ชิดซ้าย' : 'Left' },
+                    { id: 'center', label: isTh ? 'กึ่งกลาง' : 'Center' },
+                    { id: 'right', label: isTh ? 'ชิดขวา' : 'Right' },
+                  ] as const).map(al => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => setC({ legendAlign: al.id })}
+                      className={`py-1 rounded text-[9px] font-semibold transition-all cursor-pointer ${
+                        (config.legendAlign ?? 'left') === al.id
+                          ? 'bg-indigo-600/80 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                      }`}
+                    >
+                      {al.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <Swatch value={config.barColor ?? '#3b82f6'} onChange={v => setC({ barColor: v })} label={isTh ? 'สีแท่ง/เส้นหลัก' : 'Primary Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+        )}
 
         <hr className="border-slate-800" />
-        <div className="space-y-2.5">
-          {([
-            { key: 'showGrid', label: 'Grid Lines', emoji: '📏' },
-            { key: 'showMaxMarker', label: isTh ? 'จุดสูงสุด (MAX)' : 'Peak Marker (MAX)', emoji: '🔺' },
-            { key: 'showNowMarker', label: isTh ? 'เวลาปัจจุบัน (NOW)' : 'Current Time (NOW)', emoji: '📍' },
-          ] as const).map(item => (
-            <div key={item.key} className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold text-slate-400">{item.emoji} {item.label}</span>
+        <div className="space-y-3">
+          {/* Active / Selected Period (NOW) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-slate-400">📍 {isTh ? 'เวลาปัจจุบัน (NOW)' : 'Current Time (NOW)'}</span>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input type="checkbox"
-                  checked={(config[item.key] as boolean) ?? true}
-                  onChange={e => setC({ [item.key]: e.target.checked } as any)}
+                  checked={config.showNowMarker ?? true}
+                  onChange={e => setC({ showNowMarker: e.target.checked })}
                   className="sr-only peer" />
                 <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
               </label>
             </div>
-          ))}
+            {(config.showNowMarker ?? true) && (
+              <>
+                <Swatch
+                  value={config.barActiveColor ?? '#f59e0b'}
+                  onChange={v => setC({ barActiveColor: v })}
+                  label={isTh ? 'สีช่วงเวลาที่เลือก / NOW' : 'Selected / Active Color'}
+                  title={isTh ? 'เลือกสีเอง' : 'Custom color'}
+                />
+                {effectiveCompare && resolvedAreas.length > 1 && (
+                  <p className="text-[9px] text-slate-500">
+                    {isTh ? 'ใช้กับเส้น NOW + แถบช่วงที่เลือก + ขอบจุด/แท่ง' : 'Controls NOW line, selected band & active ring'}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Peak Marker (MAX) */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-slate-400">🔺 {isTh ? 'จุดสูงสุด (MAX)' : 'Peak Marker (MAX)'}</span>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input type="checkbox"
+                  checked={config.showMaxMarker ?? true}
+                  onChange={e => setC({ showMaxMarker: e.target.checked })}
+                  className="sr-only peer" />
+                <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+              </label>
+            </div>
+            {(config.showMaxMarker ?? true) && (
+              <>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-semibold text-slate-400 block">
+                    {isTh ? 'รูปแบบป้าย MAX' : 'MAX Label Format'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setC({ maxLabelFormat: 'label' })}
+                      className={`py-1 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                        (config.maxLabelFormat ?? 'label') === 'label'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                      }`}
+                    >
+                      MAX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setC({ maxLabelFormat: 'label-value' })}
+                      className={`py-1 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                        config.maxLabelFormat === 'label-value'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                      }`}
+                    >
+                      {isTh ? 'MAX + ค่า' : 'MAX + Value'}
+                    </button>
+                  </div>
+                </div>
+                {effectiveCompare && resolvedAreas.length > 1 ? (
+                  <p className="text-[9px] text-slate-500">
+                    {isTh ? 'ใช้สีเดียวกับเส้นแต่ละพื้นที่ + เส้นชี้หลบซ้อนทับ' : "Uses each area's series color with callout pointer"}
+                  </p>
+                ) : (
+                  <Swatch
+                    value={config.peakColor ?? '#ef4444'}
+                    onChange={v => setC({ peakColor: v })}
+                    label={isTh ? 'สีจุดสูงสุด (Peak)' : 'Peak Color'}
+                    title={isTh ? 'เลือกสีเอง' : 'Custom color'}
+                  />
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Grid Lines */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-slate-400">📏 Grid Lines</span>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input type="checkbox"
+                  checked={config.showGrid ?? true}
+                  onChange={e => setC({ showGrid: e.target.checked })}
+                  className="sr-only peer" />
+                <div className="w-8 h-4 bg-slate-800 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-500 after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-checked:after:bg-white" />
+              </label>
+            </div>
+            {(config.showGrid ?? true) && (
+              <Swatch value={config.gridColor ?? ''} onChange={v => setC({ gridColor: v })} label={isTh ? 'สีเส้น Grid' : 'Grid Color'} title={isTh ? 'เลือกสีเอง' : 'Custom color'} />
+            )}
+          </div>
         </div>
 
         {/* Global Grouping Mode info */}

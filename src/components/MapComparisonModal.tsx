@@ -37,11 +37,14 @@ import { cleanName } from '../data/thaiNormalizer'
 import { computeScopeItemBounds } from '../data/healthZones'
 import {
   getActiveCoordinatesSlice,
+  getCoordinateKdeSurface,
   getPointCategoryEntries,
   hasNumericPointValues,
-  isExplicitCssColor,
+  mountKdeLayerOnGroup,
+  resolveCoordinatePointColor,
   type PointRecord,
 } from '../map/pointLayer'
+import { formatKdeDensity } from '../map/kdeEngine'
 import { createPointMarker, type PointShape } from '../map/pointShapes'
 import { PointShapeIcon } from './PointShapeIcon'
 import { AreaPickerPopover } from './comparison/AreaPickerPopover'
@@ -162,6 +165,17 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     showBorders,
     geoMode,
     pointStyle,
+    pointColor,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    kdeClipToScope,
+    kdeOpacity,
+    kdeShowPoints,
+    kdePointColor,
     pointCategoryVisual,
     pointCategoryStyles,
     pointSize,
@@ -199,6 +213,17 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       showBorders: s.showBorders,
       geoMode: s.geoMode,
       pointStyle: s.pointStyle,
+      pointColor: s.pointColor,
+      pointColorStrategy: s.pointColorStrategy,
+      kdeKernel: s.kdeKernel,
+      kdeBandwidthMode: s.kdeBandwidthMode,
+      kdeBandwidthKm: s.kdeBandwidthKm,
+      kdeScaleMode: s.kdeScaleMode,
+      kdeWeighted: s.kdeWeighted,
+      kdeClipToScope: s.kdeClipToScope,
+      kdeOpacity: s.kdeOpacity,
+      kdeShowPoints: s.kdeShowPoints,
+      kdePointColor: s.kdePointColor,
       pointCategoryVisual: s.pointCategoryVisual,
       pointCategoryStyles: s.pointCategoryStyles,
       pointSize: s.pointSize,
@@ -222,12 +247,21 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     }))
   )
 
-  const isSystemDark =
+  const [isSystemDark, setIsSystemDark] = useState(() =>
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (e: MediaQueryListEvent) => setIsSystemDark(e.matches)
+    mq.addEventListener?.('change', onChange)
+    return () => mq.removeEventListener?.('change', onChange)
+  }, [])
   const isDark = theme === 'dark' || (theme === 'system' && isSystemDark)
   const isStatic = periods.length <= 1
+  const hasPeriods = periods.length > 0
   const clampedStart = useMemo(() => {
     if (!timelineStartKey) return 0
     const idx = periods.findIndex(p => p.key === timelineStartKey)
@@ -258,6 +292,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
   const compareMapsRef = useRef<Record<number, L.Map>>({})
   const dataLayersRef = useRef<Record<number, L.GeoJSON>>({})
+  const choroSigRef = useRef<Record<number, string>>({})
   const pointLayersRef = useRef<Record<number, L.LayerGroup>>({})
   const pendingFitScreenRef = useRef<number | null>(null)
   const initialGeoFitDoneRef = useRef<boolean>(false)
@@ -265,6 +300,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   const provBordersRef = useRef<Record<number, L.GeoJSON>>({})
   const distBordersRef = useRef<Record<number, L.GeoJSON>>({})
   const subBordersRef = useRef<Record<number, L.GeoJSON>>({})
+  const fitTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({})
   const isSyncingRef = useRef(false)
   const scopeBoundsRef = useRef<L.LatLngBounds | null>(null)
   const captureRef = useRef<HTMLDivElement>(null)
@@ -318,12 +354,14 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       (mode === 'areas' && screenScopes.slice(0, Number(count)).some(s => s.subdistrict !== 'all'))
 
     const tasks: Promise<void>[] = []
-    if (needsDist) tasks.push(ensureGeoLevelLoaded('district'))
-    if (needsSub) tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    if (needsDist && registry.getFeatures('district').length === 0) tasks.push(ensureGeoLevelLoaded('district'))
+    if (needsSub && registry.getFeatures('subdistrict').length === 0) tasks.push(ensureGeoLevelLoaded('subdistrict'))
     if (tasks.length === 0) return
-    Promise.all(tasks).then(() => {
-      if (!cancelled) setGeoTick(g => g + 1)
-    })
+    Promise.all(tasks)
+      .then(() => {
+        if (!cancelled) setGeoTick(g => g + 1)
+      })
+      .catch(err => console.warn('[MapCompare] Geo load error:', err))
     return () => {
       cancelled = true
     }
@@ -464,6 +502,19 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     geoTick,
   ])
 
+  const hasNumericPointVal = useMemo(
+    () => geoMode === 'coordinate' && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode }),
+    [geoMode, rawRows, dataKeys, periods, ingestionMode]
+  )
+  const pointCategoryEntries = useMemo(
+    () => (geoMode === 'coordinate' && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []),
+    [geoMode, rawRows, dataKeys, pointCategoryStyles]
+  )
+  const pointCategoryMap = useMemo(
+    () => new Map(pointCategoryEntries.map(e => [e.label, e])),
+    [pointCategoryEntries]
+  )
+
   const screenStats = useMemo(() => {
     if (mode !== 'areas' || !isOpen) {
       return [] as { sum: number; max: number; pointsCount: number }[]
@@ -473,13 +524,13 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     const stepIdx = periods.findIndex(p => p.key === activeAreaPeriodKey)
     const activeDict =
       compareCumulative && stepIdx !== -1
-        ? buildCumulativeSlice(dictionary, periods, stepIdx, clampedStart)
+        ? buildCumulativeSlice(dictionary, periods, stepIdx, 0)
         : dictionary
     const activeKey = compareCumulative && stepIdx !== -1 ? '__cumulative__' : activeAreaPeriodKey
-    const sliceStart = stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0
+    const sliceStart = 0
     const keysToUse =
       compareCumulative && stepIdx !== -1 ? periods.slice(sliceStart, stepIdx + 1).map(p => p.key) : [activeAreaPeriodKey]
-    const hasNumPt = geoMode === 'coordinate' && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+    const hasNumPt = hasNumericPointVal
     const allFeatures = registry.getFeatures(adminLevel)
 
     return activeSlots.map(item => {
@@ -549,6 +600,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   }
 
   function destroyMaps() {
+    Object.values(fitTimersRef.current).forEach(clearTimeout)
+    fitTimersRef.current = {}
     Object.entries(compareMapsRef.current).forEach(([idxStr, m]) => {
       const idx = Number(idxStr)
       if (m) {
@@ -566,6 +619,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       delete compareMapsRef.current[idx]
     })
     dataLayersRef.current = {}
+    choroSigRef.current = {}
     pointLayersRef.current = {}
     tileLayersRef.current = {}
     provBordersRef.current = {}
@@ -643,7 +697,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
   // Initialize Leaflet maps when open or layout count changes
   useEffect(() => {
-    if (!isOpen || periods.length === 0) return
+    if (!isOpen || !hasPeriods) return
 
     destroyMaps()
 
@@ -706,8 +760,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     return () => {
       destroyMaps()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, count])
+  }, [isOpen, count, hasPeriods])
 
   // Sync base map tile layer without recreating maps
   useEffect(() => {
@@ -804,6 +857,30 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     }
   }
 
+  // Compute shared scopeBounds once in Time Mode when scope/adminLevel/geoTick changes
+  useEffect(() => {
+    if (!isOpen || mode !== 'time') {
+      scopeBoundsRef.current = null
+      return
+    }
+    const allFeatures = registry.getFeatures(adminLevel)
+    if (allFeatures.length === 0) {
+      scopeBoundsRef.current = null
+      return
+    }
+    const filters = getScopeFilters(scope)
+    const features = allFeatures.filter(f => {
+      const { pCode, aCode, tCode } = getLocKeys(f.properties, adminLevel)
+      return isInScope(pCode, aCode, filters, tCode)
+    })
+    if (features.length === 0) {
+      scopeBoundsRef.current = null
+      return
+    }
+    const tempGeo = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject)
+    scopeBoundsRef.current = tempGeo.getBounds().isValid() ? tempGeo.getBounds() : null
+  }, [isOpen, mode, adminLevel, scope, geoTick])
+
   const renderPointLayerForMap = (
     idx: number,
     map: L.Map,
@@ -813,14 +890,13 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     useCumulative: boolean
   ) => {
     const stepIdx = periods.findIndex(p => p.key === periodKey)
-    const sliceStart = stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0
+    const sliceStart = mode === 'areas' ? 0 : (stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0)
     const keysToUse = useCumulative && stepIdx !== -1 ? periods.slice(sliceStart, stepIdx + 1).map(p => p.key) : [periodKey]
     const sliceData = getActiveCoordinatesSlice(keysToUse, targetScope)
     if (sliceData.length === 0) return
 
-    const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
-    const categoryEntries = getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
-    const categoryMap = new Map(categoryEntries.map(e => [e.label, e]))
+    const hasNumericVal = hasNumericPointVal
+    const categoryMap = pointCategoryMap
 
     const pointGroup = L.layerGroup([])
     const breaks = activeBreaks.length > 0 ? activeBreaks : [1, 5, 10, 50, 100]
@@ -832,29 +908,30 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       return 'circle'
     }
 
-    const resolvePtColor = (pt: PointRecord, fallback: string) => {
-      if (pt.color && isExplicitCssColor(pt.color)) return pt.color
-      if (pt.category && (pointCategoryVisual === 'color' || pointCategoryVisual === 'both')) {
-        return categoryMap.get(pt.category)?.color ?? fallback
-      }
-      if (hasNumericVal && pt.value > 0 && (colorMode === 'value' || pointCategoryVisual === 'shape')) {
-        return getColor(pt.value, breaks, palette, customColors)
-      }
-      return fallback
-    }
+    const resolvePtColor = (pt: PointRecord, fallback: string) =>
+      resolveCoordinatePointColor(pt, {
+        colorMode,
+        pointColorStrategy,
+        pointColor: fallback,
+        pointCategoryVisual,
+        categoryMap,
+        hasNumericVal,
+        breaks,
+        palette,
+        customColors,
+      })
 
+    const basePointColor = pointColor || '#3b82f6'
     const textStatVal = isTh ? 'ค่าตัวเลขสถิติ:' : 'Statistical value:'
     const textCoords = isTh ? 'พิกัด:' : 'Coords:'
-    const textOutbreakCoords = isTh ? 'จุดพิกัดระบาด' : 'Outbreak coordinates'
-    const textCaseDensity = isTh ? 'ความหนาแน่น:' : 'Density:'
     const textPatientLocation = isTh ? 'จุดพิกัด' : 'Point'
 
-    const buildCompareTooltip = (pt: PointRecord, defaultTitle: string, densityMode = false) => {
+    const buildCompareTooltip = (pt: PointRecord, defaultTitle: string) => {
       const catHtml = pt.category
         ? `<div>${escapeHtml(dataKeys.color || (isTh ? 'หมวดหมู่' : 'Category'))}: <span class="text-emerald-500 font-bold">${escapeHtml(pt.category)}</span></div>`
         : ''
       const valHtml = hasNumericVal
-        ? `<div>${densityMode ? textCaseDensity : textStatVal} <span class="text-indigo-600 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()}</span></div>`
+        ? `<div>${textStatVal} <span class="text-indigo-600 dark:text-indigo-400 font-bold">${pt.value.toLocaleString()}</span></div>`
         : ''
       return `
         <div class="p-1 text-spatio-text text-xs font-semibold">
@@ -869,7 +946,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     if (pointStyle === 'proportional') {
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0 && !pt.color) return
-        const color = resolvePtColor(pt, '#3b82f6')
+        const color = resolvePtColor(pt, basePointColor)
         const shape = resolvePtShape(pt)
         const baseRadius = Math.max(4, pointSize - 1)
         const scaleFactor = Math.sqrt(Math.max(0, pt.value)) * 2.5
@@ -905,41 +982,29 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         pointGroup.addLayer(marker)
       })
     } else if (pointStyle === 'heatmap') {
-      sliceData.forEach(pt => {
-        if (hasNumericVal && pt.value <= 0) return
-        const heatColor = pt.color ? resolvePtColor(pt, '#ef4444') : '#ef4444'
-        const marker = L.circle([pt.lat, pt.lng], {
-          pane: 'bubblePane',
-          radius: 2500,
-          fillColor: heatColor,
-          fillOpacity: Math.min(0.2, 0.02 * Math.max(1, pt.value)),
-          color: heatColor,
-          weight: 0,
-          opacity: 0,
-        })
-        marker.bindTooltip(buildCompareTooltip(pt, textOutbreakCoords, true), {
-          direction: 'top',
-          className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2',
-        })
-        pointGroup.addLayer(marker)
-      })
-      sliceData.forEach(pt => {
-        if (hasNumericVal && pt.value <= 0) return
-        const marker = L.circleMarker([pt.lat, pt.lng], {
-          pane: 'bubblePane',
-          radius: 3,
-          fillColor: '#ffffff',
-          fillOpacity: 0.9,
-          color: '#e2e8f0',
-          weight: 1,
-          interactive: false,
-        })
-        pointGroup.addLayer(marker)
+      mountKdeLayerOnGroup(pointGroup, sliceData, {
+        paneName: 'bubblePane',
+        scope: targetScope,
+        adminLevel,
+        hasNumericVal,
+        palette,
+        customColors,
+        kdeKernel,
+        kdeBandwidthMode,
+        kdeBandwidthKm,
+        kdeScaleMode,
+        kdeWeighted,
+        kdeClipToScope,
+        kdeOpacity,
+        kdeShowPoints,
+        kdePointColor,
+        pointSize,
+        buildTooltip: pt => buildCompareTooltip(pt, textPatientLocation),
       })
     } else {
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0 && !pt.color) return
-        const fillColor = resolvePtColor(pt, '#4f46e5')
+        const fillColor = resolvePtColor(pt, basePointColor)
         const shape = resolvePtShape(pt)
         const marker = createPointMarker([pt.lat, pt.lng], {
           pane: 'bubblePane',
@@ -1075,10 +1140,6 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     const map = compareMapsRef.current[idx]
     if (!map) return
 
-    if (dataLayersRef.current[idx]) {
-      map.removeLayer(dataLayersRef.current[idx])
-      delete dataLayersRef.current[idx]
-    }
     if (pointLayersRef.current[idx]) {
       map.removeLayer(pointLayersRef.current[idx])
       delete pointLayersRef.current[idx]
@@ -1088,30 +1149,61 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     if (allFeatures.length === 0) return
 
     const filters = getScopeFilters(targetScope)
-    const features = allFeatures.filter(f => {
-      const { pCode, aCode, tCode } = getLocKeys(f.properties, adminLevel)
-      return isInScope(pCode, aCode, filters, tCode)
-    })
+    const scopeSig = JSON.stringify(targetScope)
+    const nextChoroSig = `${adminLevel}|${geoMode}|${displayMode}|${showBoundaries ? 1 : 0}|${geoTick}|${scopeSig}`
+    const canReuseChoro =
+      geoMode !== 'coordinate' &&
+      displayMode !== 'bubble' &&
+      showBoundaries &&
+      dataLayersRef.current[idx] != null &&
+      choroSigRef.current[idx] === nextChoroSig
 
-    if (features.length === 0) {
-      renderBordersForMap(idx, map, filters)
+    if (!canReuseChoro && dataLayersRef.current[idx]) {
+      map.removeLayer(dataLayersRef.current[idx])
+      delete dataLayersRef.current[idx]
+      delete choroSigRef.current[idx]
+    }
+
+    const features = canReuseChoro
+      ? []
+      : allFeatures.filter(f => {
+          const { pCode, aCode, tCode } = getLocKeys(f.properties, adminLevel)
+          return isInScope(pCode, aCode, filters, tCode)
+        })
+
+    if (!canReuseChoro && features.length === 0) {
       return
     }
 
-    if (mode === 'time') {
-      const tempGeo = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject)
-      if (tempGeo.getBounds().isValid()) {
-        scopeBoundsRef.current = tempGeo.getBounds()
+    const stepIdx = periods.findIndex(p => p.key === periodKey)
+    const cumStart = mode === 'areas' ? 0 : clampedStart
+    const activeDict =
+      useCumulative && stepIdx !== -1 ? buildCumulativeSlice(dictionary, periods, stepIdx, cumStart) : dictionary
+    const activeKey = useCumulative && stepIdx !== -1 ? '__cumulative__' : periodKey
+    const hideChoroValue = colorMode === 'custom' && !dataKeys.value && !!dataKeys.color
+
+    const buildChoroTooltip = (p: string, a: string, tName: string, val: number) => {
+      let title: string
+      if (language === 'en') {
+        title = p
+        if (adminLevel === 'district') title = `${a}, ${p}`
+        if (adminLevel === 'subdistrict') title = `${tName}, ${a}, ${p}`
+      } else {
+        const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
+        const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
+        const ct = tName.replace(/^(ตำบล|ต\.)/, '').trim()
+        title = `จ.${cp}`
+        if (adminLevel === 'district') title = `อ.${ca}, ${title}`
+        if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
       }
+      const valRow = hideChoroValue
+        ? ''
+        : `<div class="flex items-center justify-between gap-3 text-[9px]"><span class="text-spatio-muted">${isTh ? 'จำนวน:' : 'Count:'}</span><span class="font-bold text-indigo-600 dark:text-indigo-400 font-mono">${val.toLocaleString()}</span></div>`
+      return `<div class="flex flex-col gap-0.5 font-sans"><div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${escapeHtml(title)}</div>${valRow}</div>`
     }
 
-    const stepIdx = periods.findIndex(p => p.key === periodKey)
-    const activeDict =
-      useCumulative && stepIdx !== -1 ? buildCumulativeSlice(dictionary, periods, stepIdx, clampedStart) : dictionary
-    const activeKey = useCumulative && stepIdx !== -1 ? '__cumulative__' : periodKey
-
     if (geoMode === 'coordinate') {
-      if (showBoundaries) {
+      if (showBoundaries && !dataLayersRef.current[idx]) {
         const baseLayer = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject, {
           pane: 'choroplethPane',
           style: feature => {
@@ -1121,61 +1213,75 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           },
         }).addTo(map)
         dataLayersRef.current[idx] = baseLayer
+        choroSigRef.current[idx] = nextChoroSig
       }
       renderPointLayerForMap(idx, map, periodKey, targetScope, activeBreaks, useCumulative)
     } else if (!showBoundaries) {
       // Skip polygons when showBoundaries is false
     } else if (displayMode === 'bubble') {
       renderBubbleLayerForMap(idx, map, activeDict, activeKey, features, filters, activeBreaks)
+    } else if (canReuseChoro) {
+      dataLayersRef.current[idx].eachLayer((rawLayer: any) => {
+        const props = rawLayer?.feature?.properties
+        if (!props) return
+        const { p, a, t: tName, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+        const val = getDictValue(activeDict, activeKey, p, a, tName, adminLevel, pCode, aCode, tCode)
+        const inScope = isInScope(pCode, aCode, filters, tCode)
+        const directColor =
+          colorMode === 'custom'
+            ? getDictColor(activeDict, activeKey, p, a, tName, adminLevel, pCode, aCode, tCode)
+            : null
+        const valColor = activeBreaks.length > 0 ? getColor(val, activeBreaks, palette, customColors) : '#f8fafc'
+        const styleKey = `${inScope ? 1 : 0}|${val}|${valColor}|${directColor ?? ''}|${showZeroAreas ? 1 : 0}`
+        if (rawLayer._lastCompareStyleKey !== styleKey) {
+          rawLayer._lastCompareStyleKey = styleKey
+          rawLayer.setStyle(getChoroplethStyle(inScope, val, valColor, directColor))
+        }
+        if (inScope) {
+          const tipKey = `${val}|${language}|${hideChoroValue ? 1 : 0}`
+          if (rawLayer._lastCompareTipKey !== tipKey) {
+            rawLayer._lastCompareTipKey = tipKey
+            const html = buildChoroTooltip(p, a, tName, val)
+            if (rawLayer.getTooltip()) {
+              rawLayer.setTooltipContent(html)
+            } else {
+              rawLayer.bindTooltip(html, {
+                sticky: true,
+                className: 'spatio-tooltip bg-spatio-surface/90 border border-spatio-border rounded-lg p-1.5',
+                opacity: 1,
+              })
+            }
+          }
+        }
+      })
     } else {
       const geoJsonLayer = L.geoJSON(features as unknown as GeoJSON.GeoJsonObject, {
         pane: 'choroplethPane',
         style: feature => {
           const props = feature?.properties
-          const { p, a, t, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
-          const val = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
+          const { p, a, t: tName, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+          const val = getDictValue(activeDict, activeKey, p, a, tName, adminLevel, pCode, aCode, tCode)
           const inScope = isInScope(pCode, aCode, filters, tCode)
 
           const directColor =
             colorMode === 'custom'
-              ? getDictColor(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
+              ? getDictColor(activeDict, activeKey, p, a, tName, adminLevel, pCode, aCode, tCode)
               : null
 
           const valColor = activeBreaks.length > 0 ? getColor(val, activeBreaks, palette, customColors) : '#f8fafc'
 
           return getChoroplethStyle(inScope, val, valColor, directColor)
         },
-        onEachFeature: (feature, layer) => {
+        onEachFeature: (feature, layer: any) => {
           const props = feature.properties
-          const { p, a, t, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
-          const val = getDictValue(activeDict, activeKey, p, a, t, adminLevel, pCode, aCode, tCode)
+          const { p, a, t: tName, pCode, aCode, tCode } = getLocKeys(props, adminLevel)
+          const val = getDictValue(activeDict, activeKey, p, a, tName, adminLevel, pCode, aCode, tCode)
           const inScope = isInScope(pCode, aCode, filters, tCode)
 
           if (inScope) {
-            let title: string
-            if (language === 'en') {
-              title = p
-              if (adminLevel === 'district') title = `${a}, ${p}`
-              if (adminLevel === 'subdistrict') title = `${t}, ${a}, ${p}`
-            } else {
-              const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-              const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-              const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
-              title = `จ.${cp}`
-              if (adminLevel === 'district') title = `อ.${ca}, ${title}`
-              if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
-            }
-
+            layer._lastCompareTipKey = `${val}|${language}|${hideChoroValue ? 1 : 0}`
             layer.bindTooltip(
-              `
-              <div class="flex flex-col gap-0.5 font-sans">
-                <div class="font-bold text-spatio-text border-b border-spatio-border pb-0.5 mb-0.5 text-[10px]">${escapeHtml(title)}</div>
-                <div class="flex items-center justify-between gap-3 text-[9px]">
-                  <span class="text-spatio-muted">${isTh ? 'จำนวน:' : 'Count:'}</span>
-                  <span class="font-bold text-indigo-600 dark:text-indigo-400 font-mono">${val.toLocaleString()}</span>
-                </div>
-              </div>
-            `,
+              buildChoroTooltip(p, a, tName, val),
               { sticky: true, className: 'spatio-tooltip bg-spatio-surface/90 border border-spatio-border rounded-lg p-1.5', opacity: 1 }
             )
           }
@@ -1183,14 +1289,45 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
       }).addTo(map)
 
       dataLayersRef.current[idx] = geoJsonLayer
+      choroSigRef.current[idx] = nextChoroSig
     }
-
-    renderBordersForMap(idx, map, filters)
   }
+
+  // Re-render comparison borders only when scope/admin/visibility/style changes (not on timeline ticks)
+  useEffect(() => {
+    if (!isOpen || !hasPeriods) return
+    if (mode === 'time') {
+      const filters = getScopeFilters(scope)
+      for (let idx = 0; idx < Number(count); idx++) {
+        const map = compareMapsRef.current[idx]
+        if (map) renderBordersForMap(idx, map, filters)
+      }
+    } else {
+      screenScopes.slice(0, Number(count)).forEach((item, idx) => {
+        const map = compareMapsRef.current[idx]
+        if (map) renderBordersForMap(idx, map, getScopeFilters(scopeItemToScope(item)))
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isOpen,
+    hasPeriods,
+    mode,
+    count,
+    scope,
+    screenScopes,
+    showBorders,
+    showBoundaries,
+    showZeroAreas,
+    showBaseMap,
+    baseMapStyle,
+    adminLevel,
+    geoTick,
+  ])
 
   // Re-render all visible comparison maps when state changes
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen || !hasPeriods) return
     if (mode === 'time') {
       selectedPeriods.slice(0, Number(count)).forEach((periodKey, idx) => {
         if (periodKey) {
@@ -1210,6 +1347,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     isOpen,
+    hasPeriods,
     mode,
     count,
     scope,
@@ -1220,6 +1358,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     compareCumulative,
     bubbleScale,
     periods,
+    clampedStart,
     language,
     selectedPeriods,
     dictionary,
@@ -1228,6 +1367,17 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     colorMode,
     geoMode,
     pointStyle,
+    pointColor,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    kdeClipToScope,
+    kdeOpacity,
+    kdeShowPoints,
+    kdePointColor,
     pointCategoryVisual,
     pointCategoryStyles,
     pointSize,
@@ -1235,12 +1385,10 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     showBoundaries,
     customColors,
     showZeroAreas,
-    showBorders,
     adminLevel,
     isCumulative,
     geoTick,
-    baseMapStyle,
-    showBaseMap,
+    dataKeys,
   ])
 
   const periodOptions = useMemo(() => {
@@ -1303,14 +1451,56 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
   const renderLegend = (breaksOverride?: number[]) => {
     const activeBreaks = breaksOverride ?? globalBreaks
     const isCoord = geoMode === 'coordinate'
-    const catEntries = isCoord && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
-    const hasNumericPointVal = isCoord && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+    const catEntries = pointCategoryEntries
 
     if (isCoord) {
+      if (pointStyle === 'heatmap') {
+        const activePeriodKey = mode === 'areas' ? activeAreaPeriodKey : (selectedPeriods[0] || periods[currentStep]?.key || '')
+        const sliceData = activePeriodKey
+          ? getActiveCoordinatesSlice([activePeriodKey], mode === 'areas' ? scopeItemToScope(screenScopes[0] ?? { id: 'all', region: 'all', province: 'all', district: 'all', subdistrict: 'all', color: '#3b82f6' }) : scope)
+          : []
+        const kdeOut = getCoordinateKdeSurface(sliceData, {
+          scope: mode === 'time' ? scope : undefined,
+          adminLevel,
+          hasNumericVal: hasNumericPointVal,
+          palette,
+          customColors,
+          kdeKernel,
+          kdeBandwidthMode,
+          kdeBandwidthKm,
+          kdeScaleMode,
+          kdeWeighted,
+          kdeClipToScope: false,
+          kdeOpacity,
+          gridMaxDim: 72,
+        })
+        const unit = kdeOut.weighted
+          ? (isTh ? 'ราย/ตร.กม.' : 'cases/km²')
+          : (isTh ? 'จุด/ตร.กม.' : 'pts/km²')
+        const kernelLabel = kdeKernel === 'quartic' ? 'Quartic' : 'Gaussian'
+        return (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 bg-spatio-surface border border-spatio-border rounded-xl select-none">
+            <span className="text-[9px] font-bold text-spatio-muted uppercase tracking-widest pr-1 border-r border-spatio-border">
+              2D KDE ({kernelLabel}, h={kdeOut.bandwidthKm.toFixed(1)} km)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[9px] font-mono tabular-nums text-spatio-muted">0</span>
+              <div
+                className="w-24 h-2.5 rounded-sm border border-spatio-border/50"
+                style={{ background: `linear-gradient(to right, ${paletteColors.join(', ')})` }}
+              />
+              <span className="text-[9px] font-mono tabular-nums text-spatio-text font-bold">
+                {kdeOut.scaleMax > 0 ? `${formatKdeDensity(kdeOut.scaleMax)} ${unit}` : `0 ${unit}`}
+              </span>
+            </div>
+          </div>
+        )
+      }
+
       const showNumeric =
         activeBreaks.length > 0 &&
         hasNumericPointVal &&
-        pointStyle !== 'heatmap' &&
+        pointColorStrategy === 'value' &&
         (catEntries.length === 0 || pointCategoryVisual === 'shape') &&
         !(dataKeys.color && catEntries.length === 0 && colorMode === 'custom')
       if (catEntries.length === 0 && !showNumeric) return null
@@ -1662,7 +1852,11 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
                             copy[idx] = next
                             return copy
                           })
-                          setTimeout(() => fitScreenBounds(idx, next), 60)
+                          if (fitTimersRef.current[idx]) clearTimeout(fitTimersRef.current[idx])
+                          fitTimersRef.current[idx] = setTimeout(() => {
+                            delete fitTimersRef.current[idx]
+                            fitScreenBounds(idx, next)
+                          }, 60)
                         }}
                         onFit={() => fitScreenBounds(idx, screenItem)}
                       />

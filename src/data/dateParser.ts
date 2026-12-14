@@ -238,6 +238,7 @@ export function getWeekRange(date: Date, type: 'iso' | 'epi', language: 'th' | '
 
 /** สร้าง array ของ PeriodBucket ครบทุกช่วง (ไม่มีรู) */
 export function generatePeriods(startDate: Date, endDate: Date, mode: DateMode, yearFormat: 'be' | 'ce' = 'be', language: 'th' | 'en' = 'th'): PeriodBucket[] {
+  if (startDate.getTime() > endDate.getTime()) return [];
   const periods: PeriodBucket[] = [];
   const seen = new Set<string>();
   
@@ -340,8 +341,8 @@ function _fromExcelSerial(n: number): Date | null {
     const daysSinceEpoch = Math.floor(Math.round((n - 25569) * 1440) / 1440);
     return _validateDate(createDateCE(1970, 0, 1 + daysSinceEpoch));
   }
-  if (n >= 1900 && n <= 2100) return createDateCE(n, 0, 1);
-  if (n >= 2443 && n <= 2643) return createDateCE(n - 543, 0, 1); // Support B.E. numeric years (1900 to 2100 CE)
+  if (Number.isInteger(n) && n >= 1900 && n <= 2100) return createDateCE(n, 0, 1);
+  if (Number.isInteger(n) && n >= 2443 && n <= 2643) return createDateCE(n - 543, 0, 1); // Support B.E. numeric years (1900 to 2100 CE)
   return null;
 }
 
@@ -420,7 +421,7 @@ function _tryWeekStr(s: string): Date | null {
   const m = s.match(/^(\d{4})[-_]W(\d{1,2})$/i) || s.match(/^W(\d{1,2})$/i);
   if (!m) return null;
   let y = getFullYearCE(new Date());
-  let w = 1;
+  let w: number;
   if (m.length === 3) {
     y = parseInt(m[1]);
     w = parseInt(m[2]);

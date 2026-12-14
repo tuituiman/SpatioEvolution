@@ -131,22 +131,39 @@
    Leaflet Overrides
    ────────────────────────────────────────── */
 .leaflet-container {
-  background: var(--color-bg) !important;
+  background: var(--color-bg);
   font-family: 'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif !important;
 }
 
-#spatio-map {
+#spatio-map,
+[id^="spatio-map-"]:not([id^="spatio-map-export-wrapper"]) {
   background-color: var(--color-bg);
 }
 
 #spatio-map.export-transparent-bg,
 #spatio-map-export-wrapper.export-transparent-bg,
-#spatio-capture-area.export-transparent-bg {
+#spatio-capture-area.export-transparent-bg,
+[id^="spatio-map-"].export-transparent-bg,
+.export-transparent-bg .leaflet-container {
   background-color: transparent !important;
   background: transparent !important;
   background-image: none !important;
+}
+
+#spatio-capture-area.export-transparent-bg {
   box-shadow: none !important;
   border-color: transparent !important;
+}
+
+.export-hide-base-pane .leaflet-base-pane,
+.export-hide-base-pane .leaflet-basePane-pane {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+.leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
 }
 
 .spatio-checkerboard {

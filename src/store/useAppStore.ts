@@ -5,6 +5,7 @@ import { isExplicitCssColor, type PointShape } from '../map/pointShapes'
 import { calculateGlobalStats, buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumulativeCache } from '../data/aggregator'
 import { calcBreaks } from '../map/mapController'
 import { clearScopeCheckCache } from '../data/healthZones'
+import { clearKdeCache } from '../map/kdeEngine'
 import {
   AREA_COMPARE_PALETTE,
   makeScopeItemId,
@@ -69,6 +70,30 @@ function relabelPeriods(
 const debouncedSaveCanvasWidgets = debounce((widgets: CanvasWidget[]) => {
   saveUIState('canvasWidgets', widgets).catch(() => { })
 }, 300)
+const debouncedSaveWidgetConfigs = debounce((configs: Record<string, WidgetConfig>) => {
+  saveUIState('widgetConfigs', configs).catch(() => { })
+}, 300)
+const debouncedSaveExportTitle = debounce((title: string) => {
+  saveUIState('exportTitle', title).catch(() => { })
+}, 300)
+const debouncedSaveExportSubtitle = debounce((subtitle: string) => {
+  saveUIState('exportSubtitle', subtitle).catch(() => { })
+}, 300)
+const debouncedSaveAnnotations = debounce((annotations: AppState['annotations']) => {
+  saveUIState('annotations', annotations).catch(() => { })
+}, 300)
+const debouncedSaveArrows = debounce((arrows: AppState['arrows']) => {
+  saveUIState('arrows', arrows).catch(() => { })
+}, 300)
+
+function cancelAllDebouncedSaves(): void {
+  debouncedSaveCanvasWidgets.cancel()
+  debouncedSaveWidgetConfigs.cancel()
+  debouncedSaveExportTitle.cancel()
+  debouncedSaveExportSubtitle.cancel()
+  debouncedSaveAnnotations.cancel()
+  debouncedSaveArrows.cancel()
+}
 
 // ──────────────────────────────────────────
 // Types
@@ -91,7 +116,13 @@ export interface CanvasSettings {
   aspectRatio: '16:9' | '4:3' | 'A4-landscape'
   theme: 'dark' | 'light'
   transparentBg?: boolean
+  colorScaleMode?: 'shared-canvas' | 'per-map'
 }
+
+export const MAX_EXPORT_MAPS = 4
+export const MAX_EXPORT_CHARTS = 4
+export const MAX_EXPORT_LEGENDS = 4
+export const MAX_EXPORT_TITLES = 6
 
 // ── Widget-specific visual configs (export-only styling) ──
 export interface MapWidgetConfig {
@@ -107,6 +138,8 @@ export interface MapWidgetConfig {
   boxShadow?: 'none' | 'sm' | 'md' | 'lg' | 'xl'
   isLocked?: boolean
   lockAspectRatio?: boolean
+  customScope?: Scope | null
+  showBaseMap?: boolean
 }
 
 export interface ChartWidgetConfig {
@@ -134,10 +167,20 @@ export interface ChartWidgetConfig {
   chartTitle?: string
   chartTitleColor?: string
   chartTitleFontSize?: number
+  dataSourceMode?: 'auto-canvas' | 'linked-map' | 'custom-areas' | 'global'
+  linkedMapId?: string | null
+  customAreas?: ScopeItem[]
+  compareMode?: 'compare' | 'combined'
+  seriesColors?: Record<string, string>
+  maxLabelFormat?: 'label' | 'label-value'
+  legendPosition?: 'top' | 'bottom' | 'left' | 'right' | 'inside-top-left' | 'inside-top-right' | 'hidden'
+  legendAlign?: 'left' | 'center' | 'right'
 }
 
 export interface TitleWidgetConfig {
   type: 'title'
+  customTitle?: string
+  customSubtitle?: string
   titleFontSize: number
   titleColor: string
   titleFontWeight: 'normal' | 'bold'
@@ -172,6 +215,8 @@ export interface LegendWidgetConfig {
   borderColor?: string
   borderWidth?: number
   borderRadius?: number
+  dataSourceMode?: 'auto-canvas' | 'linked-map'
+  linkedMapId?: string | null
 }
 
 export interface LogoWidgetConfig {
@@ -185,6 +230,8 @@ export interface LogoWidgetConfig {
   borderColor?: string
   borderWidth?: number
   borderRadius?: number
+  dataSourceMode?: 'auto-canvas' | 'linked-map'
+  linkedMapId?: string | null
 }
 
 export type WidgetConfig = MapWidgetConfig | ChartWidgetConfig | TitleWidgetConfig | LegendWidgetConfig | LogoWidgetConfig
@@ -344,6 +391,17 @@ export interface AppState {
   pendingImport: PendingImport | null
   geoMode: 'admin' | 'coordinate'
   pointStyle: 'cluster' | 'heatmap' | 'proportional'
+  pointColor: string
+  pointColorStrategy: 'value' | 'single'
+  kdeKernel: 'quartic' | 'gaussian'
+  kdeBandwidthMode: 'auto' | 'manual'
+  kdeBandwidthKm: number
+  kdeScaleMode: 'global' | 'per-frame'
+  kdeWeighted: boolean
+  kdeClipToScope: boolean
+  kdeOpacity: number
+  kdeShowPoints: boolean
+  kdePointColor: string
   pointCategoryVisual: 'color' | 'shape' | 'both'
   pointCategoryStyles: Record<string, { color?: string; shape?: PointShape }>
   pointSize: number
@@ -378,6 +436,8 @@ export interface AppState {
   mapLabelColumn: string
   mapLabelLimit: 'all' | 'top-5' | 'top-10' | 'top-20' | 'threshold'
   mapLabelThreshold: number
+  mapLabelTopPerArea: boolean
+  mapLabelAvoidOverlap: boolean
   mapLabelNameLevel: 'default' | 'province' | 'district'
   mapLabelLevels: LabelLevel[]
   labelCallouts: Record<string, {
@@ -478,6 +538,17 @@ export interface AppActions {
   setPendingImport: (pending: PendingImport | null) => void
   setGeoMode: (mode: 'admin' | 'coordinate') => void
   setPointStyle: (style: 'cluster' | 'heatmap' | 'proportional') => void
+  setPointColor: (color: string) => void
+  setPointColorStrategy: (strategy: 'value' | 'single') => void
+  setKdeKernel: (kernel: 'quartic' | 'gaussian') => void
+  setKdeBandwidthMode: (mode: 'auto' | 'manual') => void
+  setKdeBandwidthKm: (km: number) => void
+  setKdeScaleMode: (mode: 'global' | 'per-frame') => void
+  setKdeWeighted: (weighted: boolean) => void
+  setKdeClipToScope: (clip: boolean) => void
+  setKdeOpacity: (opacity: number) => void
+  setKdeShowPoints: (show: boolean) => void
+  setKdePointColor: (color: string) => void
   setPointCategoryVisual: (mode: 'color' | 'shape' | 'both') => void
   setPointCategoryStyle: (category: string, patch: { color?: string; shape?: PointShape }) => void
   resetPointCategoryStyles: () => void
@@ -514,6 +585,8 @@ export interface AppActions {
   setMapLabelColumn: (col: string) => void
   setMapLabelLimit: (limit: 'all' | 'top-5' | 'top-10' | 'top-20' | 'threshold') => void
   setMapLabelThreshold: (val: number) => void
+  setMapLabelTopPerArea: (perArea: boolean) => void
+  setMapLabelAvoidOverlap: (avoid: boolean) => void
   setMapLabelNameLevel: (level: 'default' | 'province' | 'district') => void
   setMapLabelLevels: (levels: LabelLevel[]) => void
   toggleMapLabelLevel: (level: LabelLevel) => void
@@ -566,7 +639,24 @@ export interface AppActions {
   sendWidgetBackward: (id: string) => void
   setWidgetConfig: (id: string, patch: Partial<WidgetConfig>) => void
   getWidgetConfig: <T extends WidgetConfig>(id: string) => T | null
+  applyMapSettingsToAll: (patch: Partial<Pick<MapWidgetConfig, 'showBaseMap' | 'showLabelCallouts' | 'borderRadius' | 'borderWidth' | 'borderColor' | 'boxShadow' | 'isLocked' | 'lockAspectRatio'>>) => void
+  recalculateBreaksFromExportMaps: () => void
+  generatePerMapLegends: () => void
   incrementMapVersion: () => void
+}
+
+function buildMapLegendTitle(
+  mapCfg: MapWidgetConfig | undefined,
+  globalScope: Scope,
+  fallbackIndex: number,
+  language: 'th' | 'en'
+): string {
+  const mScope = mapCfg?.customScope ?? globalScope
+  const items = getActiveScopeItems(mScope)
+  if (items.length === 1) {
+    return formatScopeItemLabel(items[0], language)
+  }
+  return language === 'en' ? `Legend #${fallbackIndex + 1}` : `คำอธิบายสี #${fallbackIndex + 1}`
 }
 
 const reorderWidgets = (widgets: CanvasWidget[], id: string, action: 'front' | 'back' | 'forward' | 'backward'): CanvasWidget[] => {
@@ -619,10 +709,81 @@ const DEFAULT_SCOPE: Scope = {
   region: 'all', province: 'all', district: 'all', subdistrict: 'all'
 }
 
+const buildScopedStatsPatch = (
+  state: AppState,
+  targetScope: Scope,
+  forceRecalcBreaks: boolean
+): Partial<AppState> | null => {
+  const {
+    dictionary, periods, adminLevel, isCumulative, selectedPeriods, geoMode, rawRows, dataKeys, groupingMode,
+    scaleStatsToRange, timelineStartKey, timelineEndKey, isBreaksCustomized, numClasses,
+  } = state
+  const hasDict = Object.keys(dictionary).length > 0
+  const hasCoords = geoMode === 'coordinate' && rawRows.length > 0
+  if (!periods.length || (!hasDict && !hasCoords)) return null
+
+  let periodsToCalculate = periods
+  const effectiveCumulative = isCumulative || (selectedPeriods ? selectedPeriods.size > 1 : false)
+  if (selectedPeriods && selectedPeriods.size > 0) {
+    periodsToCalculate = periods.filter(p => selectedPeriods.has(p.key))
+  } else if (scaleStatsToRange) {
+    const startIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+    const endIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
+    let clampedStart = startIdx === -1 ? 0 : startIdx
+    let clampedEnd = endIdx === -1 ? periods.length - 1 : endIdx
+    if (clampedStart > clampedEnd) {
+      const tmp = clampedStart
+      clampedStart = clampedEnd
+      clampedEnd = tmp
+    }
+    periodsToCalculate = periods.slice(clampedStart, clampedEnd + 1)
+  } else if (isCumulative && timelineStartKey) {
+    const startIdx = periods.findIndex(p => p.key === timelineStartKey)
+    if (startIdx > 0) {
+      periodsToCalculate = periods.slice(startIdx)
+    }
+  }
+
+  if (periodsToCalculate.length === 0) return null
+
+  const results = calculateGlobalStats(
+    dictionary,
+    periodsToCalculate,
+    adminLevel,
+    targetScope,
+    effectiveCumulative,
+    geoMode,
+    rawRows,
+    dataKeys,
+    groupingMode
+  )
+  if (!results) return null
+
+  const nextState: Partial<AppState> = {
+    globalStats: {
+      max: results.max,
+      min: results.min,
+      mean: results.mean,
+      median: results.median,
+      p25: results.p25,
+      p75: results.p75,
+      count: results.count,
+      sum: results.sum,
+      peak: results.peak,
+    },
+  }
+  if (forceRecalcBreaks || !isBreaksCustomized) {
+    nextState.globalBreaks = calcBreaks(results.allValues, numClasses)
+    if (forceRecalcBreaks) nextState.isBreaksCustomized = false
+  }
+  return nextState
+}
+
 // Debounced syncStats — created once at module level (shared across all store calls)
 // ป้องกัน calculateGlobalStats() ถูกเรียกซ้ำเมื่อ user เปลี่ยน setting หลายอย่างติดต่อกัน
 let _debouncedSyncStats: Debounced<() => void> | null = null
 let _datasetLoadSeq = 0
+let _loadingDatasetId: string | null = null
 let _widgetIdSeq = 0
 function getDebouncedSyncStats(syncFn: () => void) {
   if (!_debouncedSyncStats) {
@@ -681,6 +842,17 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   pendingImport: null,
   geoMode: 'admin',
   pointStyle: 'cluster',
+  pointColor: '#3b82f6',
+  pointColorStrategy: 'value',
+  kdeKernel: 'quartic',
+  kdeBandwidthMode: 'auto',
+  kdeBandwidthKm: 5,
+  kdeScaleMode: 'global',
+  kdeWeighted: true,
+  kdeClipToScope: false,
+  kdeOpacity: 0.75,
+  kdeShowPoints: true,
+  kdePointColor: '#ffffff',
   pointCategoryVisual: 'both',
   pointCategoryStyles: {},
   pointSize: 7,
@@ -707,6 +879,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   mapLabelColumn: '',
   mapLabelLimit: 'all',
   mapLabelThreshold: 1,
+  mapLabelTopPerArea: true,
+  mapLabelAvoidOverlap: true,
   mapLabelNameLevel: 'default',
   mapLabelLevels: [],
   labelCallouts: {},
@@ -733,77 +907,16 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     aspectRatio: '16:9',
     theme: 'dark',
     transparentBg: false,
+    colorScaleMode: 'shared-canvas',
   },
   selectedWidgetId: null,
   widgetConfigs: {},
 
-
   syncStats: () => {
-    const {
-      dictionary, periods, adminLevel, scope, isCumulative, selectedPeriods, geoMode, rawRows, dataKeys, groupingMode,
-      scaleStatsToRange, timelineStartKey, timelineEndKey
-    } = get()
-    const hasDict = Object.keys(dictionary).length > 0
-    const hasCoords = geoMode === 'coordinate' && rawRows.length > 0
-    if (!periods.length || (!hasDict && !hasCoords)) {
-      set(s => ({
-        globalStats: null,
-        globalBreaks: s.isBreaksCustomized ? s.globalBreaks : []
-      }))
-      return
-    }
-
-    let periodsToCalculate = periods
-    const effectiveCumulative = isCumulative || (selectedPeriods ? selectedPeriods.size > 1 : false)
-    if (selectedPeriods && selectedPeriods.size > 0) {
-      periodsToCalculate = periods.filter(p => selectedPeriods.has(p.key))
-    } else if (scaleStatsToRange) {
-      const startIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
-      const endIdx = timelineEndKey ? periods.findIndex(p => p.key === timelineEndKey) : periods.length - 1
-      const clampedStart = startIdx === -1 ? 0 : startIdx
-      const clampedEnd = endIdx === -1 ? periods.length - 1 : endIdx
-      periodsToCalculate = periods.slice(clampedStart, clampedEnd + 1)
-    } else if (isCumulative && timelineStartKey) {
-      const startIdx = periods.findIndex(p => p.key === timelineStartKey)
-      if (startIdx > 0) {
-        periodsToCalculate = periods.slice(startIdx)
-      }
-    }
-
-    if (periodsToCalculate.length === 0) {
-      set(s => ({ globalStats: null, globalBreaks: s.isBreaksCustomized ? s.globalBreaks : [] }))
-      return
-    }
-
-    const results = calculateGlobalStats(
-      dictionary,
-      periodsToCalculate,
-      adminLevel,
-      scope,
-      effectiveCumulative,
-      geoMode,
-      rawRows,
-      dataKeys,
-      groupingMode
-    )
-
-    if (results) {
-      const nextState: Partial<AppState> = {
-        globalStats: {
-          max: results.max,
-          min: results.min,
-          mean: results.mean,
-          median: results.median,
-          p25: results.p25,
-          p75: results.p75,
-          count: results.count,
-          sum: results.sum,
-          peak: results.peak
-        }
-      }
-      if (!get().isBreaksCustomized) {
-        nextState.globalBreaks = calcBreaks(results.allValues, get().numClasses)
-      }
+    _debouncedSyncStats?.cancel()
+    const state = get()
+    const nextState = buildScopedStatsPatch(state, state.scope, false)
+    if (nextState) {
       set(nextState)
     } else {
       set(s => ({
@@ -814,13 +927,17 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   setRawRows: (rows, meta) => {
-    ++_datasetLoadSeq
+    const seq = ++_datasetLoadSeq
     _debouncedSyncStats?.cancel()
     clearScopeCheckCache()
     clearCumulativeCache()
+    clearKdeCache()
     const id = meta.id || crypto.randomUUID()
     const loadedAt = new Date()
     const currentIngestionMode = meta.ingestionMode || get().ingestionMode
+    const sheetNames = (meta as any).sheetNames as string[] | undefined
+    const hasMultiSheets = (sheetNames?.length ?? 0) > 1
+    const persistedFileBytes = hasMultiSheets ? (meta as any).fileBytes : undefined
     const newMeta: DatasetMeta = {
       id,
       fileName: meta.fileName,
@@ -828,8 +945,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       keys: meta.keys,
       loadedAt,
       flowType: meta.flowType,
-      fileBytes: (meta as any).fileBytes,
-      sheetNames: (meta as any).sheetNames,
+      fileBytes: persistedFileBytes,
+      sheetNames,
       selectedSheet: (meta as any).selectedSheet,
     }
     set(s => {
@@ -852,7 +969,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         selectedLabelId: null,
       }
     })
-    // Persist to IndexedDB (บันทึก activeDatasetId ต่อเมื่อเขียนลง DB สำเร็จเท่านั้น)
+    // Persist to IndexedDB (บันทึก activeDatasetId ต่อเมื่อเขียนลง DB สำเร็จและยังเป็นโหลดล่าสุดเท่านั้น)
     const { retentionDays } = get()
     saveDatasetWithStatus(id, rows, {
       fileName: meta.fileName,
@@ -861,12 +978,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       ingestionMode: currentIngestionMode,
       loadedAt,
       flowType: meta.flowType,
-      fileBytes: (meta as any).fileBytes,
-      sheetNames: (meta as any).sheetNames,
+      fileBytes: persistedFileBytes,
+      sheetNames,
       selectedSheet: (meta as any).selectedSheet,
     }, retentionDays)
       .then((saved) => {
-        if (saved) {
+        if (saved && seq === _datasetLoadSeq && get().activeDatasetId === id) {
           return saveUIState('activeDatasetId', id)
         }
       })
@@ -890,7 +1007,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     })
     get().syncStats()
   },
-  clearStats: () => set({ globalStats: null, globalBreaks: [] }),
+  clearStats: () => {
+    _debouncedSyncStats?.cancel()
+    set({ globalStats: null, globalBreaks: [] })
+  },
   setGlobalBreaks: (breaks, isCustom = true) => set({ globalBreaks: breaks, isBreaksCustomized: isCustom }),
   resetBreaks: () => {
     set({ isBreaksCustomized: false, breaksStart: 1 })
@@ -935,7 +1055,6 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       }
 
       set({ numClasses: n, globalBreaks: nextBreaks })
-      get().syncStats()
     } else {
       set({ numClasses: n, isBreaksCustomized: false })
       get().syncStats()
@@ -1214,6 +1333,17 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     get().syncStats()
   },
   setPointStyle: (style) => set({ pointStyle: style }),
+  setPointColor: (pointColor) => set({ pointColor }),
+  setPointColorStrategy: (pointColorStrategy) => set({ pointColorStrategy }),
+  setKdeKernel: (kdeKernel) => set({ kdeKernel }),
+  setKdeBandwidthMode: (kdeBandwidthMode) => set({ kdeBandwidthMode }),
+  setKdeBandwidthKm: (km) => set({ kdeBandwidthKm: Math.max(0.5, Math.min(50, Number.isFinite(km) ? km : 5)) }),
+  setKdeScaleMode: (kdeScaleMode) => set({ kdeScaleMode }),
+  setKdeWeighted: (kdeWeighted) => set({ kdeWeighted }),
+  setKdeClipToScope: (kdeClipToScope) => set({ kdeClipToScope }),
+  setKdeOpacity: (opacity) => set({ kdeOpacity: Math.max(0.2, Math.min(1, Number.isFinite(opacity) ? opacity : 0.75)) }),
+  setKdeShowPoints: (kdeShowPoints) => set({ kdeShowPoints }),
+  setKdePointColor: (kdePointColor) => set({ kdePointColor }),
   setPointCategoryVisual: (mode) => set({ pointCategoryVisual: mode }),
   setPointCategoryStyle: (category, patch) => set(s => ({
     pointCategoryStyles: {
@@ -1234,15 +1364,15 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setShowBorders: (show) => set({ showBorders: show }),
   setShowZeroAreas: (show) => set({ showZeroAreas: show }),
   setIsZenMode: (show) => set({ isZenMode: show }),
-  setExportTitle: (exportTitle) => { set({ exportTitle }); saveUIState('exportTitle', exportTitle).catch(() => { }) },
-  setExportSubtitle: (exportSubtitle) => { set({ exportSubtitle }); saveUIState('exportSubtitle', exportSubtitle).catch(() => { }) },
+  setExportTitle: (exportTitle) => { set({ exportTitle }); debouncedSaveExportTitle(exportTitle) },
+  setExportSubtitle: (exportSubtitle) => { set({ exportSubtitle }); debouncedSaveExportSubtitle(exportSubtitle) },
   setWatermarkPosition: (watermarkPosition) => set({ watermarkPosition }),
   setLegendPosition: (legendPosition) => set({ legendPosition }),
   setLogoUrl: (logoUrl) => set({ logoUrl }),
   setLogoPlacement: (logoPlacement) => set({ logoPlacement }),
   setLogoOpacity: (logoOpacity) => set({ logoOpacity }),
-  setAnnotations: (annotations) => { set({ annotations }); saveUIState('annotations', annotations).catch(() => { }) },
-  setArrows: (arrows) => { set({ arrows }); saveUIState('arrows', arrows).catch(() => { }) },
+  setAnnotations: (annotations) => { set({ annotations }); debouncedSaveAnnotations(annotations) },
+  setArrows: (arrows) => { set({ arrows }); debouncedSaveArrows(arrows) },
   setIncludeEpiCurve: (includeEpiCurve) => set({ includeEpiCurve }),
 
   setRetentionDays: (retentionDays) => {
@@ -1250,7 +1380,6 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     saveUIState('retentionDays', retentionDays).catch(() => { })
   },
   setTheme: (theme) => {
-    set({ theme })
     saveUIState('theme', theme).catch(() => { })
 
     // Sync export canvas theme when UI theme changes
@@ -1265,23 +1394,24 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     set(state => {
       const next = { ...state.canvasSettings, theme: canvasTheme }
       saveUIState('canvasSettings', next).catch(() => { })
-      return { canvasSettings: next }
+      return { theme, canvasSettings: next }
     })
   },
   setLanguage: (language) => {
-    set({ language })
     saveUIState('language', language).catch(() => { })
     const { periods, groupingMode, yearFormat, ingestionMode, dataKeys, exportTitle, widgetConfigs } = get()
     const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
-    const patch: Partial<AppState> = {}
+    const patch: Partial<AppState> = { language }
     if (periods.length > 0) {
       patch.periods = relabelPeriods(periods, groupingMode, yearFormat, language, isWide)
     }
     if (language === 'en' && exportTitle === 'สรุปสถานการณ์การระบาดสะสม') {
       patch.exportTitle = 'Cumulative Outbreak Summary'
+      debouncedSaveExportTitle.cancel()
       saveUIState('exportTitle', patch.exportTitle).catch(() => { })
     } else if (language === 'th' && exportTitle === 'Cumulative Outbreak Summary') {
       patch.exportTitle = 'สรุปสถานการณ์การระบาดสะสม'
+      debouncedSaveExportTitle.cancel()
       saveUIState('exportTitle', patch.exportTitle).catch(() => { })
     }
     let configsChanged = false
@@ -1307,21 +1437,21 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     }
     if (configsChanged) {
       patch.widgetConfigs = nextConfigs
+      debouncedSaveWidgetConfigs.cancel()
       saveUIState('widgetConfigs', nextConfigs).catch(() => { })
     }
-    if (Object.keys(patch).length > 0) {
-      set(patch)
-    }
+    set(patch)
     get().syncStats()
   },
 
   setYearFormat: (yearFormat) => {
-    set({ yearFormat })
     saveUIState('yearFormat', yearFormat).catch(() => { })
     const { periods, groupingMode, language, ingestionMode, dataKeys } = get()
     const isWide = (ingestionMode === 'admin_dynamic' || ingestionMode === 'coord_dynamic') && !dataKeys.date
     if (periods.length > 0) {
-      set({ periods: relabelPeriods(periods, groupingMode, yearFormat, language, isWide) })
+      set({ yearFormat, periods: relabelPeriods(periods, groupingMode, yearFormat, language, isWide) })
+    } else {
+      set({ yearFormat })
     }
     get().syncStats()
   },
@@ -1365,6 +1495,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       if (savedGeoMode) patch.geoMode = savedGeoMode
       if (ui.yearFormat) patch.yearFormat = ui.yearFormat as AppState['yearFormat']
       if (ui.retentionDays !== undefined) patch.retentionDays = ui.retentionDays as number | null
+      if (typeof ui.mapLabelTopPerArea === 'boolean') patch.mapLabelTopPerArea = ui.mapLabelTopPerArea
+      if (typeof ui.mapLabelAvoidOverlap === 'boolean') patch.mapLabelAvoidOverlap = ui.mapLabelAvoidOverlap
 
       if (Object.keys(patch).length > 0) set(patch)
 
@@ -1381,6 +1513,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
       clearScopeCheckCache()
       clearCumulativeCache()
+    clearKdeCache()
 
       const hasColorKey = !!latest.keys.color
       const isStatic = latest.ingestionMode === 'admin_static' || latest.ingestionMode === 'coord_static'
@@ -1426,7 +1559,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
             keys: ds.keys,
             loadedAt: new Date(ds.loadedAt),
             flowType: ds.flowType,
-            fileBytes: ds.fileBytes,
+            fileBytes: ds.id === latest.id && (ds.sheetNames?.length ?? 0) > 1 ? ds.fileBytes : undefined,
             sheetNames: ds.sheetNames,
             selectedSheet: ds.selectedSheet,
           })),
@@ -1441,6 +1574,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
           selectedLabelId: null,
           selectedPeriods: new Set<string>(),
           lastClickedPeriod: null,
+          timelineStartKey: null,
+          timelineEndKey: null,
+          isBreaksCustomized: false,
+          breaksStart: 1,
           isPlaying: false,
         }
       })
@@ -1487,10 +1624,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   clearAllData: async () => {
     ++_datasetLoadSeq
     _debouncedSyncStats?.cancel()
-    debouncedSaveCanvasWidgets.cancel()
+    cancelAllDebouncedSaves()
     await clearAllPersistence()
     clearScopeCheckCache()
     clearCumulativeCache()
+    clearKdeCache()
     set({
       datasets: [],
       activeDatasetId: null,
@@ -1524,14 +1662,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   loadDatasetById: async (id) => {
     const seq = ++_datasetLoadSeq
+    _loadingDatasetId = id
     try {
       const datasets = await loadAllDatasets()
       if (seq !== _datasetLoadSeq) return
       const ds = datasets.find(d => d.id === id)
       if (!ds) return
-
-      clearScopeCheckCache()
-      clearCumulativeCache()
 
       const hasColorKey = !!ds.keys.color
       const isStatic = ds.ingestionMode === 'admin_static' || ds.ingestionMode === 'coord_static'
@@ -1554,6 +1690,34 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       } else if (hasColorKey && hasNonHexCat) {
         determinedColorMode = 'value'
       }
+
+      // Rebuild dictionary + periods using active groupingMode before committing dataset state atomically
+      const savedGroupingMode = get().groupingMode
+      const keys = ds.keys
+      const mode = ds.ingestionMode
+      let result: { dictionary: Record<string, any>; periods: PeriodBucket[] } | null = null
+
+      try {
+        if (mode === 'admin_static' || mode === 'coord_static') {
+          result = await buildStaticDictionary(ds.rows, keys)
+        } else if (keys.date) {
+          result = await buildDictionary(ds.rows, keys, savedGroupingMode)
+        } else {
+          const geoCols = new Set([keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color, keys.value].filter(Boolean))
+          const timeCols = ds.rows.length > 0 ? Object.keys(ds.rows[0]).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c)) : []
+          if (timeCols.length > 0) {
+            result = await buildWideDictionary(ds.rows, keys, timeCols)
+          }
+        }
+      } catch (buildErr) {
+        logger.warn('[Store] loadDatasetById: rebuild dictionary failed:', buildErr)
+      }
+
+      if (seq !== _datasetLoadSeq) return
+
+      clearScopeCheckCache()
+      clearCumulativeCache()
+    clearKdeCache()
 
       set(s => {
         let nextAdminLevel = s.adminLevel
@@ -1583,6 +1747,10 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
           geoMode: resolvedGeoMode,
           pointCategoryVisual: determinedCategoryVisual,
           pointCategoryStyles: {},
+          dictionary: result ? result.dictionary : {},
+          periods: result ? result.periods : [],
+          currentStep: 0,
+          ...(result ? {} : { globalStats: null, globalBreaks: [] }),
           datasets: datasets.map(d => ({
             id: d.id,
             fileName: d.fileName,
@@ -1590,7 +1758,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
             keys: d.keys,
             loadedAt: new Date(d.loadedAt),
             flowType: d.flowType,
-            fileBytes: d.fileBytes,
+            fileBytes: d.id === id && (d.sheetNames?.length ?? 0) > 1 ? d.fileBytes : undefined,
             sheetNames: d.sheetNames,
             selectedSheet: d.selectedSheet,
           }))
@@ -1599,35 +1767,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       saveUIState('activeDatasetId', id).catch(logger.warn)
       saveUIState('geoMode', resolvedGeoMode).catch(() => { })
 
-      // Rebuild dictionary + periods using active groupingMode in store
-      const savedGroupingMode = get().groupingMode
-
-      const keys = ds.keys
-      const mode = ds.ingestionMode
-      let result: { dictionary: Record<string, any>; periods: PeriodBucket[] } | null = null
-
-      try {
-        if (mode === 'admin_static' || mode === 'coord_static') {
-          result = await buildStaticDictionary(ds.rows, keys)
-        } else if (keys.date) {
-          result = await buildDictionary(ds.rows, keys, savedGroupingMode)
-        } else {
-          const geoCols = new Set([keys.province, keys.district, keys.subdistrict, keys.lat, keys.lng, keys.color, keys.value].filter(Boolean))
-          const timeCols = ds.rows.length > 0 ? Object.keys(ds.rows[0]).filter(c => !geoCols.has(c) && isValidWideTimeHeader(c)) : []
-          if (timeCols.length > 0) {
-            result = await buildWideDictionary(ds.rows, keys, timeCols)
-          }
-        }
-      } catch (buildErr) {
-        logger.warn('[Store] loadDatasetById: rebuild dictionary failed:', buildErr)
-      }
-
-      if (seq !== _datasetLoadSeq) return
       if (result) {
-        set({ dictionary: result.dictionary, periods: result.periods, currentStep: 0 })
         get().syncStats()
-      } else {
-        set({ dictionary: {}, periods: [], currentStep: 0, globalStats: null, globalBreaks: [] })
       }
       get().refreshStorageUsage()
       const isEn = get().language === 'en'
@@ -1636,11 +1777,18 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       logger.warn('[Store] loadDatasetById failed:', err)
       const isEn = get().language === 'en'
       get().notify('error', isEn ? 'Failed to load this dataset' : 'ไม่สามารถโหลดข้อมูลชุดนี้ได้')
+    } finally {
+      if (_loadingDatasetId === id) {
+        _loadingDatasetId = null
+      }
     }
   },
 
   deleteDatasetById: async (id) => {
     try {
+      if (id === _loadingDatasetId) {
+        ++_datasetLoadSeq
+      }
       await deleteDataset(id)
       const remaining = get().datasets.filter(d => d.id !== id)
 
@@ -1653,6 +1801,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         _debouncedSyncStats?.cancel()
         clearScopeCheckCache()
         clearCumulativeCache()
+    clearKdeCache()
         set({
           rawRows: [],
           dataKeys: DEFAULT_KEYS,
@@ -1697,6 +1846,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       await clearAllDatasetsInDB()
       clearScopeCheckCache()
       clearCumulativeCache()
+    clearKdeCache()
       set({
         datasets: [],
         rawRows: [],
@@ -1733,6 +1883,14 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   setMapLabelColumn: (col) => set({ mapLabelColumn: col }),
   setMapLabelLimit: (limit) => set({ mapLabelLimit: limit }),
   setMapLabelThreshold: (val) => set({ mapLabelThreshold: val }),
+  setMapLabelTopPerArea: (perArea) => {
+    set({ mapLabelTopPerArea: perArea })
+    saveUIState('mapLabelTopPerArea', perArea).catch(() => { })
+  },
+  setMapLabelAvoidOverlap: (avoid) => {
+    set({ mapLabelAvoidOverlap: avoid })
+    saveUIState('mapLabelAvoidOverlap', avoid).catch(() => { })
+  },
   setMapLabelNameLevel: (level) => set({
     mapLabelNameLevel: level,
     mapLabelLevels: level === 'default' ? [] : [level],
@@ -1887,39 +2045,78 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   },
 
   addCanvasWidget: (type) => set(state => {
-    // Check if widget of this type already exists to prevent duplicates for singletons
-    const alreadyExists = state.canvasWidgets.some(w => w.type === type)
-    if (alreadyExists && (type === 'map' || type === 'chart' || type === 'legend' || type === 'title')) {
-      return {} // Prevent adding duplicate map, chart, title, or legend
+    const caps: Record<CanvasWidget['type'], number> = {
+      map: MAX_EXPORT_MAPS,
+      chart: MAX_EXPORT_CHARTS,
+      legend: MAX_EXPORT_LEGENDS,
+      title: MAX_EXPORT_TITLES,
+      logo: Infinity,
+    }
+    const existingCount = state.canvasWidgets.filter(w => w.type === type).length
+    if (existingCount >= caps[type]) {
+      return {}
     }
     debouncedSaveCanvasWidgets.cancel()
+    debouncedSaveWidgetConfigs.cancel()
     const id = `widget-${type}-${Date.now()}-${++_widgetIdSeq}`
     const zIndex = state.canvasWidgets.reduce((max, w) => Math.max(max, w.zIndex), 0) + 1
     const newWidget: CanvasWidget = {
       id,
       type,
-      x: 15,
-      y: 15,
-      w: type === 'title' ? 50 : type === 'legend' ? 25 : 40,
-      h: type === 'title' ? 10 : type === 'legend' ? 15 : 30,
+      x: existingCount > 0 ? Math.min(55, 15 + existingCount * 5) : 15,
+      y: existingCount > 0 ? Math.min(60, 15 + existingCount * 5) : 15,
+      w: type === 'map' && existingCount > 0 ? 42 : type === 'title' ? 50 : type === 'legend' ? 25 : 40,
+      h: type === 'map' && existingCount > 0 ? 45 : type === 'title' ? 10 : type === 'legend' ? 15 : 30,
       zIndex
     }
     const nextWidgets = [...state.canvasWidgets, newWidget]
     const defaultCfg: WidgetConfig = { ...DEFAULT_WIDGET_CONFIGS[type] }
     const isLight = state.canvasSettings.theme === 'light'
-    if (defaultCfg.type === 'title' && isLight) {
-      defaultCfg.titleColor = '#0f172a'
-      defaultCfg.subtitleColor = '#475569'
-      defaultCfg.bgColor = '#ffffff'
+    if (defaultCfg.type === 'title') {
+      if (isLight) {
+        defaultCfg.titleColor = '#0f172a'
+        defaultCfg.subtitleColor = '#475569'
+        defaultCfg.bgColor = '#ffffff'
+      }
+      if (existingCount > 0) {
+        defaultCfg.customTitle = state.language === 'en' ? `Title #${existingCount + 1}` : `หัวข้อ #${existingCount + 1}`
+        defaultCfg.customSubtitle = ''
+      }
     }
-    if (defaultCfg.type === 'legend' && isLight) {
-      defaultCfg.labelColor = '#0f172a'
-      defaultCfg.bgColor = '#ffffff'
-      defaultCfg.titleColor = '#0f172a'
+    if (defaultCfg.type === 'chart' && existingCount > 0) {
+      const mapWidgets = state.canvasWidgets.filter(w => w.type === 'map')
+      const targetMap = mapWidgets[existingCount]
+      if (targetMap) {
+        defaultCfg.dataSourceMode = 'linked-map'
+        defaultCfg.linkedMapId = targetMap.id
+      }
     }
-    if (state.language === 'en') {
-      if (defaultCfg.type === 'chart') defaultCfg.yAxisLabel = 'Cases'
-      if (defaultCfg.type === 'legend') defaultCfg.customTitle = 'Legend'
+    if (defaultCfg.type === 'legend') {
+      if (isLight) {
+        defaultCfg.labelColor = '#0f172a'
+        defaultCfg.bgColor = '#ffffff'
+        defaultCfg.titleColor = '#0f172a'
+      }
+      if (state.language === 'en') {
+        defaultCfg.customTitle = 'Legend'
+      }
+      const mapWidgets = state.canvasWidgets.filter(w => w.type === 'map')
+      if (state.canvasSettings.colorScaleMode === 'per-map' || existingCount > 0) {
+        const targetMap = mapWidgets[existingCount] ?? mapWidgets[0]
+        if (targetMap) {
+          defaultCfg.dataSourceMode = 'linked-map'
+          defaultCfg.linkedMapId = targetMap.id
+          defaultCfg.customTitle = buildMapLegendTitle(
+            state.widgetConfigs[targetMap.id] as MapWidgetConfig | undefined,
+            state.scope,
+            existingCount,
+            state.language
+          )
+        }
+      }
+    }
+    if (state.language === 'en' && defaultCfg.type === 'chart') {
+      defaultCfg.yAxisLabel = 'Cases'
     }
     const nextConfigs = {
       ...state.widgetConfigs,
@@ -1936,6 +2133,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   deleteCanvasWidget: (id) => set(state => {
     debouncedSaveCanvasWidgets.cancel()
+    debouncedSaveWidgetConfigs.cancel()
     const filtered = state.canvasWidgets.filter(w => w.id !== id)
     const newConfigs = { ...state.widgetConfigs }
     delete newConfigs[id]
@@ -1966,6 +2164,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
   loadCanvasTemplate: (template) => set((state) => {
     debouncedSaveCanvasWidgets.cancel()
+    debouncedSaveWidgetConfigs.cancel()
     const t = Date.now()
     const isEn = state.language === 'en'
     const isLight = state.canvasSettings.theme === 'light'
@@ -2061,13 +2260,135 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       ...state.widgetConfigs,
       [id]: { ...existing, ...patch } as WidgetConfig
     }
-    saveUIState('widgetConfigs', nextConfigs).catch(() => { })
+    debouncedSaveWidgetConfigs(nextConfigs)
     return { widgetConfigs: nextConfigs }
   }),
-
   getWidgetConfig: (id) => {
     const { widgetConfigs } = get()
     return (widgetConfigs[id] ?? null) as any
   },
+  applyMapSettingsToAll: (patch) => set(state => {
+    const mapWidgets = state.canvasWidgets.filter(w => w.type === 'map')
+    if (mapWidgets.length === 0) return {}
+    debouncedSaveWidgetConfigs.cancel()
+    const nextConfigs = { ...state.widgetConfigs }
+    mapWidgets.forEach(w => {
+      const existing = (nextConfigs[w.id] ?? DEFAULT_WIDGET_CONFIGS.map) as MapWidgetConfig
+      nextConfigs[w.id] = { ...existing, ...patch }
+    })
+    saveUIState('widgetConfigs', nextConfigs).catch(() => { })
+
+    const out: Partial<AppState> = { widgetConfigs: nextConfigs }
+    if (typeof patch.showBaseMap === 'boolean') {
+      out.showBaseMap = patch.showBaseMap
+      if (patch.showBaseMap && state.canvasSettings.transparentBg) {
+        const nextCanvasSettings = { ...state.canvasSettings, transparentBg: false }
+        out.canvasSettings = nextCanvasSettings
+        saveUIState('canvasSettings', nextCanvasSettings).catch(() => { })
+      }
+    }
+    return out
+  }),
+  recalculateBreaksFromExportMaps: () => {
+    const state = get()
+    const mapWidgets = state.canvasWidgets.filter(w => w.type === 'map')
+    let unionScope: Scope = state.scope
+    if (mapWidgets.length > 0) {
+      const seen = new Set<string>()
+      const collected: ScopeItem[] = []
+      let hasNationwide = false
+      for (const w of mapWidgets) {
+        const cfg = state.widgetConfigs[w.id] as MapWidgetConfig | undefined
+        const wScope = cfg?.customScope ?? state.scope
+        const items = getActiveScopeItems(wScope)
+        if (items.length === 0) {
+          hasNationwide = true
+          break
+        }
+        items.forEach(it => {
+          if (!seen.has(it.id)) {
+            seen.add(it.id)
+            collected.push(it)
+          }
+        })
+      }
+      unionScope = hasNationwide || collected.length === 0
+        ? { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: [] }
+        : { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: collected }
+    }
+    const patch = buildScopedStatsPatch(state, unionScope, true)
+    if (patch) {
+      set({ ...patch, isBreaksCustomized: false })
+      const isEn = state.language === 'en'
+      state.notify('success', isEn ? 'Recalculated shared color scale across all canvas maps' : 'คำนวณช่วงสีกลางใหม่จากทุกแผนที่บนกระดานแล้ว')
+    } else if (state.isBreaksCustomized) {
+      set({ isBreaksCustomized: false })
+    }
+  },
+  generatePerMapLegends: () => set(state => {
+    const mapWidgets = state.canvasWidgets.filter(w => w.type === 'map').slice(0, MAX_EXPORT_LEGENDS)
+    const isEn = state.language === 'en'
+    if (mapWidgets.length === 0) return {}
+
+    debouncedSaveCanvasWidgets.cancel()
+    debouncedSaveWidgetConfigs.cancel()
+    const isLight = state.canvasSettings.theme === 'light'
+    const existingLegends = state.canvasWidgets.filter(w => w.type === 'legend')
+    const nextWidgets = [...state.canvasWidgets]
+    const nextConfigs = { ...state.widgetConfigs }
+    let maxZ = nextWidgets.reduce((m, w) => Math.max(m, w.zIndex), 0)
+
+    mapWidgets.forEach((m, i) => {
+      const mCfg = state.widgetConfigs[m.id] as MapWidgetConfig | undefined
+      const title = buildMapLegendTitle(mCfg, state.scope, i, state.language)
+      const reuse = existingLegends[i]
+      const targetId = reuse ? reuse.id : `widget-legend-${Date.now()}-${++_widgetIdSeq}`
+      if (!reuse) {
+        const legW = Math.min(28, Math.max(18, Math.round(m.w * 0.7)))
+        const legH = 16
+        const legX = Math.max(0, Math.min(100 - legW, m.x))
+        const legY = Math.min(100 - legH - 1, m.y + m.h + 1)
+        nextWidgets.push({
+          id: targetId,
+          type: 'legend',
+          x: legX,
+          y: Math.max(2, legY),
+          w: legW,
+          h: legH,
+          zIndex: ++maxZ,
+        })
+      }
+      const baseCfg: LegendWidgetConfig = reuse
+        ? { ...(DEFAULT_WIDGET_CONFIGS.legend), ...(nextConfigs[targetId] as LegendWidgetConfig | undefined) }
+        : {
+            ...DEFAULT_WIDGET_CONFIGS.legend,
+            ...(isLight ? { labelColor: '#0f172a', bgColor: '#ffffff', titleColor: '#0f172a' } : {}),
+          }
+      nextConfigs[targetId] = {
+        ...baseCfg,
+        dataSourceMode: 'linked-map',
+        linkedMapId: m.id,
+        customTitle: title,
+        customLabels: undefined,
+        customBands: undefined,
+      }
+    })
+
+    const nextCanvasSettings: CanvasSettings = { ...state.canvasSettings, colorScaleMode: 'per-map' }
+    saveUIState('canvasWidgets', nextWidgets).catch(() => { })
+    saveUIState('widgetConfigs', nextConfigs).catch(() => { })
+    saveUIState('canvasSettings', nextCanvasSettings).catch(() => { })
+    state.notify(
+      'success',
+      isEn
+        ? `Generated ${mapWidgets.length} per-map Legend box(es)`
+        : `สร้าง Legend แยกตามแผนที่ครบ ${mapWidgets.length} กล่องแล้ว`
+    )
+    return {
+      canvasWidgets: nextWidgets,
+      widgetConfigs: nextConfigs,
+      canvasSettings: nextCanvasSettings,
+    }
+  }),
   incrementMapVersion: () => set(state => ({ mapVersion: state.mapVersion + 1 })),
 }))

@@ -37,6 +37,7 @@ export const COLOR_PALETTES: Record<string, string[]> = {
 // ──────────────────────────────────────────
 let _map: L.Map | null = null
 let _currentTileLayer: L.TileLayer | null = null
+let _currentBaseMapStyle: AppState['baseMapStyle'] | null = null
 
 // เก็บตำแหน่งแผนที่ล่าสุด แยกกันระหว่างหน้า live explorer กับหน้า export canvas
 let _explorerCenter: [number, number] = [13.0, 101.5]
@@ -71,6 +72,7 @@ export function destroyMap(): void {
     _map = null
   }
   _currentTileLayer = null
+  _currentBaseMapStyle = null
   useAppStore.getState().setMapReady(false)
 }
 
@@ -162,6 +164,7 @@ export function initMap(containerId: string, isExportMode: boolean = false): L.M
     opacity: showBaseMap ? 1 : 0,
     crossOrigin: true,
   }).addTo(map)
+  _currentBaseMapStyle = style
 
   _map = map
   useAppStore.getState().setMapReady(true)
@@ -233,8 +236,12 @@ export async function loadGeoDataFromJSON(basePath?: string): Promise<void> {
     // Ensure LocationResolver is initialized first
     await locationResolver.init()
     await ensureGeoLevelLoaded('province', basePath)
-    registry.markReady()
-    console.log('[MapController] Registry ready (province-first) ✓')
+    if (registry.getFeatures('province').length > 0) {
+      registry.markReady()
+      console.log('[MapController] Registry ready (province-first) ✓')
+    } else {
+      console.warn('[MapController] Province GeoJSON failed to load; registry not marked ready')
+    }
   })()
 
   try {
@@ -264,53 +271,100 @@ export function fitToScope(
   // 1. Zoom to subdistrict
   if (province !== 'all' && district !== 'all' && subdistrict && subdistrict !== 'all') {
     Promise.all([ensureGeoLevelLoaded('subdistrict'), import('../data/healthZones')]).then(([, { computeSubdistrictBounds }]) => {
-      if (seq !== _fitSeq || map !== _map) return
+      if (seq !== _fitSeq || map !== _map || !(map as any)._mapPane) return
       const bounds = computeSubdistrictBounds(province, district, subdistrict)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
       }
-    })
+    }).catch(() => { /* ignore */ })
     return
   }
 
   // 2. Zoom to district
   if (province !== 'all' && district !== 'all') {
     Promise.all([ensureGeoLevelLoaded('district'), import('../data/healthZones')]).then(([, { computeDistrictBounds }]) => {
-      if (seq !== _fitSeq || map !== _map) return
+      if (seq !== _fitSeq || map !== _map || !(map as any)._mapPane) return
       const bounds = computeDistrictBounds(province, district)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
       }
-    })
+    }).catch(() => { /* ignore */ })
     return
   }
 
   // 3. Zoom to province
   if (province !== 'all') {
     Promise.all([ensureGeoLevelLoaded('province'), import('../data/healthZones')]).then(([, { computeProvinceBounds }]) => {
-      if (seq !== _fitSeq || map !== _map) return
+      if (seq !== _fitSeq || map !== _map || !(map as any)._mapPane) return
       const bounds = computeProvinceBounds(province)
       if (bounds) {
         map.flyToBounds(bounds, fitOpts)
       }
-    })
+    }).catch(() => { /* ignore */ })
     return
   }
 
   // 4. Zoom to health zone (region)
   if (region !== 'all') {
     import('../data/healthZones').then(({ HEALTH_ZONES }) => {
-      if (seq !== _fitSeq || map !== _map) return
+      if (seq !== _fitSeq || map !== _map || !(map as any)._mapPane) return
       const zone = HEALTH_ZONES.find(z => z.id === Number(region))
       if (zone && zone.bounds) {
         map.flyToBounds(zone.bounds as L.LatLngBoundsExpression, fitOpts)
       }
-    })
+    }).catch(() => { /* ignore */ })
     return
   }
 
   // 5. Zoom to whole country (fitBounds to Thailand coordinates instead of fixed zoom level)
   map.flyToBounds([[5.61, 97.34], [20.46, 105.63]], fitOpts)
+}
+
+/** คำนวณ Bounds และซูม L.Map ใดๆ ให้พอดีกับ Scope (รองรับ 1 และหลายพื้นที่) */
+export function fitLeafletMapToScope(
+  targetMap: L.Map | null,
+  scope: AppState['scope'],
+  options?: L.FitBoundsOptions,
+  isStale?: () => boolean
+): void {
+  if (!targetMap) return
+  const fitOpts: L.FitBoundsOptions = { padding: [40, 40], duration: 1.0, ...options }
+  const items = getActiveScopeItems(scope)
+  if (items.length === 0) {
+    targetMap.flyToBounds([[5.61, 97.34], [20.46, 105.63]], fitOpts)
+    return
+  }
+
+  const loadTasks: Promise<void>[] = []
+  if (items.some(i => i.province !== 'all' || i.region !== 'all')) loadTasks.push(ensureGeoLevelLoaded('province'))
+  if (items.some(i => i.district !== 'all')) loadTasks.push(ensureGeoLevelLoaded('district'))
+  if (items.some(i => i.subdistrict && i.subdistrict !== 'all')) loadTasks.push(ensureGeoLevelLoaded('subdistrict'))
+
+  Promise.all([...loadTasks, import('../data/healthZones')]).then((results) => {
+    if (isStale?.() || !(targetMap as any)._mapPane) return
+    const hz = results[results.length - 1] as typeof import('../data/healthZones')
+    let bounds: L.LatLngBoundsExpression | null = null
+    if (items.length === 1) {
+      const only = items[0]
+      if (only.province !== 'all' && only.district !== 'all' && only.subdistrict && only.subdistrict !== 'all') {
+        bounds = hz.computeSubdistrictBounds(only.province, only.district, only.subdistrict)
+      } else if (only.province !== 'all' && only.district !== 'all') {
+        bounds = hz.computeDistrictBounds(only.province, only.district)
+      } else if (only.province !== 'all') {
+        bounds = hz.computeProvinceBounds(only.province)
+      } else if (only.region !== 'all') {
+        const zone = hz.HEALTH_ZONES.find(z => z.id === Number(only.region))
+        bounds = zone?.bounds ? (zone.bounds as L.LatLngBoundsExpression) : null
+      }
+    } else {
+      bounds = hz.computeMultiScopeBounds(items)
+    }
+    if (bounds) {
+      targetMap.flyToBounds(bounds, fitOpts)
+    } else if (items.length === 1 && items[0].province === 'all' && items[0].region === 'all') {
+      targetMap.flyToBounds([[5.61, 97.34], [20.46, 105.63]], fitOpts)
+    }
+  }).catch(() => { /* ignore */ })
 }
 
 /** ย้ายแผนที่ครอบคลุมทุกพื้นที่ใน Multi-Area Scope (Union Bounding Box) */
@@ -330,19 +384,7 @@ export function fitToScopeObject(scope: AppState['scope'], options?: L.FitBounds
   }
 
   const seq = ++_fitSeq
-  const loadTasks: Promise<void>[] = []
-  if (items.some(i => i.province !== 'all' || i.region !== 'all')) loadTasks.push(ensureGeoLevelLoaded('province'))
-  if (items.some(i => i.district !== 'all')) loadTasks.push(ensureGeoLevelLoaded('district'))
-  if (items.some(i => i.subdistrict && i.subdistrict !== 'all')) loadTasks.push(ensureGeoLevelLoaded('subdistrict'))
-
-  Promise.all([...loadTasks, import('../data/healthZones')]).then((results) => {
-    if (seq !== _fitSeq || map !== _map) return
-    const { computeMultiScopeBounds } = results[results.length - 1] as typeof import('../data/healthZones')
-    const bounds = computeMultiScopeBounds(items)
-    if (bounds) {
-      map.flyToBounds(bounds, fitOpts)
-    }
-  })
+  fitLeafletMapToScope(map, scope, fitOpts, () => seq !== _fitSeq || map !== _map)
 }
 
 export function getNextStartValue(v: number): number {
@@ -415,6 +457,7 @@ export function buildLegendBands(
 export function calcBreaks(values: number[], numClasses: number = 5): number[] {
   const defaultBreaks = [1, 5, 10, 50, 100, 500, 1000, 5000]
   const targetLen = numClasses - 1
+  if (targetLen <= 0) return []
   if (values.length === 0) return defaultBreaks.slice(0, targetLen)
   const sorted = [...values].filter(v => v > 0).sort((a, b) => a - b)
   if (sorted.length === 0) return defaultBreaks.slice(0, targetLen)
@@ -439,15 +482,11 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
   }
   if (step <= 0) step = 10
 
-  // Handle float precision if unique breaks contain decimals
+  // Handle float precision if unique breaks contain decimals (including scientific notation)
   let decimalPlaces = 0
   unique.forEach(v => {
-    const str = v.toString()
-    const dotIdx = str.indexOf('.')
-    if (dotIdx !== -1) {
-      const dec = str.length - dotIdx - 1
-      if (dec > decimalPlaces) decimalPlaces = dec
-    }
+    const dec = Math.min(15, getDecimalPlaces(v))
+    if (dec > decimalPlaces) decimalPlaces = dec
   })
 
   while (unique.length < targetLen) {
@@ -460,7 +499,7 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
 
 /** แปลงค่า → สี */
 export function getColor(value: number, breaks: number[], palette: string, customColors?: string[]): string {
-  if (value <= 0) return 'transparent'
+  if (!Number.isFinite(value) || value <= 0) return 'transparent'
   const colors = (palette === 'Custom' && customColors && customColors.length > 0)
     ? customColors
     : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
@@ -487,16 +526,12 @@ export function resetZoom(): void {
   map.flyToBounds([[5.61, 97.34], [20.46, 105.63]], { padding: [40, 40], duration: 1.0 })
 }
 
-/** สลับแผนที่ฐาน (Base Map) เป็นแบบโลกมืด แผนที่ถนน หรือภาพดาวเทียม */
-export function switchBaseMap(style: 'dark' | 'street' | 'satellite'): void {
-  const map = _map
-  if (!map) return
-
-  if (_currentTileLayer) {
-    map.removeLayer(_currentTileLayer)
-    _currentTileLayer = null
-  }
-
+/** สร้าง TileLayer ของ Base Map ตาม style เพื่อใช้ซ้ำได้ทั้ง main map และ extra map widgets */
+export function createBaseTileLayer(
+  style: AppState['baseMapStyle'],
+  paneName: string = PANES.BASE.name,
+  opacity: number = 1
+): L.TileLayer {
   let url = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
   let maxNativeZoom = 16
 
@@ -505,20 +540,33 @@ export function switchBaseMap(style: 'dark' | 'street' | 'satellite'): void {
     maxNativeZoom = 19
   } else if (style === 'satellite') {
     url = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-    maxNativeZoom = 17 // ระดับ 17 ปลอดภัยที่สุดในไทย เพื่อให้ซูมลึกกว่านี้แล้ว Leaflet ยืดขยายภาพอัตโนมัติแทนการขึ้นตารางเทา
+    maxNativeZoom = 17
+  }
+
+  return L.tileLayer(url, {
+    maxZoom: 20,
+    maxNativeZoom,
+    pane: paneName,
+    opacity,
+    crossOrigin: true,
+  })
+}
+
+/** สลับแผนที่ฐาน (Base Map) เป็นแบบโลกมืด แผนที่ถนน หรือภาพดาวเทียม */
+export function switchBaseMap(style: 'dark' | 'street' | 'satellite'): void {
+  const map = _map
+  if (!map) return
+  if (_currentTileLayer && _currentBaseMapStyle === style && map.hasLayer(_currentTileLayer)) return
+
+  if (_currentTileLayer) {
+    map.removeLayer(_currentTileLayer)
+    _currentTileLayer = null
   }
 
   const showBaseMap = useAppStore.getState().showBaseMap
-
-  _currentTileLayer = L.tileLayer(url, {
-    maxZoom: 20,
-    maxNativeZoom: maxNativeZoom,
-    pane: PANES.BASE.name,
-    opacity: showBaseMap ? 1 : 0,
-    crossOrigin: true,
-  }).addTo(map)
-
-  console.log(`[MapController] Base map switched to: ${style}, maxNativeZoom: ${maxNativeZoom}`)
+  _currentTileLayer = createBaseTileLayer(style, PANES.BASE.name, showBaseMap ? 1 : 0).addTo(map)
+  _currentBaseMapStyle = style
+  console.log(`[MapController] Base map switched to: ${style}`)
 }
 
 /** สลับการแสดงผล/ซ่อน แผนที่พื้นหลัง (Base Map) */

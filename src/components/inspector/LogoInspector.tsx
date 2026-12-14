@@ -1,4 +1,5 @@
 import React, { useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import type { LogoWidgetConfig } from '../../store/useAppStore'
 import { UploadCloud, Trash2 } from 'lucide-react'
@@ -6,11 +7,24 @@ import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
 
+const safeHex = (val: string, fallback = '#334155') => {
+  const s = (val || '').trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`
+  return fallback
+}
+
 export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
-  const { widgetConfigs, setWidgetConfig, logoUrl, setLogoUrl, notify } = useAppStore()
-  const config = (widgetConfigs[widgetId] ?? {}) as LogoWidgetConfig
+  const { widgetConfig, setWidgetConfig, logoUrl, setLogoUrl, notify } = useAppStore(useShallow(s => ({
+    widgetConfig: s.widgetConfigs[widgetId] as LogoWidgetConfig | undefined,
+    setWidgetConfig: s.setWidgetConfig,
+    logoUrl: s.logoUrl,
+    setLogoUrl: s.setLogoUrl,
+    notify: s.notify,
+  })))
+  const config = widgetConfig ?? ({} as LogoWidgetConfig)
   const activeLogoUrl = config.imageUrl !== undefined ? (config.imageUrl || null) : logoUrl
   const setC = (patch: Partial<LogoWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -22,6 +36,7 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
     if (!file.type.startsWith('image/')) { notify('error', isTh ? 'รองรับเฉพาะไฟล์รูปภาพ' : 'Only image files are supported'); return }
     const reader = new FileReader()
     reader.onload = ev => {
+      if (!useAppStore.getState().canvasWidgets.some(w => w.id === widgetId)) return
       if (ev.target?.result) {
         const dataUrl = ev.target.result as string
         setC({ imageUrl: dataUrl })
@@ -113,7 +128,7 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
 
             <div className="flex items-center gap-2">
               <label className="text-[10px] font-semibold text-slate-400">{isTh ? 'สีขอบ:' : 'Border Color:'}</label>
-              <input type="color" value={config.borderColor || '#334155'}
+              <input type="color" value={safeHex(config.borderColor || '#334155', '#334155')}
                 onChange={e => setC({ borderColor: e.target.value })}
                 className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent" />
             </div>

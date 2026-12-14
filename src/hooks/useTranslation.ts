@@ -13,7 +13,7 @@ export function useTranslation() {
   const dict = dictionaries[language] || dictionaries.th
 
   const t = useCallback((key: TranslationKey, params?: Record<string, string | number>): string => {
-    let val = dict[key] || th[key] || key
+    let val = dict[key] ?? th[key] ?? key
     if (params) {
       Object.entries(params).forEach(([k, v]) => {
         const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

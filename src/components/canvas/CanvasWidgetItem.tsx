@@ -1,10 +1,11 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { clsx } from 'clsx'
 import { Settings, Move } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import type { CanvasWidget, MapWidgetConfig, ChartWidgetConfig, TitleWidgetConfig, LegendWidgetConfig, LogoWidgetConfig } from '../../store/useAppStore'
 import { EpiChart } from '../EpiChart'
-import { getMap } from '../../map/mapController'
+import { getExportMap } from '../../map/exportMapRegistry'
 import type { PointShape } from '../../map/pointShapes'
 import { PointShapeIcon } from '../PointShapeIcon'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -14,6 +15,8 @@ interface Props {
   isSelected: boolean
   onSelect: () => void
   bands: Array<{ color: string; label: string; shape?: PointShape }>
+  typeIndex?: number
+  totalOfType?: number
 }
 
 const hexToRgba = (hex: string, alpha: number) => {
@@ -27,25 +30,35 @@ const hexToRgba = (hex: string, alpha: number) => {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect, bands }) => {
+export const CanvasWidgetItem: React.FC<Props> = React.memo(({ widget, isSelected, onSelect, bands, typeIndex, totalOfType }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const {
-    widgetConfigs,
-    canvasSettings,
+    widgetConfig,
+    aspectRatio,
+    canvasTheme,
     exportTitle,
     exportSubtitle,
     logoUrl,
-    logoPlacement,
-    isCumulative,
-    periods,
-    currentStep,
     colorMode,
-    setIsWidgetInspectorOpen
-  } = useAppStore()
+    setIsWidgetInspectorOpen,
+  } = useAppStore(useShallow(s => ({
+    widgetConfig: s.widgetConfigs[widget.id],
+    aspectRatio: s.canvasSettings.aspectRatio,
+    canvasTheme: s.canvasSettings.theme,
+    exportTitle: s.exportTitle,
+    exportSubtitle: s.exportSubtitle,
+    logoUrl: s.logoUrl,
+    colorMode: s.colorMode,
+    setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
+  })))
 
-  const period = periods[currentStep]
-  const isLocked = widget.type === 'map' ? ((widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.isLocked ?? true) : true
+  const activeInteractionCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    activeInteractionCleanupRef.current?.()
+  }, [])
+
+  const isLocked = widget.type === 'map' ? ((widgetConfig as MapWidgetConfig | undefined)?.isLocked ?? true) : true
 
   // 1. Dragging via Pointer Capture
   const handlePointerDownDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -67,6 +80,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     const rect = captureArea.getBoundingClientRect()
     if (!rect.width || !rect.height) return
 
+    activeInteractionCleanupRef.current?.()
     const target = e.currentTarget
     try {
       target.setPointerCapture(e.pointerId)
@@ -76,36 +90,49 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     const startY = e.clientY
     const originalX = widget.x
     const originalY = widget.y
+    const wSnapshot = widget.w
+    const hSnapshot = widget.h
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const dx = ((moveEvent.clientX - startX) / rect.width) * 100
       const dy = ((moveEvent.clientY - startY) / rect.height) * 100
 
       // Clamp widget within 0% to (100% - width/height)
-      const newX = Math.max(0, Math.min(100 - widget.w, originalX + dx))
-      const newY = Math.max(0, Math.min(100 - widget.h, originalY + dy))
+      const newX = Math.max(0, Math.min(100 - wSnapshot, originalX + dx))
+      const newY = Math.max(0, Math.min(100 - hSnapshot, originalY + dy))
 
-      useAppStore.getState().updateWidgetGeometry(widget.id, newX, newY, widget.w, widget.h)
+      useAppStore.getState().updateWidgetGeometry(widget.id, newX, newY, wSnapshot, hSnapshot)
     }
 
-    const cleanup = (upEvent: PointerEvent) => {
+    const detachListeners = () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      target.removeEventListener('lostpointercapture', cleanup)
+      if (activeInteractionCleanupRef.current === detachListeners) {
+        activeInteractionCleanupRef.current = null
+      }
+    }
+
+    const cleanup = (upEvent: Event) => {
+      const ptrId = 'pointerId' in upEvent ? (upEvent as PointerEvent).pointerId : undefined
       try {
-        if (target.hasPointerCapture(upEvent.pointerId)) {
-          target.releasePointerCapture(upEvent.pointerId)
+        if (ptrId !== undefined && target.hasPointerCapture(ptrId)) {
+          target.releasePointerCapture(ptrId)
         }
-      } finally {
-        target.removeEventListener('pointermove', handlePointerMove)
-        target.removeEventListener('pointerup', cleanup)
-        target.removeEventListener('pointercancel', cleanup)
+      } catch { /* ignore */ } finally {
+        detachListeners()
       }
       if (widget.type === 'map') {
-        setTimeout(() => getMap()?.invalidateSize(), 50)
+        setTimeout(() => getExportMap(widget.id)?.invalidateSize(), 50)
       }
     }
 
-    target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', cleanup)
-    target.addEventListener('pointercancel', cleanup)
+    activeInteractionCleanupRef.current = detachListeners
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+    target.addEventListener('lostpointercapture', cleanup)
   }
 
   // 2. Resizing via Pointer Capture
@@ -120,6 +147,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     const rect = captureArea.getBoundingClientRect()
     if (!rect.width || !rect.height) return
 
+    activeInteractionCleanupRef.current?.()
     const target = e.currentTarget
     try {
       target.setPointerCapture(e.pointerId)
@@ -133,6 +161,19 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
     const originalH = widget.h
 
     const minSize = 5 // Minimum 5% boundary size
+
+    // Cache aspect ratio once on pointerdown instead of querying DOM on every pointermove
+    let cachedLogoRatio: number | null = null
+    if (widget.type === 'logo') {
+      const img = document.getElementById(`logo-img-${widget.id}`) as HTMLImageElement | null
+      if (img && img.naturalWidth && img.naturalHeight) {
+        const imgAspect = img.naturalWidth / img.naturalHeight
+        const canvasAspect = aspectRatio === '16:9' ? 16 / 9 : aspectRatio === '4:3' ? 4 / 3 : 1.414
+        cachedLogoRatio = imgAspect / canvasAspect
+      }
+    }
+    const lockMapAspect = widget.type === 'map' && Boolean((widgetConfig as MapWidgetConfig | undefined)?.lockAspectRatio)
+    const mapAspectRatio = originalH > 0 ? originalW / originalH : 1
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const dx = ((moveEvent.clientX - startX) / rect.width) * 100
@@ -164,19 +205,21 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       // Helper to keep aspect-locked geometry within [0, 100] canvas bounds
       const applyAspectLock = (aspectRatioWOverH: number) => {
         if (direction === 'n' || direction === 's') {
+          const bottomEdge = originalY + originalH
           const maxW = 100 - newX
+          const maxH = direction === 'n' ? bottomEdge : 100 - newY
+          if (newH > maxH) newH = maxH
           const candidateW = newH * aspectRatioWOverH
           if (candidateW > maxW) {
             newW = maxW
-            newH = Math.max(minSize, newW / aspectRatioWOverH)
-            if (direction === 'n') newY = originalY + originalH - newH
+            newH = Math.min(maxH, Math.max(minSize, newW / aspectRatioWOverH))
           } else if (candidateW < minSize) {
             newW = minSize
-            newH = Math.max(minSize, newW / aspectRatioWOverH)
-            if (direction === 'n') newY = originalY + originalH - newH
+            newH = Math.min(maxH, Math.max(minSize, newW / aspectRatioWOverH))
           } else {
             newW = candidateW
           }
+          if (direction === 'n') newY = Math.max(0, bottomEdge - newH)
         } else {
           let candidateH = newW / aspectRatioWOverH
           if (direction.includes('n')) {
@@ -215,42 +258,47 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       }
 
       // Logo Aspect Ratio Lock
-      if (widget.type === 'logo') {
-        const img = document.getElementById(`logo-img-${widget.id}`) as HTMLImageElement
-        if (img && img.naturalWidth && img.naturalHeight) {
-          const imgAspect = img.naturalWidth / img.naturalHeight
-          const canvasAspect = useAppStore.getState().canvasSettings.aspectRatio === '16:9' ? 16 / 9 :
-            useAppStore.getState().canvasSettings.aspectRatio === '4:3' ? 4 / 3 : 1.414
-          applyAspectLock(imgAspect / canvasAspect)
-        }
+      if (cachedLogoRatio !== null) {
+        applyAspectLock(cachedLogoRatio)
       }
 
       // Map Aspect Ratio Lock
-      if (widget.type === 'map' && (widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.lockAspectRatio) {
-        applyAspectLock(originalW / originalH)
+      if (lockMapAspect) {
+        applyAspectLock(mapAspectRatio)
       }
 
       useAppStore.getState().updateWidgetGeometry(widget.id, newX, newY, newW, newH)
     }
 
-    const cleanup = (upEvent: PointerEvent) => {
-      try {
-        if (target.hasPointerCapture(upEvent.pointerId)) {
-          target.releasePointerCapture(upEvent.pointerId)
-        }
-      } finally {
-        target.removeEventListener('pointermove', handlePointerMove)
-        target.removeEventListener('pointerup', cleanup)
-        target.removeEventListener('pointercancel', cleanup)
-      }
-      if (widget.type === 'map') {
-        setTimeout(() => getMap()?.invalidateSize(), 50)
+    const detachListeners = () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      target.removeEventListener('lostpointercapture', cleanup)
+      if (activeInteractionCleanupRef.current === detachListeners) {
+        activeInteractionCleanupRef.current = null
       }
     }
 
-    target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', cleanup)
-    target.addEventListener('pointercancel', cleanup)
+    const cleanup = (upEvent: Event) => {
+      const ptrId = 'pointerId' in upEvent ? (upEvent as PointerEvent).pointerId : undefined
+      try {
+        if (ptrId !== undefined && target.hasPointerCapture(ptrId)) {
+          target.releasePointerCapture(ptrId)
+        }
+      } catch { /* ignore */ } finally {
+        detachListeners()
+      }
+      if (widget.type === 'map') {
+        setTimeout(() => getExportMap(widget.id)?.invalidateSize(), 50)
+      }
+    }
+
+    activeInteractionCleanupRef.current = detachListeners
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+    target.addEventListener('lostpointercapture', cleanup)
   }
 
   // 3. Swatch helper for Legend widget
@@ -279,7 +327,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               title={isTh ? 'คลิกค้างเพื่อลากย้ายวัตถุแผนที่' : 'Click and drag to move map'}
             >
               <Move size={10} />
-              <span>{isTh ? 'ย้าย' : 'Move'}</span>
+              <span>{isTh ? 'ย้าย' : 'Move'}{(totalOfType ?? 1) > 1 && typeIndex ? ` #${typeIndex}` : ''}</span>
             </div>
 
             {/* Settings Button Next to Drag Handle */}
@@ -303,15 +351,26 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       case 'chart':
         return (
           <div className="flex-1 min-h-0 pointer-events-none relative flex flex-col justify-stretch">
-            <EpiChart isExportPreview={true} config={widgetConfigs[widget.id] as ChartWidgetConfig | undefined} />
+            {(totalOfType ?? 1) > 1 && typeIndex && (
+              <span className="no-export absolute top-1 left-1 z-20 px-1.5 py-0.5 rounded bg-indigo-600/90 text-white text-[9px] font-bold shadow">
+                #{typeIndex}
+              </span>
+            )}
+            <EpiChart
+              isExportPreview={true}
+              config={widgetConfig as ChartWidgetConfig | undefined}
+              widgetId={widget.id}
+            />
           </div>
         )
 
       case 'title': {
-        const config = (widgetConfigs[widget.id] || {}) as TitleWidgetConfig
+        const config = (widgetConfig || {}) as TitleWidgetConfig
+        const resolvedTitleText = config.customTitle !== undefined ? config.customTitle : exportTitle
+        const resolvedSubtitleText = config.customSubtitle !== undefined ? config.customSubtitle : exportSubtitle
         return (
           <div
-            className="flex-1 min-h-0 pointer-events-none flex gap-2.5 p-2.5"
+            className="flex-1 min-h-0 pointer-events-none flex gap-2.5 p-2.5 relative"
             style={{
               backgroundColor: hexToRgba(config.bgColor || '#0f172a', config.bgOpacity ?? 0),
               borderWidth: `${config.borderWidth ?? 0}px`,
@@ -320,6 +379,11 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               borderRadius: `${config.borderRadius ?? 8}px`,
             }}
           >
+            {(totalOfType ?? 1) > 1 && typeIndex && (
+              <span className="no-export absolute top-1 right-1 z-20 px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 text-[9px] font-bold border border-slate-600">
+                #{typeIndex}
+              </span>
+            )}
             {logoUrl && config.showLogo && (
               <div className="w-10 h-10 rounded bg-slate-950/45 p-1 flex items-center justify-center shrink-0 border border-slate-700/30">
                 <img src={logoUrl} alt="Logo" className="w-full h-full object-contain" />
@@ -329,27 +393,27 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               <h2
                 style={{
                   fontSize: `${config.titleFontSize ?? 13}px`,
-                  color: config.titleColor || (canvasSettings.theme === 'dark' ? '#f1f5f9' : '#0f172a'),
+                  color: config.titleColor || (canvasTheme === 'dark' ? '#f1f5f9' : '#0f172a'),
                   fontWeight: config.titleFontWeight || 'bold',
                   textAlign: config.align || 'left',
                   fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
                 }}
                 className="leading-snug font-sans"
               >
-                {exportTitle}
+                {resolvedTitleText}
               </h2>
-              {exportSubtitle && (
+              {resolvedSubtitleText && (
                 <p
                   style={{
                     fontSize: `${config.subtitleFontSize ?? 9}px`,
-                    color: config.subtitleColor || (canvasSettings.theme === 'dark' ? '#94a3b8' : '#475569'),
+                    color: config.subtitleColor || (canvasTheme === 'dark' ? '#94a3b8' : '#475569'),
                     textAlign: config.subtitleAlign || config.align || 'left',
                     fontWeight: config.subtitleFontWeight || 'normal',
                     fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
                   }}
                   className="leading-normal mt-0.5 font-sans"
                 >
-                  {exportSubtitle}
+                  {resolvedSubtitleText}
                 </p>
               )}
             </div>
@@ -358,13 +422,13 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       }
 
       case 'legend': {
-        const config = (widgetConfigs[widget.id] || {}) as LegendWidgetConfig
+        const config = (widgetConfig || {}) as LegendWidgetConfig
         const isHorizontal = config.orientation === 'horizontal'
-        const isDarkCanvas = canvasSettings.theme === 'dark'
+        const isDarkCanvas = canvasTheme === 'dark'
         const resolvedLegendTitle = config.customTitle ?? (isTh ? 'คำอธิบายสัญลักษณ์' : 'Legend')
         return (
           <div
-            className="flex-1 min-h-0 pointer-events-none p-3 shadow-md flex flex-col justify-start"
+            className="flex-1 min-h-0 pointer-events-none p-3 shadow-md flex flex-col justify-start relative"
             style={{
               backgroundColor: hexToRgba(config.bgColor || (isDarkCanvas ? '#0f172a' : '#ffffff'), config.bgOpacity ?? 0.85),
               borderRadius: `${config.borderRadius ?? 12}px`,
@@ -373,6 +437,11 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
               borderStyle: (config.borderWidth ?? 1) > 0 ? 'solid' : 'none',
             }}
           >
+            {(totalOfType ?? 1) > 1 && typeIndex && (
+              <span className="no-export absolute top-1 right-1 z-20 px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 text-[9px] font-bold border border-slate-600">
+                #{typeIndex}
+              </span>
+            )}
             {resolvedLegendTitle && (
               <span
                 style={{
@@ -398,7 +467,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                     <span
                       style={{
                         fontSize: `${config.labelFontSize ?? 10}px`,
-                        color: config.labelColor || (canvasSettings.theme === 'dark' ? '#cbd5e1' : '#1e293b'),
+                        color: config.labelColor || (canvasTheme === 'dark' ? '#cbd5e1' : '#1e293b'),
                         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
                       }}
                       className="font-medium whitespace-nowrap"
@@ -414,7 +483,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                 <span
                   style={{
                     fontSize: `${config.labelFontSize ?? 10}px`,
-                    color: config.labelColor || (canvasSettings.theme === 'dark' ? '#cbd5e1' : '#1e293b'),
+                    color: config.labelColor || (canvasTheme === 'dark' ? '#cbd5e1' : '#1e293b'),
                     fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
                   }}
                   className="font-medium font-sans"
@@ -436,7 +505,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
                       <span
                         style={{
                           fontSize: `${config.labelFontSize ?? 10}px`,
-                          color: config.labelColor || (canvasSettings.theme === 'dark' ? '#cbd5e1' : '#1e293b'),
+                          color: config.labelColor || (canvasTheme === 'dark' ? '#cbd5e1' : '#1e293b'),
                           fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
                         }}
                         className="font-medium whitespace-nowrap"
@@ -453,7 +522,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       }
 
       case 'logo': {
-        const config = (widgetConfigs[widget.id] || {}) as LogoWidgetConfig
+        const config = (widgetConfig || {}) as LogoWidgetConfig
         const activeLogoUrl = config.imageUrl !== undefined ? (config.imageUrl || null) : logoUrl
         return (
           <div
@@ -534,7 +603,7 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
         height: `${widget.h}%`,
         zIndex: widget.zIndex,
         borderRadius: widget.type === 'map'
-          ? `${(widgetConfigs[widget.id] as MapWidgetConfig | undefined)?.borderRadius ?? 12}px`
+          ? `${(widgetConfig as MapWidgetConfig | undefined)?.borderRadius ?? 12}px`
           : undefined,
       }}
       className={clsx(
@@ -597,4 +666,4 @@ export const CanvasWidgetItem: React.FC<Props> = ({ widget, isSelected, onSelect
       )}
     </div>
   )
-}
+})

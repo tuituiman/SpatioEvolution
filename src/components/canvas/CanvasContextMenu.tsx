@@ -1,5 +1,12 @@
 import React, { useEffect, useRef } from 'react'
-import { useAppStore } from '../../store/useAppStore'
+import { useShallow } from 'zustand/react/shallow'
+import {
+  MAX_EXPORT_CHARTS,
+  MAX_EXPORT_LEGENDS,
+  MAX_EXPORT_MAPS,
+  MAX_EXPORT_TITLES,
+  useAppStore,
+} from '../../store/useAppStore'
 import { Map, BarChart2, Type, List, Image as ImageIcon } from 'lucide-react'
 import { useTranslation } from '../../hooks/useTranslation'
 
@@ -9,9 +16,21 @@ interface Props {
   onClose: () => void
 }
 
-export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
+const TYPE_CAPS: Record<'map' | 'chart' | 'title' | 'legend' | 'logo', number> = {
+  map: MAX_EXPORT_MAPS,
+  chart: MAX_EXPORT_CHARTS,
+  legend: MAX_EXPORT_LEGENDS,
+  title: MAX_EXPORT_TITLES,
+  logo: Infinity,
+}
+
+export const CanvasContextMenu: React.FC<Props> = React.memo(({ x, y, onClose }) => {
   const menuRef = useRef<HTMLDivElement>(null)
-  const { canvasWidgets, addCanvasWidget, setSelectedWidgetId, notify } = useAppStore()
+  const { canvasWidgets, addCanvasWidget, notify } = useAppStore(useShallow(s => ({
+    canvasWidgets: s.canvasWidgets,
+    addCanvasWidget: s.addCanvasWidget,
+    notify: s.notify,
+  })))
   const { language } = useTranslation()
 
   // Close when clicking outside
@@ -25,13 +44,11 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [onClose])
 
-  const findExistingId = (type: 'map' | 'chart' | 'title' | 'legend' | 'logo') =>
-    type === 'logo' ? undefined : canvasWidgets.find(w => w.type === type)?.id
+  const getCount = (type: 'map' | 'chart' | 'title' | 'legend' | 'logo') =>
+    canvasWidgets.filter(w => w.type === type).length
 
   const handleAdd = (type: 'map' | 'chart' | 'title' | 'legend' | 'logo', label: string) => {
-    const existingId = findExistingId(type)
-    if (existingId) {
-      setSelectedWidgetId(existingId)
+    if (getCount(type) >= TYPE_CAPS[type]) {
       onClose()
       return
     }
@@ -43,12 +60,11 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
   const isTh = language === 'th'
 
   const menuItems = [
-    { type: 'map' as const, icon: Map, label: isTh ? 'แผนที่สถิติ (Main Map)' : 'Main Map' },
+    { type: 'map' as const, icon: Map, label: isTh ? 'แผนที่สถิติ (Map)' : 'Stat Map' },
     { type: 'chart' as const, icon: BarChart2, label: isTh ? 'กราฟ Epi-Curve' : 'Epi-Curve Chart' },
-    { type: 'title' as const, icon: Type, label: isTh ? 'กล่องหัวข้อ (Title)' : 'Title Box' },
     { type: 'legend' as const, icon: List, label: isTh ? 'คำอธิบายสี (Legend)' : 'Legend' },
+    { type: 'title' as const, icon: Type, label: isTh ? 'กล่องหัวข้อ (Title)' : 'Title Box' },
     { type: 'logo' as const, icon: ImageIcon, label: isTh ? 'โลโก้หน่วยงาน (Logo)' : 'Organization Logo' },
-
   ]
 
   // Prevent menu from going off-screen
@@ -59,7 +75,7 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
     <div
       ref={menuRef}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-[9999] w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden animate-fade-in"
+      className="no-export fixed z-[9999] w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden animate-fade-in"
       style={{ left: safeX, top: safeY }}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
     >
@@ -68,11 +84,13 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
       </div>
       <div className="p-1.5 flex flex-col gap-0.5">
         {menuItems.map((item) => {
-          const alreadyExists = item.type !== 'logo' && Boolean(findExistingId(item.type))
+          const count = getCount(item.type)
+          const cap = TYPE_CAPS[item.type]
+          const isLimitReached = count >= cap
           return (
             <button
               key={item.type}
-              disabled={alreadyExists}
+              disabled={isLimitReached}
               onClick={(e) => {
                 e.stopPropagation()
                 handleAdd(item.type, item.label)
@@ -83,9 +101,9 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
                 <item.icon size={16} className="opacity-70" />
                 {item.label}
               </span>
-              {alreadyExists && (
+              {Number.isFinite(cap) && (
                 <span className="text-[10px] text-slate-400">
-                  {isTh ? 'มีแล้ว' : 'Added'}
+                  {count}/{cap}
                 </span>
               )}
             </button>
@@ -94,4 +112,4 @@ export const CanvasContextMenu: React.FC<Props> = ({ x, y, onClose }) => {
       </div>
     </div>
   )
-}
+})

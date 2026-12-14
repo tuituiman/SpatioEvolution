@@ -1,12 +1,16 @@
-import React, { useEffect, useState, useMemo, useRef } from 'react'
+import React, { memo, useEffect, useState, useMemo, useRef } from 'react'
+import type L from 'leaflet'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
+import type { Scope } from '../types'
 import { useTranslation } from '../hooks/useTranslation'
 import { ensureGeoLevelLoaded, getMap } from '../map/mapController'
 import { getCentroid, getLocKeys, getScopeFilters, isInScope } from '../map/layerUtils'
 import { HEALTH_ZONES } from '../data/healthZones'
 import { cleanName, PROVINCE_CODE_MAP } from '../data/thaiNormalizer'
 import { getEffectiveLabelLevels, type LabelLevel } from '../utils/labelHelpers'
+import { applyLabelLimitFilter } from '../utils/labelFilter'
+import { estimateLabelBox, resolveLabelCollisions } from '../utils/labelCollision'
 import { registry, type GeoFeature } from '../data/registry'
 import { clsx } from 'clsx'
 import { locationResolver } from '../data/locationResolver'
@@ -16,16 +20,25 @@ import { getActiveCoordinatesSlice } from '../map/pointLayer'
 
 interface MapCalloutsProps {
   isExportMode?: boolean
+  mapInstance?: L.Map | null
+  widgetId?: string
+  scopeOverride?: Scope
 }
 
-export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }) => {
-  const map = getMap()
+export const MapCallouts: React.FC<MapCalloutsProps> = memo(({
+  isExportMode = false,
+  mapInstance,
+  widgetId,
+  scopeOverride,
+}) => {
   const { language } = useTranslation()
   const {
     mapLabelSource,
     mapLabelColumn,
     mapLabelLimit,
     mapLabelThreshold,
+    mapLabelTopPerArea,
+    mapLabelAvoidOverlap,
     mapLabelNameLevel,
     mapLabelLevels,
     labelCallouts,
@@ -42,46 +55,64 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     dataKeys,
     isCumulative,
     selectedPeriods,
-    canvasWidgets,
-    widgetConfigs,
+    isPrimaryMap,
+    showCallouts,
+    mapCustomScope,
     showLocationPrefix,
     geoMode,
     groupingMode,
-    ingestionMode,
     timelineStartKey,
-  } = useAppStore(useShallow(s => ({
-    mapLabelSource: s.mapLabelSource,
-    mapLabelColumn: s.mapLabelColumn,
-    mapLabelLimit: s.mapLabelLimit,
-    mapLabelThreshold: s.mapLabelThreshold,
-    mapLabelNameLevel: s.mapLabelNameLevel,
-    mapLabelLevels: s.mapLabelLevels,
-    labelCallouts: s.labelCallouts,
-    globalLabelStyle: s.globalLabelStyle,
-    selectedLabelId: s.selectedLabelId,
-    setSelectedLabelId: s.setSelectedLabelId,
-    updateLabelOffset: s.updateLabelOffset,
-    currentStep: s.currentStep,
-    periods: s.periods,
-    dictionary: s.dictionary,
-    adminLevel: s.adminLevel,
-    scope: s.scope,
-    rawRows: s.rawRows,
-    dataKeys: s.dataKeys,
-    isCumulative: s.isCumulative,
-    selectedPeriods: s.selectedPeriods,
-    canvasWidgets: s.canvasWidgets,
-    widgetConfigs: s.widgetConfigs,
-    showLocationPrefix: s.showLocationPrefix,
-    geoMode: s.geoMode,
-    groupingMode: s.groupingMode,
-    ingestionMode: s.ingestionMode,
-    timelineStartKey: s.timelineStartKey,
-  })))
+    mapReady,
+    storeMapVersion,
+  } = useAppStore(useShallow(s => {
+    const primaryMapId = s.canvasWidgets?.find(w => w.type === 'map')?.id
+    const targetWidget = widgetId
+      ? s.canvasWidgets?.find(w => w.id === widgetId)
+      : s.canvasWidgets?.find(w => w.type === 'map')
+    const targetCfg = targetWidget ? (s.widgetConfigs[targetWidget.id] as MapWidgetConfig | undefined) : undefined
+    return {
+      mapLabelSource: s.mapLabelSource,
+      mapLabelColumn: s.mapLabelColumn,
+      mapLabelLimit: s.mapLabelLimit,
+      mapLabelThreshold: s.mapLabelThreshold,
+      mapLabelTopPerArea: s.mapLabelTopPerArea,
+      mapLabelAvoidOverlap: s.mapLabelAvoidOverlap,
+      mapLabelNameLevel: s.mapLabelNameLevel,
+      mapLabelLevels: s.mapLabelLevels,
+      labelCallouts: s.labelCallouts,
+      globalLabelStyle: s.globalLabelStyle,
+      selectedLabelId: s.selectedLabelId,
+      setSelectedLabelId: s.setSelectedLabelId,
+      updateLabelOffset: s.updateLabelOffset,
+      currentStep: s.currentStep,
+      periods: s.periods,
+      dictionary: s.dictionary,
+      adminLevel: s.adminLevel,
+      scope: s.scope,
+      rawRows: s.rawRows,
+      dataKeys: s.dataKeys,
+      isCumulative: s.isCumulative,
+      selectedPeriods: s.selectedPeriods,
+      isPrimaryMap: !widgetId || widgetId === primaryMapId,
+      showCallouts: targetCfg?.showLabelCallouts ?? true,
+      mapCustomScope: targetCfg?.customScope ?? null,
+      showLocationPrefix: s.showLocationPrefix,
+      geoMode: s.geoMode,
+      groupingMode: s.groupingMode,
+      timelineStartKey: s.timelineStartKey,
+      mapReady: s.mapReady,
+      storeMapVersion: s.mapVersion,
+    }
+  }))
 
-  const mapWidget = canvasWidgets?.find(w => w.type === 'map')
-  const mapConfig = mapWidget ? (widgetConfigs[mapWidget.id] as MapWidgetConfig | undefined) : undefined
-  const showCallouts = mapConfig?.showLabelCallouts ?? true
+  const map = useMemo(() => {
+    void mapReady
+    void storeMapVersion
+    return mapInstance !== undefined ? mapInstance : getMap()
+  }, [mapInstance, mapReady, storeMapVersion])
+
+  const effectiveScope = scopeOverride ?? mapCustomScope ?? scope
+  const markerId = `callout-arrow-${(widgetId || 'main').replace(/[^a-zA-Z0-9_-]/g, '_')}`
 
 
   const dragCleanupRef = useRef<(() => void) | null>(null)
@@ -92,7 +123,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
   }, [])
 
   // Track map moves and zooms to re-project centroid coordinates to screen coordinates
-  const [, setMapVersion] = useState(0)
+  const [mapVersion, setMapVersion] = useState(0)
   const [geoTick, setGeoTick] = useState(0)
 
   useEffect(() => {
@@ -127,16 +158,24 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     if (tasks.length === 0) return
     Promise.all(tasks).then(() => {
       if (!cancelled) setGeoTick(v => v + 1)
-    })
+    }).catch(err => console.warn('[MapCallouts] GeoJSON lazy-load error:', err))
     return () => { cancelled = true }
   }, [effectiveLevels, labelCallouts, mapLabelSource, geoMode])
 
   useEffect(() => {
     if (!map) return
-    const onMove = () => setMapVersion(v => v + 1)
+    let rafId: number | null = null
+    const onMove = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        setMapVersion(v => v + 1)
+      })
+    }
     map.on('move zoom viewreset resize', onMove)
     return () => {
       map.off('move zoom viewreset resize', onMove)
+      if (rafId !== null) cancelAnimationFrame(rafId)
     }
   }, [map])
 
@@ -172,6 +211,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
   // ─── 2) Layout คงที่: ตำแหน่ง + ชื่อ + พื้นที่ที่จะแสดง (ไม่ขึ้นกับเฟรมปัจจุบัน) ───
   const hasLabelCallouts = Boolean(labelCallouts)
   const stableLayout = useMemo(() => {
+    void geoTick
     if (!hasLabelCallouts || !map || mapLabelSource === 'none') return []
 
     type LayoutItem = {
@@ -193,7 +233,37 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     let list: LayoutItem[] = []
 
     if (geoMode === 'coordinate') {
-      const sliceData = getActiveCoordinatesSlice()
+      const sliceData = getActiveCoordinatesSlice(undefined, effectiveScope)
+      const coordCustomMap = new Map<string, string>()
+      if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0 && dataKeys.lat && dataKeys.lng) {
+        const activePeriodKeys = new Set<string>()
+        if (selectedPeriods.size > 0) {
+          selectedPeriods.forEach(k => activePeriodKeys.add(k))
+        } else if (isCumulative && periods.length > 0) {
+          const rawStartIdx = timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
+          const safeStart = rawStartIdx >= 0 && rawStartIdx <= currentStep ? rawStartIdx : 0
+          periods.slice(safeStart, currentStep + 1).forEach(p => activePeriodKeys.add(p.key))
+        } else if (periods[currentStep]) {
+          activePeriodKeys.add(periods[currentStep].key)
+        }
+        for (let i = 0; i < rawRows.length; i++) {
+          const row = rawRows[i]
+          if (dataKeys.date) {
+            const k = parseToKey(row[dataKeys.date], groupingMode)
+            if (!activePeriodKeys.has(k)) continue
+          }
+          const rowLat = parseFloat(String(row[dataKeys.lat] ?? '').trim())
+          const rowLng = parseFloat(String(row[dataKeys.lng] ?? '').trim())
+          if (!Number.isFinite(rowLat) || !Number.isFinite(rowLng)) continue
+          const valStr = String(row[mapLabelColumn] ?? '')
+          if (!valStr) continue
+          const rColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''
+          const baseKey = `${rowLat.toFixed(5)}_${rowLng.toFixed(5)}`
+          if (rColor) coordCustomMap.set(`${baseKey}|${rColor}`, valStr)
+          if (!coordCustomMap.has(baseKey)) coordCustomMap.set(baseKey, valStr)
+        }
+      }
+
       sliceData.forEach(pt => {
         if (pt.value <= 0 && !pt.color) return
 
@@ -202,17 +272,9 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
           : `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
 
         let customVal = ''
-        if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0) {
-          const matchedRow = rawRows.find(row => {
-            const rowLat = parseFloat(String(row[dataKeys.lat] || '').trim())
-            const rowLng = parseFloat(String(row[dataKeys.lng] || '').trim())
-            return !isNaN(rowLat) && !isNaN(rowLng) &&
-              Math.abs(rowLat - pt.lat) < 1e-5 &&
-              Math.abs(rowLng - pt.lng) < 1e-5
-          })
-          if (matchedRow) {
-            customVal = String(matchedRow[mapLabelColumn] || '')
-          }
+        if (mapLabelSource === 'custom-column' && mapLabelColumn) {
+          const baseKey = `${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
+          customVal = (pt.color ? coordCustomMap.get(`${baseKey}|${pt.color}`) : undefined) ?? coordCustomMap.get(baseKey) ?? ''
         }
 
         list.push({
@@ -232,7 +294,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         })
       })
     } else {
-      const filters = getScopeFilters(scope)
+      const filters = getScopeFilters(effectiveScope)
       const deepestLevel = effectiveLevels[effectiveLevels.length - 1]
       const multi = effectiveLevels.length > 1
 
@@ -277,7 +339,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
       }
 
       const upperItems: LayoutItem[] = []
-      let deepestItems: LayoutItem[] = []
+      const deepestItems: LayoutItem[] = []
 
       const isAdminFeatureInLevelScope = (lvl: 'province' | 'district' | 'subdistrict', pCode: string, aCode: string, tCode: string): boolean => {
         if (!filters.rules) return true
@@ -394,59 +456,133 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
         })
       })
 
-      // Apply Density Limit Filters ONLY on deepest level (Upper levels show complete hierarchy names per 1.A)
-      if (mapLabelLimit === 'top-5') {
-        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        deepestItems = deepestItems.slice(0, 5)
-      } else if (mapLabelLimit === 'top-10') {
-        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        deepestItems = deepestItems.slice(0, 10)
-      } else if (mapLabelLimit === 'top-20') {
-        deepestItems.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        deepestItems = deepestItems.slice(0, 20)
-      } else if (mapLabelLimit === 'threshold') {
-        deepestItems = deepestItems.filter(item => item.resolvedValue >= mapLabelThreshold)
-      }
+      // Apply Density Limit Filters ONLY on deepest level (Upper levels show complete hierarchy names)
+      const filteredDeepest = applyLabelLimitFilter(
+        deepestItems.map(item => ({ ...item, val: item.resolvedValue })),
+        {
+          limit: mapLabelLimit,
+          threshold: mapLabelThreshold,
+          scope: effectiveScope,
+          geoMode: 'admin',
+          perArea: mapLabelTopPerArea,
+        }
+      )
 
-      list = [...upperItems, ...deepestItems]
+      list = [...upperItems, ...filteredDeepest]
     }
 
     // Apply limit filter cleanly for coordinate mode as well
     if (geoMode === 'coordinate') {
-      if (mapLabelLimit === 'top-5') {
-        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        list = list.slice(0, 5)
-      } else if (mapLabelLimit === 'top-10') {
-        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        list = list.slice(0, 10)
-      } else if (mapLabelLimit === 'top-20') {
-        list.sort((a, b) => b.resolvedValue - a.resolvedValue)
-        list = list.slice(0, 20)
-      } else if (mapLabelLimit === 'threshold') {
-        list = list.filter(item => item.resolvedValue >= mapLabelThreshold)
-      }
+      list = applyLabelLimitFilter(
+        list.map(item => ({ ...item, val: item.resolvedValue })),
+        {
+          limit: mapLabelLimit,
+          threshold: mapLabelThreshold,
+          scope: effectiveScope,
+          geoMode: 'coordinate',
+          perArea: mapLabelTopPerArea,
+        }
+      )
     }
 
     return list
-  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, effectiveLevels, scope, map, rawRows, dataKeys, dictionary, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode, geoTick, groupingMode, selectedPeriods, isCumulative, currentStep, timelineStartKey])
+  }, [mapLabelSource, mapLabelColumn, mapLabelLimit, mapLabelThreshold, mapLabelTopPerArea, effectiveLevels, effectiveScope, map, rawRows, dataKeys, periods, language, hasLabelCallouts, showLocationPrefix, periodSlice, geoMode, geoTick, groupingMode, selectedPeriods, isCumulative, currentStep, timelineStartKey])
 
-  // ─── 3) ข้อมูล label สุดท้าย ───
+  // ─── 3) ข้อมูล label สุดท้าย + แก้การซ้อนทับอัตโนมัติ ───
   const labelData = useMemo(() => {
-    if (!stableLayout.length) return []
+    if (!stableLayout.length || !map) return []
+    void mapVersion
 
-    return stableLayout.map(item => ({
-      ...item,
-      value: item.resolvedValue,
-    }))
-  }, [stableLayout])
+    const size = map.getSize()
+    const baseEntries = stableLayout.map(item => {
+      const calloutKey = widgetId ? `${widgetId}::${item.id}` : item.id
+      const callout = labelCallouts[calloutKey] ?? (isPrimaryMap ? labelCallouts[item.id] : undefined)
+      const style = { ...globalLabelStyle, ...(callout?.style ?? {}) }
+      let displayHtml = ''
+      if (item.nameOnly || mapLabelSource === 'name') {
+        displayHtml = item.name
+      } else if (mapLabelSource === 'value') {
+        displayHtml = item.resolvedValue.toLocaleString()
+      } else if (mapLabelSource === 'name-value') {
+        displayHtml = `${item.name} (${item.resolvedValue.toLocaleString()})`
+      } else if (mapLabelSource === 'custom-column') {
+        displayHtml = item.customVal || item.name
+      }
+      const baseFontSize = style.fontSize || 10
+      const effectiveFontSize = isMultiLevel
+        ? item.isUpper
+          ? Math.round(baseFontSize * 1.25)
+          : Math.max(8, Math.round(baseFontSize * 0.95))
+        : baseFontSize
+      const pt = map.latLngToContainerPoint(item.latLng)
+      const box = estimateLabelBox(displayHtml, effectiveFontSize)
+      return {
+        item,
+        calloutKey,
+        callout,
+        style,
+        displayHtml,
+        effectiveFontSize,
+        screenCentroid: pt,
+        manualDx: callout?.dx ?? 0,
+        manualDy: callout?.dy ?? 0,
+        box,
+      }
+    })
+
+    const resolvedMap = resolveLabelCollisions(
+      baseEntries.map(e => ({
+        id: e.item.id,
+        cx: e.screenCentroid.x,
+        cy: e.screenCentroid.y,
+        width: e.box.width,
+        height: e.box.height,
+        manualDx: e.manualDx,
+        manualDy: e.manualDy,
+        isUpper: e.item.isUpper,
+        val: e.item.resolvedValue,
+      })),
+      {
+        enabled: mapLabelAvoidOverlap,
+        containerWidth: size.x,
+        containerHeight: size.y,
+        scale: 1,
+      }
+    )
+
+    return baseEntries.map(e => {
+      const col = resolvedMap.get(e.item.id) ?? {
+        dx: e.manualDx,
+        dy: e.manualDy,
+        autoShifted: false,
+        showAutoLeader: false,
+      }
+      return {
+        ...e.item,
+        calloutKey: e.calloutKey,
+        value: e.item.resolvedValue,
+        callout: e.callout,
+        style: e.style,
+        displayHtml: e.displayHtml,
+        effectiveFontSize: e.effectiveFontSize,
+        screenCentroid: e.screenCentroid,
+        manualDx: e.manualDx,
+        manualDy: e.manualDy,
+        dx: col.dx,
+        dy: col.dy,
+        autoShifted: col.autoShifted,
+        showAutoLeader: col.showAutoLeader,
+      }
+    })
+  }, [stableLayout, map, mapVersion, widgetId, isPrimaryMap, labelCallouts, globalLabelStyle, mapLabelSource, isMultiLevel, mapLabelAvoidOverlap])
 
   // Drag interaction handler
-  const handleDragStart = (e: React.MouseEvent, id: string, initialDx: number, initialDy: number) => {
+  const handleDragStart = (e: React.MouseEvent, calloutKey: string, initialDx: number, initialDy: number) => {
     e.preventDefault()
     e.stopPropagation()
 
     dragCleanupRef.current?.()
-    setSelectedLabelId(id)
+    setSelectedLabelId(calloutKey)
 
     const startX = e.clientX
     const startY = e.clientY
@@ -454,7 +590,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const dx = initialDx + (moveEvent.clientX - startX)
       const dy = initialDy + (moveEvent.clientY - startY)
-      updateLabelOffset(id, dx, dy)
+      updateLabelOffset(calloutKey, dx, dy)
     }
 
     const cleanup = () => {
@@ -470,14 +606,21 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 
   if (!labelCallouts || mapLabelSource === 'none' || !map || labelData.length === 0) return null
 
+  const mapSize = map.getSize()
+
   return (
     <div className="absolute inset-0 pointer-events-none z-[1200] w-full h-full select-none">
       {/* SVG Callout lines overlay */}
       {showCallouts && (
-        <svg className="absolute inset-0 w-full h-full pointer-events-none">
+        <svg
+          width={mapSize.x > 0 ? mapSize.x : undefined}
+          height={mapSize.y > 0 ? mapSize.y : undefined}
+          viewBox={mapSize.x > 0 && mapSize.y > 0 ? `0 0 ${mapSize.x} ${mapSize.y}` : undefined}
+          className="absolute inset-0 w-full h-full pointer-events-none"
+        >
           <defs>
             <marker
-              id="callout-arrow"
+              id={markerId}
               markerWidth="6"
               markerHeight="5"
               refX="5"
@@ -489,22 +632,18 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
           </defs>
 
           {labelData.map(item => {
-            const callout = labelCallouts[item.id]
-            const dx = callout?.dx ?? 0
-            const dy = callout?.dy ?? 0
+            const { dx, dy, manualDx, manualDy, showAutoLeader, screenCentroid, style } = item
+            const hasManualMove = manualDx !== 0 || manualDy !== 0
             if (dx === 0 && dy === 0) return null
+            if (!hasManualMove && !showAutoLeader) return null
 
-            const screenCentroid = map.latLngToContainerPoint(item.latLng)
-            
-            // Get specific callout style or global fallback
-            const style = { ...globalLabelStyle, ...(callout?.style ?? {}) }
             const strokeColor = style.lineColor || '#f1f5f9'
-            const strokeWidth = style.lineWidth || 1.5
+            const strokeWidth = hasManualMove ? (style.lineWidth || 1.5) : Math.max(0.9, (style.lineWidth || 1.5) * 0.75)
             const dashArray = style.lineStyle === 'dashed' ? '4 3' : style.lineStyle === 'dotted' ? '1.5 2' : 'none'
 
             // Line from target (centroid) to label card center (point + dx, dy)
             return (
-              <g key={`line-${item.id}`}>
+              <g key={`line-${item.id}`} opacity={hasManualMove ? 1 : 0.75}>
                 {/* Leader Line */}
                 <line
                   x1={screenCentroid.x}
@@ -537,7 +676,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
                     y2={screenCentroid.y}
                     stroke={strokeColor}
                     strokeWidth={strokeWidth}
-                    markerEnd="url(#callout-arrow)"
+                    markerEnd={`url(#${markerId})`}
                   />
                 )}
               </g>
@@ -548,33 +687,8 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
 
       {/* HTML Label badges */}
       {labelData.map(item => {
-        const callout = labelCallouts[item.id]
-        const dx = callout?.dx ?? 0
-        const dy = callout?.dy ?? 0
-        
-        const screenCentroid = map.latLngToContainerPoint(item.latLng)
-        const style = { ...globalLabelStyle, ...(callout?.style ?? {}) }
-
-        // Compile display text (upper levels show name only when multi-level is active)
-        let displayHtml = ''
-        if (item.nameOnly || mapLabelSource === 'name') {
-          displayHtml = item.name
-        } else if (mapLabelSource === 'value') {
-          displayHtml = item.value.toLocaleString()
-        } else if (mapLabelSource === 'name-value') {
-          displayHtml = `${item.name} (${item.value.toLocaleString()})`
-        } else if (mapLabelSource === 'custom-column') {
-          displayHtml = item.customVal || item.name
-        }
-
-        const baseFontSize = style.fontSize || 10
-        const effectiveFontSize = isMultiLevel
-          ? item.isUpper
-            ? Math.round(baseFontSize * 1.25)
-            : Math.max(8, Math.round(baseFontSize * 0.95))
-          : baseFontSize
-
-        const isSelected = selectedLabelId === item.id
+        const { dx, dy, calloutKey, screenCentroid, style, displayHtml, effectiveFontSize } = item
+        const isSelected = selectedLabelId === calloutKey || (isPrimaryMap && selectedLabelId === item.id)
 
         return (
           <div
@@ -602,23 +716,27 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
               "px-2 py-0.5 pointer-events-auto cursor-move transition-shadow z-[20] flex items-center gap-1",
               isSelected && "ring-2 ring-indigo-500/80"
             )}
-            onMouseDown={(e) => handleDragStart(e, item.id, dx, dy)}
+            onMouseDown={(e) => handleDragStart(e, calloutKey, dx, dy)}
             onClick={(e) => {
               e.stopPropagation()
-              setSelectedLabelId(item.id)
+              setSelectedLabelId(calloutKey)
             }}
           >
             <span className={clsx("inline-block font-bold select-none whitespace-nowrap leading-tight pr-0.5", !isExportMode && "tracking-wide")}>
               {displayHtml}
             </span>
 
-            {/* Reset position button if dragged */}
-            {(dx !== 0 || dy !== 0) && (
+            {/* Reset position button if manually dragged */}
+            {(item.manualDx !== 0 || item.manualDy !== 0) && (
               <button
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation()
-                  useAppStore.getState().resetLabelOffset(item.id)
+                  const st = useAppStore.getState()
+                  st.resetLabelOffset(calloutKey)
+                  if (isPrimaryMap && calloutKey !== item.id) {
+                    st.resetLabelOffset(item.id)
+                  }
                   if (isSelected) setSelectedLabelId(null)
                 }}
                 className="no-export w-3.5 h-3.5 rounded bg-spatio-bg hover:bg-spatio-border text-[8px] flex items-center justify-center shrink-0 border border-spatio-border font-mono transition-colors text-spatio-muted cursor-pointer"
@@ -632,7 +750,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = ({ isExportMode = false }
       })}
     </div>
   )
-}
+})
 
 function hexToRgb(hex: string): string {
   let c = hex.replace('#', '').trim()

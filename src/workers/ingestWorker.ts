@@ -26,7 +26,7 @@ function detectColumns(columns: string[], rows: Record<string, unknown>[]): Reco
   }
   const patterns: Record<string, RegExp> = {
     province:    /รหัสจังหวัด|^(ชื่อจังหวัด|จังหวัด|จ\.|province|changwat|p_code|pcode|pv_code|admin_code_2)/i,
-    district:    /รหัสอำเภอ|^(ชื่ออำเภอ|อำเภอ|เขต|อ\.|district|amphur|amphoe|a_code|acode|am_code|admin_code_4)/i,
+    district:    /รหัสอำเภอ|^(ชื่ออำเภอ|อำเภอ|เขต(?!สุขภาพ|ตรวจราชการ|พื้นที่)|อ\.|district|amphur|amphoe|a_code|acode|am_code|admin_code_4)/i,
     subdistrict: /รหัสตำบล|^(ชื่อตำบล|ตำบล|แขวง|ต\.|subdist|tambon|t_code|tcode|t_code_full|admin_code_6|admin_code$)/i,
     date:        /วัน|date|time/i,
     lat:         /^(lat|latitude|ละติจูด|พิกัด_y|พิกัดy|y|y_coord)$/i,
@@ -110,19 +110,19 @@ self.onmessage = (e: MessageEvent) => {
 
       self.postMessage({ type: 'PROGRESS', percent: 40, msg: isEn ? `Repairing Thai text... (${rawRows.length} rows)` : `ซ่อมภาษาไทย... (${rawRows.length} แถว)` })
 
-      // Repair Thai encoding
-      const total   = rawRows.length
-      const repaired: Record<string, unknown>[] = []
+      // Repair Thai encoding in-place with precomputed clean column key map
+      const total = rawRows.length
+      const cleanKeyMap = new Map<string, string>()
       for (let i = 0; i < total; i++) {
         if (i % 2000 === 0) {
           const pct = 40 + Math.round((i / total) * 50)
           self.postMessage({ type: 'PROGRESS', percent: pct, msg: isEn ? `Repairing Thai text... ${i}/${total}` : `ซ่อมภาษาไทย... ${i}/${total}` })
         }
-        repaired.push(repairRow(rawRows[i]))
+        rawRows[i] = repairRow(rawRows[i], cleanKeyMap)
       }
 
-      const columns = repaired.length > 0 ? Object.keys(repaired[0]) : []
-      const guessedMapping = detectColumns(columns, repaired)
+      const columns = rawRows.length > 0 ? Object.keys(rawRows[0]) : []
+      const guessedMapping = detectColumns(columns, rawRows)
       const geoCols = new Set(
         [
           guessedMapping.province,
@@ -140,7 +140,7 @@ self.onmessage = (e: MessageEvent) => {
       self.postMessage({ type: 'PROGRESS', percent: 100, msg: isEn ? 'Done!' : 'เสร็จสิ้น!' })
       self.postMessage({
         type: 'DONE',
-        rows: repaired,
+        rows: rawRows,
         columns,
         guessedMapping,
         fileName,

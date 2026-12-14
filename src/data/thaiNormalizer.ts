@@ -21,6 +21,8 @@ const SPECIAL_BYTE_MAP: Record<number, number> = {
   0x017E: 0x9E, 0x0178: 0x9F,
 };
 
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 /** ซ่อมอักขระภาษาไทยที่เพี้ยน (Mojibake) */
 export function repairMojibake(text: string): string {
   if (!text || text.length < 2) return text;
@@ -32,7 +34,7 @@ export function repairMojibake(text: string): string {
       if (code >= 0x0E00 && code <= 0x0E7F) return code - 0x0E00 + 0xA0;
       return SPECIAL_BYTE_MAP[code] ?? (code & 0xFF);
     });
-    const fixed = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const fixed = UTF8_DECODER.decode(bytes);
     if (/[\u0E01-\u0E7F]/.test(fixed) && fixed.length < text.length && !STRICT_MOJIBAKE_PATTERN.test(fixed)) return fixed;
   } catch { /* ignore */ }
 
@@ -45,6 +47,7 @@ export function repairMojibake(text: string): string {
 const THAI_ADMIN_PREFIXES = /^(?:จังหวัด|อำเภอ|ตำบล|เขต|แขวง|จ\.|อ\.|ต\.)\s*/;
 
 const ENG_ADMIN_PREFIXES = /^(?:CHANGWAT|AMPHOE|AMPHUR|TAMBON|DISTRICT|SUBDISTRICT)\s*/i;
+// eslint-disable-next-line no-control-regex
 const GARBAGE_CHARS = /[\uFFFD\u0000-\u001F]/g;
 
 /** ทำความสะอาดชื่อสถานที่ — NFC + repair + ตัด prefix */
@@ -104,9 +107,9 @@ export function findProvinceInProps(props: Record<string, unknown>): string {
     }
   }
 
-  // 2. ถ้าหาโค้ดไม่เจอ ค่อยหาจากชื่อไทย
-  for (const val of Object.values(props)) {
-    if (typeof val !== 'string') continue
+  // 2. ถ้าหาโค้ดไม่เจอ ค่อยหาจากชื่อไทย (ตรวจคีย์จังหวัดก่อน เพื่อไม่ให้ชื่ออำเภอ/ตำบลที่มีชื่อจังหวัดอื่นมาทับ)
+  const matchProvinceText = (val: unknown): string => {
+    if (typeof val !== 'string') return ''
     const onlyThai = val.replace(/[^\u0E00-\u0E7F]/g, '').trim()
     if (onlyThai) {
       for (const p of THAI_PROVINCES) {
@@ -119,6 +122,20 @@ export function findProvinceInProps(props: Record<string, unknown>): string {
         if (cleaned === p || cleaned.includes(p)) return p
       }
     }
+    return ''
+  }
+
+  const pNameFieldsLower = new Set(['p_name_t', 'pv_tn', 'province_name', 'changwat', 'province', 'จังหวัด', 'p_name_e', 'pv_en', 'prov_name'])
+  for (const [key, val] of Object.entries(props)) {
+    if (pNameFieldsLower.has(key.toLowerCase())) {
+      const hit = matchProvinceText(val)
+      if (hit) return hit
+    }
+  }
+
+  for (const val of Object.values(props)) {
+    const hit = matchProvinceText(val)
+    if (hit) return hit
   }
   return ''
 }
@@ -152,7 +169,7 @@ export function buildCompoundKey(prov: string, dist?: string, sub?: string): str
 export function formatAdminName(name: string, type: 'p' | 'a' | 't'): string {
   if (!name) return '';
   const prefixes = { p: 'จ.', a: 'อ.', t: 'ต.' };
-  const cleaned = name.replace(/^(จังหวัด|อำเภอ|ตำบล|จ\.|อ\.|ต\.)/, '').trim();
+  const cleaned = name.replace(/^(จังหวัด|อำเภอ|ตำบล|เขต|แขวง|จ\.|อ\.|ต\.)\s*/, '').trim();
   return prefixes[type] + cleaned;
 }
 

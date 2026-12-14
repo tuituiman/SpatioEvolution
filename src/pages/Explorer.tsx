@@ -3,41 +3,40 @@
  * รวม: Map + File Upload + Timeline Slider + Controls
  * @updated: force-refresh TS language server cache
  */
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense, memo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { initMap, destroyMap, loadGeoDataFromJSON, ensureGeoLevelLoaded, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, fitToScopeObject } from '../map/mapController'
 import { getScopeFilters } from '../map/layerUtils'
 import { getActiveScopeItems } from '../utils/scopeHelpers'
+import { resolveExportMapBreaks } from '../utils/exportScaleEngine'
 import { mountChoropleth, updateChoropleth, clearChoroplethColors, maskChoropleth, destroyChoropleth, forceRedrawChoropleth } from '../map/choroplethLayer'
 import { mountBubbles, destroyBubbles } from '../map/bubbleLayer'
 import { mountBorders, applyBorderScope, destroyBorders } from '../map/borderLayer'
 import { mountPointLayer, destroyPointLayer } from '../map/pointLayer'
-import { MappingModal } from '../components/MappingModal'
 import { ScopeFilter } from '../components/ScopeFilter'
 import { MapInfoPanel } from '../components/MapInfoPanel'
-import { MapComparisonModal } from '../components/MapComparisonModal'
 import { buildDictionary, buildCumulativeSlice, buildStaticDictionary, STATIC_KEY, clearCumulativeCache, buildSelectionSlice } from '../data/aggregator'
 import { isExplicitCssColor } from '../map/pointShapes'
-import { registry } from '../data/registry'
 import { getWeekRange } from '../data/dateParser'
 import { EpiChart } from '../components/EpiChart'
-import type { ChartWidgetConfig } from '../store/useAppStore'
 import { DATE_MODE_CONFIG } from '../utils/dateGrouping'
 import {
   Upload, Play, Pause, ChevronLeft, ChevronRight,
-  Layers, SkipBack, SkipForward, Settings2, Plus, Minus,
-  Eye, EyeOff, Ghost, RotateCcw, Moon, Map, Satellite, Paintbrush
+  SkipBack, SkipForward, Settings2, Plus, Minus,
+  Eye, EyeOff, RotateCcw, Moon, Map, Satellite, Paintbrush
 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { MapCallouts } from '../components/MapCallouts'
 import { CanvasBoard } from '../components/canvas/CanvasBoard'
+
+const MappingModal = lazy(() => import('../components/MappingModal').then(m => ({ default: m.MappingModal })))
+const MapComparisonModal = lazy(() => import('../components/MapComparisonModal').then(m => ({ default: m.MapComparisonModal })))
 
 // ──────────────────────────────────────────
 // Types & Labels
 // ──────────────────────────────────────────
-import type { AdminLevel, DataKeys, CanvasWidget, IngestionMode } from '../store/useAppStore'
+import type { AdminLevel, DataKeys, IngestionMode, MapWidgetConfig } from '../store/useAppStore'
 
 function computeAvailableLevels(keys: DataKeys, geoMode?: 'admin' | 'coordinate'): Set<AdminLevel> {
   const levels = new Set<AdminLevel>()
@@ -55,8 +54,6 @@ function computeAvailableLevels(keys: DataKeys, geoMode?: 'admin' | 'coordinate'
   return levels
 }
 
-const LEVEL_LABELS: Record<AdminLevel, string> = { province: 'จังหวัด', district: 'อำเภอ', subdistrict: 'ตำบล' }
-
 // ──────────────────────────────────────────
 // Worker Singleton
 // ──────────────────────────────────────────
@@ -68,27 +65,122 @@ function getWorker(): Worker {
   return _worker
 }
 
+const ZoomControls = memo(function ZoomControls({
+  mapReady,
+  mapVersion,
+  isZenMode,
+  isExportMode,
+  bottomPx,
+}: {
+  mapReady: boolean
+  mapVersion: number
+  isZenMode: boolean
+  isExportMode: boolean
+  bottomPx: number
+}) {
+  const { t } = useTranslation()
+  const [zoomVal, setZoomVal] = useState(6)
+
+  useEffect(() => {
+    if (!mapReady) return
+    const map = getMap()
+    if (!map) return
+    setZoomVal(map.getZoom())
+    const handleZoom = () => setZoomVal(map.getZoom())
+    map.on('zoomend', handleZoom)
+    return () => {
+      map.off('zoomend', handleZoom)
+    }
+  }, [mapReady, mapVersion])
+
+  return (
+    <div
+      style={{ bottom: `${bottomPx}px` }}
+      className={clsx(
+        "absolute top-4 right-0 z-[1000] flex flex-col items-center rounded-l-xl overflow-hidden shadow-lg border border-r-0 border-spatio-border/35 spatio-glass py-3 transition-all duration-300 ease-out origin-top-right",
+        (isZenMode || isExportMode) ? "opacity-0 translate-x-12 scale-95 pointer-events-none" : "opacity-100 translate-x-0 scale-100"
+      )}
+    >
+      <button
+        onClick={() => fitToScopeObject(useAppStore.getState().scope)}
+        className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 border-b border-spatio-border/20 transition-colors shrink-0 cursor-pointer"
+        title={t('exp_zoom_reset')}
+      >
+        <RotateCcw size={13} />
+      </button>
+
+      <button
+        onClick={() => {
+          const map = getMap()
+          if (map) {
+            const newZoom = Math.min(map.getMaxZoom(), map.getZoom() + 0.2)
+            map.setZoom(newZoom, { animate: true })
+          }
+        }}
+        className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+        title={t('exp_zoom_in')}
+      >
+        <Plus size={15} />
+      </button>
+
+      <div className="flex-1 w-full flex items-center justify-center px-2 py-3 border-t border-b border-spatio-border/20 min-h-[80px]">
+        <input
+          type="range"
+          min={1}
+          max={20}
+          step={0.1}
+          value={zoomVal}
+          onChange={(e) => {
+            const val = Number(e.target.value)
+            setZoomVal(val)
+            getMap()?.setZoom(val)
+          }}
+          style={{
+            writingMode: 'vertical-lr',
+            direction: 'rtl',
+            height: '100%',
+            width: '12px',
+          }}
+          className="accent-slate-500 dark:accent-slate-400 cursor-pointer h-full"
+        />
+      </div>
+
+      <button
+        onClick={() => {
+          const map = getMap()
+          if (map) {
+            const newZoom = Math.max(map.getMinZoom(), map.getZoom() - 0.2)
+            map.setZoom(newZoom, { animate: true })
+          }
+        }}
+        className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+        title={t('exp_zoom_out')}
+      >
+        <Minus size={15} />
+      </button>
+    </div>
+  )
+})
+
 // ──────────────────────────────────────────
 // Explorer Component
 // ──────────────────────────────────────────
 export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   const { t, language } = useTranslation()
   const mapRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [geoLoaded, setGeoLoaded] = useState(false)
   const [showChart, setShowChart] = useState(false)
   const playTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const isDragging = useRef(false)
   const [layoutTrigger, setLayoutTrigger] = useState(0)
   const lastLayoutTriggerRef = useRef(0)
-  const [zoomVal, setZoomVal] = useState(6)
   const [geoTick, setGeoTick] = useState(0)
   const dictBuildSeqRef = useRef(0)
-
-  const handleZoomSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = Number(e.target.value)
-    setZoomVal(val)
-    getMap()?.setZoom(val)
-  }
 
   const {
     rawRows, dataKeys, ingestionMode, dictionary, periods, currentStep, isPlaying, groupingMode, adminLevel,
@@ -96,15 +188,25 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     globalBreaks, selectedPeriods, clearPeriodSelection,
     setRawRows, setDataKeys, setDictionary, setPeriods,
     setCurrentStep, setIsPlaying, nextStep, setDisplayMode, setIsCumulative,
-    setLoading, notify, mapReady, mapVersion, setAdminLevel, setIsMappingOpen, setMapReady,
+    setLoading, notify, mapReady, mapVersion, setAdminLevel, isMappingOpen, setIsMappingOpen, setMapReady,
     setGroupingMode, colorMode, setColorMode, setMappingModalTab, setPendingImport,
     geoMode, setGeoMode, pointStyle, setPointStyle,
+    pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
+    kdeScaleMode, kdeWeighted, kdeClipToScope, kdeOpacity, kdeShowPoints, kdePointColor,
     pointCategoryVisual, pointCategoryStyles, pointSize,
     baseMapStyle, setBaseMapStyle,
     bubbleScale, pointRadiusBuffer,
     showBoundaries, showBaseMap, setShowBaseMap, showBorders,
     showZeroAreas, setShowZeroAreas, isZenMode, includeEpiCurve,
     mapWidgetId,
+    primaryMapCustomScope,
+    primaryMapShowBaseMap,
+    transparentBg,
+    colorScaleMode,
+    exportScaleSig,
+    isBreaksCustomized,
+    numClasses,
+    scaleStatsToRange,
     timelineStartKey,
     timelineEndKey,
     setTimelineStartKey,
@@ -112,75 +214,150 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     isCompareModalOpen,
     openCompareModal,
     closeCompareModal,
-  } = useAppStore(useShallow(s => ({
-    rawRows: s.rawRows,
-    dataKeys: s.dataKeys,
-    ingestionMode: s.ingestionMode,
-    dictionary: s.dictionary,
-    periods: s.periods,
-    currentStep: s.currentStep,
-    isPlaying: s.isPlaying,
-    groupingMode: s.groupingMode,
-    adminLevel: s.adminLevel,
-    scope: s.scope,
-    palette: s.palette,
-    customColors: s.customColors,
-    isLoading: s.isLoading,
-    loadingMsg: s.loadingMsg,
-    displayMode: s.displayMode,
-    isCumulative: s.isCumulative,
-    globalBreaks: s.globalBreaks,
-    selectedPeriods: s.selectedPeriods,
-    clearPeriodSelection: s.clearPeriodSelection,
-    setRawRows: s.setRawRows,
-    setDataKeys: s.setDataKeys,
-    setDictionary: s.setDictionary,
-    setPeriods: s.setPeriods,
-    setCurrentStep: s.setCurrentStep,
-    setIsPlaying: s.setIsPlaying,
-    nextStep: s.nextStep,
-    setDisplayMode: s.setDisplayMode,
-    setIsCumulative: s.setIsCumulative,
-    setLoading: s.setLoading,
-    notify: s.notify,
-    mapReady: s.mapReady,
-    mapVersion: s.mapVersion,
-    setAdminLevel: s.setAdminLevel,
-    setIsMappingOpen: s.setIsMappingOpen,
-    setMapReady: s.setMapReady,
-    setGroupingMode: s.setGroupingMode,
-    colorMode: s.colorMode,
-    setColorMode: s.setColorMode,
-    setMappingModalTab: s.setMappingModalTab,
-    setPendingImport: s.setPendingImport,
-    geoMode: s.geoMode,
-    setGeoMode: s.setGeoMode,
-    pointStyle: s.pointStyle,
-    setPointStyle: s.setPointStyle,
-    pointCategoryVisual: s.pointCategoryVisual,
-    pointCategoryStyles: s.pointCategoryStyles,
-    pointSize: s.pointSize,
-    baseMapStyle: s.baseMapStyle,
-    setBaseMapStyle: s.setBaseMapStyle,
-    bubbleScale: s.bubbleScale,
-    pointRadiusBuffer: s.pointRadiusBuffer,
-    showBoundaries: s.showBoundaries,
-    showBaseMap: s.showBaseMap,
-    setShowBaseMap: s.setShowBaseMap,
-    showBorders: s.showBorders,
-    showZeroAreas: s.showZeroAreas,
-    setShowZeroAreas: s.setShowZeroAreas,
-    isZenMode: s.isZenMode,
-    includeEpiCurve: s.includeEpiCurve,
-    mapWidgetId: s.canvasWidgets.find(w => w.type === 'map')?.id,
-    timelineStartKey: s.timelineStartKey,
-    timelineEndKey: s.timelineEndKey,
-    setTimelineStartKey: s.setTimelineStartKey,
-    setTimelineEndKey: s.setTimelineEndKey,
-    isCompareModalOpen: s.isCompareModalOpen,
-    openCompareModal: s.openCompareModal,
-    closeCompareModal: s.closeCompareModal,
-  })))
+  } = useAppStore(useShallow(s => {
+    const primaryMap = s.canvasWidgets.find(w => w.type === 'map')
+    const primaryCfg = primaryMap ? (s.widgetConfigs[primaryMap.id] as MapWidgetConfig | undefined) : undefined
+    const scaleSig = isExportMode
+      ? `${s.canvasSettings.colorScaleMode ?? 'shared-canvas'}|${s.canvasWidgets
+          .filter(w => w.type === 'map')
+          .map(w => {
+            const cfg = s.widgetConfigs[w.id] as MapWidgetConfig | undefined
+            return `${w.id}:${JSON.stringify(cfg?.customScope ?? null)}`
+          })
+          .join(';')}`
+      : ''
+    return {
+      rawRows: s.rawRows,
+      dataKeys: s.dataKeys,
+      ingestionMode: s.ingestionMode,
+      dictionary: s.dictionary,
+      periods: s.periods,
+      currentStep: s.currentStep,
+      isPlaying: s.isPlaying,
+      groupingMode: s.groupingMode,
+      adminLevel: s.adminLevel,
+      scope: s.scope,
+      palette: s.palette,
+      customColors: s.customColors,
+      isLoading: s.isLoading,
+      loadingMsg: s.loadingMsg,
+      displayMode: s.displayMode,
+      isCumulative: s.isCumulative,
+      globalBreaks: s.globalBreaks,
+      selectedPeriods: s.selectedPeriods,
+      clearPeriodSelection: s.clearPeriodSelection,
+      setRawRows: s.setRawRows,
+      setDataKeys: s.setDataKeys,
+      setDictionary: s.setDictionary,
+      setPeriods: s.setPeriods,
+      setCurrentStep: s.setCurrentStep,
+      setIsPlaying: s.setIsPlaying,
+      nextStep: s.nextStep,
+      setDisplayMode: s.setDisplayMode,
+      setIsCumulative: s.setIsCumulative,
+      setLoading: s.setLoading,
+      notify: s.notify,
+      mapReady: s.mapReady,
+      mapVersion: s.mapVersion,
+      setAdminLevel: s.setAdminLevel,
+      isMappingOpen: s.isMappingOpen,
+      setIsMappingOpen: s.setIsMappingOpen,
+      setMapReady: s.setMapReady,
+      setGroupingMode: s.setGroupingMode,
+      colorMode: s.colorMode,
+      setColorMode: s.setColorMode,
+      setMappingModalTab: s.setMappingModalTab,
+      setPendingImport: s.setPendingImport,
+      geoMode: s.geoMode,
+      setGeoMode: s.setGeoMode,
+      pointStyle: s.pointStyle,
+      setPointStyle: s.setPointStyle,
+      pointColor: s.pointColor,
+      pointColorStrategy: s.pointColorStrategy,
+      kdeKernel: s.kdeKernel,
+      kdeBandwidthMode: s.kdeBandwidthMode,
+      kdeBandwidthKm: s.kdeBandwidthKm,
+      kdeScaleMode: s.kdeScaleMode,
+      kdeWeighted: s.kdeWeighted,
+      kdeClipToScope: s.kdeClipToScope,
+      kdeOpacity: s.kdeOpacity,
+      kdeShowPoints: s.kdeShowPoints,
+      kdePointColor: s.kdePointColor,
+      pointCategoryVisual: s.pointCategoryVisual,
+      pointCategoryStyles: s.pointCategoryStyles,
+      pointSize: s.pointSize,
+      baseMapStyle: s.baseMapStyle,
+      setBaseMapStyle: s.setBaseMapStyle,
+      bubbleScale: s.bubbleScale,
+      pointRadiusBuffer: s.pointRadiusBuffer,
+      showBoundaries: s.showBoundaries,
+      showBaseMap: s.showBaseMap,
+      setShowBaseMap: s.setShowBaseMap,
+      showBorders: s.showBorders,
+      showZeroAreas: s.showZeroAreas,
+      setShowZeroAreas: s.setShowZeroAreas,
+      isZenMode: s.isZenMode,
+      includeEpiCurve: s.includeEpiCurve,
+      mapWidgetId: primaryMap?.id,
+      primaryMapCustomScope: primaryCfg?.customScope ?? null,
+      primaryMapShowBaseMap: primaryCfg?.showBaseMap,
+      transparentBg: Boolean(s.canvasSettings.transparentBg),
+      colorScaleMode: s.canvasSettings.colorScaleMode ?? 'shared-canvas',
+      exportScaleSig: scaleSig,
+      isBreaksCustomized: s.isBreaksCustomized,
+      numClasses: s.numClasses,
+      scaleStatsToRange: s.scaleStatsToRange,
+      timelineStartKey: s.timelineStartKey,
+      timelineEndKey: s.timelineEndKey,
+      setTimelineStartKey: s.setTimelineStartKey,
+      setTimelineEndKey: s.setTimelineEndKey,
+      isCompareModalOpen: s.isCompareModalOpen,
+      openCompareModal: s.openCompareModal,
+      closeCompareModal: s.closeCompareModal,
+    }
+  }))
+
+  const effectiveScope = useMemo(
+    () => (isExportMode && primaryMapCustomScope ? primaryMapCustomScope : scope),
+    [isExportMode, primaryMapCustomScope, scope]
+  )
+  const effectiveShowBaseMap = isExportMode
+    ? (!transparentBg && (primaryMapShowBaseMap ?? showBaseMap))
+    : showBaseMap
+  const effectiveBreaks = useMemo(() => {
+    void exportScaleSig
+    const { canvasWidgets, widgetConfigs } = useAppStore.getState()
+    return resolveExportMapBreaks(
+      {
+        canvasSettings: { colorScaleMode },
+        canvasWidgets,
+        widgetConfigs,
+        globalBreaks,
+        isBreaksCustomized,
+        scope,
+        dictionary,
+        rawRows,
+        periods,
+        adminLevel,
+        geoMode,
+        isCumulative,
+        selectedPeriods,
+        timelineStartKey,
+        timelineEndKey,
+        numClasses,
+        scaleStatsToRange,
+        dataKeys,
+        groupingMode,
+      },
+      mapWidgetId,
+      isExportMode
+    )
+  }, [
+    isExportMode, mapWidgetId, colorScaleMode, exportScaleSig,
+    globalBreaks, isBreaksCustomized, scope, dictionary, rawRows, periods,
+    adminLevel, geoMode, isCumulative, selectedPeriods, timelineStartKey,
+    timelineEndKey, numClasses, scaleStatsToRange, dataKeys, groupingMode,
+  ])
 
   const startIdx = useMemo(() => {
     return timelineStartKey ? periods.findIndex(p => p.key === timelineStartKey) : 0
@@ -224,7 +401,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     if (adminLevel === 'subdistrict') {
       tasks.push(ensureGeoLevelLoaded('subdistrict'))
     }
-    const activeItems = getActiveScopeItems(scope)
+    const activeItems = getActiveScopeItems(effectiveScope)
     if (geoMode === 'coordinate') {
       if (activeItems.some(i => i.district !== 'all')) tasks.push(ensureGeoLevelLoaded('district'))
       if (activeItems.some(i => i.subdistrict && i.subdistrict !== 'all')) tasks.push(ensureGeoLevelLoaded('subdistrict'))
@@ -232,28 +409,9 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     if (tasks.length === 0) return
     Promise.all(tasks).then(() => {
       if (!cancelled) setGeoTick(t => t + 1)
-    })
+    }).catch(err => console.warn('[Explorer] GeoJSON lazy-load error:', err))
     return () => { cancelled = true }
-  }, [geoLoaded, adminLevel, geoMode, scope])
-
-  // Synchronize zoom state from map
-  useEffect(() => {
-    if (mapReady) {
-      const map = getMap()
-      if (!map) return
-      setZoomVal(map.getZoom())
-
-      const handleZoom = () => {
-        setZoomVal(map.getZoom())
-      }
-      map.on('zoomend', handleZoom)
-      map.on('zoom', handleZoom)
-      return () => {
-        map.off('zoomend', handleZoom)
-        map.off('zoom', handleZoom)
-      }
-    }
-  }, [mapReady, mapVersion])
+  }, [geoLoaded, adminLevel, geoMode, effectiveScope])
 
   // ── 1.5 Base Map Sync Effect ──
   useEffect(() => {
@@ -265,16 +423,16 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
   // ── 1.6 Base Map Visibility Effect ──
   useEffect(() => {
     if (mapReady) {
-      updateBaseMapVisibility(showBaseMap)
+      updateBaseMapVisibility(effectiveShowBaseMap)
     }
-  }, [mapReady, showBaseMap, mapVersion])
+  }, [mapReady, effectiveShowBaseMap, mapVersion])
 
   // ── 1.65 Auto-fit Map to Scope on Change ──
   useEffect(() => {
     if (mapReady) {
-      fitToScopeObject(scope)
+      fitToScopeObject(effectiveScope)
     }
-  }, [mapReady, scope, mapVersion])
+  }, [mapReady, effectiveScope, mapVersion])
 
   // ── 1.7 Refresh map size on layout change & container resizing (EpiChart toggle, Export Mode) ──
   useEffect(() => {
@@ -282,15 +440,18 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       const map = getMap()
       if (!map) return
 
-      // Run invalidateSize at multiple intervals to capture transitions and rendering delays
-      const timeouts = [50, 200, 500, 1000].map(delay =>
+      // Run invalidateSize at intervals to capture layout transitions
+      const timeouts = [50, 250, 600].map(delay =>
         setTimeout(() => {
           map.invalidateSize()
-          if (delay === 200 || delay === 500) {
+          if (delay === 250) {
             setLayoutTrigger(prev => prev + 1)
-          }
-          if (isExportMode && delay === 500) {
-            fitToScopeObject(useAppStore.getState().scope)
+            if (isExportMode) {
+              const curState = useAppStore.getState()
+              const primaryId = curState.canvasWidgets.find(w => w.type === 'map')?.id
+              const custom = primaryId ? (curState.widgetConfigs[primaryId] as MapWidgetConfig | undefined)?.customScope : undefined
+              fitToScopeObject(custom ?? curState.scope)
+            }
           }
         }, delay)
       )
@@ -303,11 +464,11 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
     if (showBorders) {
       mountBorders(adminLevel)
-      applyBorderScope(getScopeFilters(scope), adminLevel)
+      applyBorderScope(getScopeFilters(effectiveScope), adminLevel, effectiveShowBaseMap)
     } else {
       destroyBorders()
     }
-  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, scope, baseMapStyle, showBaseMap, showBoundaries, showZeroAreas, mapVersion])
+  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, effectiveScope, baseMapStyle, effectiveShowBaseMap, showBoundaries, showZeroAreas, mapVersion])
 
   // ── 2. Unified Map Data Update (The Source of Truth) ──
   useEffect(() => {
@@ -322,11 +483,11 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       destroyBubbles()
       if (showBoundaries) {
         mountChoropleth(adminLevel)
-        maskChoropleth(scope, adminLevel)
+        maskChoropleth(effectiveScope, adminLevel)
       } else {
         destroyChoropleth()
       }
-      mountPointLayer()
+      mountPointLayer(effectiveScope, effectiveBreaks)
     } else {
       destroyPointLayer()
 
@@ -357,32 +518,32 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
             if (forceBypass) {
               forceRedrawChoropleth()
             }
-            updateChoropleth(dictToUse, keyToUse, adminLevel, palette, scope, false, globalBreaks)
+            updateChoropleth(dictToUse, keyToUse, adminLevel, palette, effectiveScope, false, effectiveBreaks)
           } else {
             setPanePriority('bubble')
-            clearChoroplethColors(scope, adminLevel)
-            mountBubbles(dictToUse, keyToUse, adminLevel, palette, scope, globalBreaks, customColors, bubbleScale)
+            clearChoroplethColors(effectiveScope, adminLevel)
+            mountBubbles(dictToUse, keyToUse, adminLevel, palette, effectiveScope, effectiveBreaks, customColors, bubbleScale)
           }
         } else {
-          maskChoropleth(scope, adminLevel)
+          maskChoropleth(effectiveScope, adminLevel)
         }
       } else {
         destroyChoropleth()
         destroyBubbles()
       }
     }
-  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, scope, dictionary, periods, currentStep, isCumulative, timelineStartKey, globalBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, pointCategoryVisual, pointCategoryStyles, pointSize, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
+  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, effectiveScope, dictionary, periods, currentStep, isCumulative, timelineStartKey, globalBreaks, effectiveBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode, kdeWeighted, kdeClipToScope, kdeOpacity, kdeShowPoints, kdePointColor, pointCategoryVisual, pointCategoryStyles, pointSize, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
   // ── 2.5 Auto-sync Single Period Selection to Map Timeline ──
   useEffect(() => {
     if (selectedPeriods.size === 1) {
       const key = Array.from(selectedPeriods)[0]
       const idx = periods.findIndex(p => p.key === key)
-      if (idx !== -1 && idx !== currentStep) {
+      if (idx !== -1 && idx !== useAppStore.getState().currentStep) {
         setIsPlaying(false)
         setCurrentStep(idx)
       }
     }
-  }, [selectedPeriods, periods, currentStep, setCurrentStep, setIsPlaying])
+  }, [selectedPeriods, periods, setCurrentStep, setIsPlaying])
 
   // ── 2.6 Guard: Force Choropleth view when Custom Color mode is selected ──
   useEffect(() => {
@@ -393,10 +554,19 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
   // ── Auto-play ──
   useEffect(() => {
-    if (isPlaying) playTimerRef.current = setInterval(() => nextStep(), 800)
-    else if (playTimerRef.current) clearInterval(playTimerRef.current)
-    return () => { if (playTimerRef.current) clearInterval(playTimerRef.current) }
-  }, [isPlaying, nextStep])
+    if (isPlaying && !isExportMode && periods.length > 1) {
+      playTimerRef.current = setInterval(() => nextStep(), 800)
+    } else if (playTimerRef.current) {
+      clearInterval(playTimerRef.current)
+      playTimerRef.current = null
+    }
+    return () => {
+      if (playTimerRef.current) {
+        clearInterval(playTimerRef.current)
+        playTimerRef.current = null
+      }
+    }
+  }, [isPlaying, isExportMode, periods.length, nextStep])
 
   // ── File Upload ──
   const handleFile = useCallback((file: File) => {
@@ -405,21 +575,25 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     setLoading(true, t('exp_reading_file', { name: file.name }))
     const reader = new FileReader()
     reader.onerror = () => {
-      if (seq === dictBuildSeqRef.current) setLoading(false)
+      if (!mountedRef.current || seq !== dictBuildSeqRef.current) return
+      setLoading(false)
       notify('error', t('exp_load_failed', { msg: reader.error?.message || 'File read error' }))
     }
     reader.onabort = () => {
-      if (seq === dictBuildSeqRef.current) setLoading(false)
+      if (!mountedRef.current || seq !== dictBuildSeqRef.current) return
+      setLoading(false)
     }
     reader.onload = async (e) => {
+      if (!mountedRef.current || seq !== dictBuildSeqRef.current) return
       const buf = e.target?.result as ArrayBuffer
       const worker = getWorker()
       worker.onerror = (err) => {
-        if (seq === dictBuildSeqRef.current) setLoading(false)
+        if (!mountedRef.current || seq !== dictBuildSeqRef.current) return
+        setLoading(false)
         notify('error', t('exp_load_failed', { msg: err.message || 'Worker error' }))
       }
       worker.onmessage = async (msg) => {
-        if (seq !== dictBuildSeqRef.current) return
+        if (!mountedRef.current || seq !== dictBuildSeqRef.current) return
         const { type, rows, columns, guessedMapping, rowCount, message, sheetNames, wideTimeColsCount } = msg.data
         if (type === 'PROGRESS') setLoading(true, `${msg.data.msg} (${msg.data.percent}%)`)
         else if (type === 'DONE') {
@@ -525,6 +699,31 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
   const period = periods[currentStep]
   const isStatic = periods.length === 1 && periods[0]?.key === STATIC_KEY
+  const hasTimelineBar = periods.length > 0 && !isStatic
+  const timelineDrawerRef = useRef<HTMLDivElement>(null)
+  const [drawerHeight, setDrawerHeight] = useState(0)
+
+  useEffect(() => {
+    if (!hasTimelineBar) {
+      setDrawerHeight(0)
+      return
+    }
+    const el = timelineDrawerRef.current
+    if (!el) return
+    const updateHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height)
+      setDrawerHeight(prev => (prev === h ? prev : h))
+    }
+    updateHeight()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(updateHeight)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasTimelineBar, showChart])
+
+  const effectiveBottomOffset = hasTimelineBar
+    ? (drawerHeight > 0 ? drawerHeight + 12 : (showChart ? 384 : 84))
+    : 16
   const availableLevels = useMemo(() => computeAvailableLevels(dataKeys, geoMode), [dataKeys, geoMode])
   const selectedPeriodObjects = useMemo(() => {
     if (selectedPeriods.size <= 1) return []
@@ -564,14 +763,21 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       )}
 
       {/* Control Panels */}
-      <div className={clsx(
-        "absolute top-4 left-4 z-[1010] flex flex-col gap-2 w-[216px] transition-all duration-300",
-        isExportMode && "opacity-0 pointer-events-none -translate-x-12 scale-90"
-      )}>
+      <div
+        style={{
+          maxHeight: hasTimelineBar
+            ? `calc(100% - ${effectiveBottomOffset + 16}px)`
+            : 'calc(100% - 32px)',
+        }}
+        className={clsx(
+          "absolute top-4 left-4 z-[1010] flex flex-col gap-2 w-[216px] transition-all duration-300",
+          isExportMode && "opacity-0 pointer-events-none -translate-x-12 scale-90"
+        )}
+      >
         {/* Collapsible Surrounding Control Panels */}
         <div className={clsx(
           "flex flex-col gap-2 transition-all duration-350 ease-out origin-top-left",
-          isZenMode ? "opacity-0 -translate-x-12 scale-90 pointer-events-none max-h-0 overflow-hidden" : "opacity-100 translate-x-0 scale-100 max-h-[80vh] overflow-y-auto overflow-x-hidden"
+          isZenMode ? "opacity-0 -translate-x-12 scale-90 pointer-events-none max-h-0 overflow-hidden" : "opacity-100 translate-x-0 scale-100 min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
         )}>
           {/* Header Buttons (Import / Manage Data) */}
           <div className="flex items-stretch shadow-md rounded-xl overflow-hidden border border-spatio-border/30 spatio-glass w-full shrink-0">
@@ -797,7 +1003,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                     setGroupingMode(newMode)
                     if (rawRows.length > 0 && dataKeys.date) {
                       const seq = ++dictBuildSeqRef.current
-                      setLoading(true, t('ana_running', { defaultValue: 'กำลังคำนวณใหม่...' }))
+                      setLoading(true, t('ana_running'))
                       try {
                         const res = await buildDictionary(rawRows, dataKeys, newMode)
                         if (seq !== dictBuildSeqRef.current) return
@@ -825,77 +1031,35 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       </div>
 
       {/* Zoom Controls with Vertical Slider */}
-      <div className={clsx(
-        "absolute top-4 right-0 z-[1000] flex flex-col items-center rounded-l-xl overflow-hidden shadow-lg border border-r-0 border-spatio-border/35 spatio-glass py-3 transition-all duration-300 ease-out origin-top-right",
-        (isZenMode || isExportMode) ? "opacity-0 translate-x-12 scale-95 pointer-events-none" : "opacity-100 translate-x-0 scale-100",
-        periods.length > 0 && !isStatic ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
-      )}>
-        <button
-          onClick={() => fitToScopeObject(scope)}
-          className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 border-b border-spatio-border/20 transition-colors shrink-0 cursor-pointer"
-          title={t('exp_zoom_reset')}
-        >
-          <RotateCcw size={13} />
-        </button>
-
-        <button
-          onClick={() => {
-            const map = getMap()
-            if (map) {
-              const newZoom = Math.min(map.getMaxZoom(), map.getZoom() + 0.2)
-              map.setZoom(newZoom, { animate: true })
-            }
-          }}
-          className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
-          title={t('exp_zoom_in')}
-        >
-          <Plus size={15} />
-        </button>
-
-        <div className="flex-1 w-full flex items-center justify-center px-2 py-3 border-t border-b border-spatio-border/20 min-h-[80px]">
-          <input
-            type="range"
-            min={1}
-            max={20}
-            step={0.1}
-            value={zoomVal}
-            onChange={handleZoomSliderChange}
-            style={{
-              writingMode: 'vertical-lr',
-              direction: 'rtl',
-              height: '100%',
-              width: '12px',
-            }}
-            className="accent-slate-500 dark:accent-slate-400 cursor-pointer h-full"
-          />
-        </div>
-
-        <button
-          onClick={() => {
-            const map = getMap()
-            if (map) {
-              const newZoom = Math.max(map.getMinZoom(), map.getZoom() - 0.2)
-              map.setZoom(newZoom, { animate: true })
-            }
-          }}
-          className="w-9 h-8 flex items-center justify-center text-spatio-text hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
-          title={t('exp_zoom_out')}
-        >
-          <Minus size={15} />
-        </button>
-      </div>
+      <ZoomControls
+        mapReady={mapReady}
+        mapVersion={mapVersion}
+        isZenMode={isZenMode}
+        isExportMode={isExportMode}
+        bottomPx={effectiveBottomOffset}
+      />
 
       {/* Map Info Panel - shifted slightly inwards to avoid overlapping zoom control */}
-      <div className={clsx(
-        'absolute right-12 z-[1000] transition-all duration-300 ease-out origin-bottom-right',
-        (isZenMode || isExportMode) ? 'opacity-0 translate-x-12 scale-95 pointer-events-none' : 'opacity-100 translate-x-0 scale-100',
-        periods.length > 0 && !isStatic ? (showChart ? 'bottom-[384px]' : 'bottom-[84px]') : 'bottom-4'
-      )}>
+      <div
+        style={{ bottom: `${effectiveBottomOffset}px` }}
+        className={clsx(
+          'absolute right-12 z-[1000] transition-all duration-300 ease-out origin-bottom-right',
+          (isZenMode || isExportMode) ? 'opacity-0 translate-x-12 scale-95 pointer-events-none' : 'opacity-100 translate-x-0 scale-100'
+        )}
+      >
         <MapInfoPanel periodsReady={periods.length > 0} isColorOnly={colorMode === 'custom' && !dataKeys.value && !!dataKeys.color} />
       </div>
 
-      <MappingModal />
-      <MapComparisonModal isOpen={isCompareModalOpen} onClose={closeCompareModal} />
+      {isMappingOpen && (
+        <Suspense fallback={null}>
+          <MappingModal />
+        </Suspense>
+      )}
+      {isCompareModalOpen && (
+        <Suspense fallback={null}>
+          <MapComparisonModal isOpen={isCompareModalOpen} onClose={closeCompareModal} />
+        </Suspense>
+      )}
       <NotificationBar />
 
       {/* Floating Compare Areas trigger for Static Map (no bottom timeline bar) */}
@@ -912,11 +1076,14 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       )}
 
       {/* Timeline Control */}
-      {periods.length > 0 && !isStatic && (
-        <div className={clsx(
-          "absolute bottom-0 left-0 right-0 z-[1000] spatio-glass border-t border-spatio-border/50 p-3 flex flex-col gap-3 transition-all duration-300 ease-out origin-bottom",
-          (isZenMode || isExportMode) ? "opacity-0 translate-y-24 scale-95 pointer-events-none" : "opacity-100 translate-y-0 scale-100"
-        )}>
+      {hasTimelineBar && (
+        <div
+          ref={timelineDrawerRef}
+          className={clsx(
+            "absolute bottom-0 left-0 right-0 z-[1020] spatio-glass border-t border-spatio-border/50 p-3 flex flex-col gap-3 transition-all duration-300 ease-out origin-bottom",
+            (isZenMode || isExportMode) ? "opacity-0 translate-y-24 scale-95 pointer-events-none" : "opacity-100 translate-y-0 scale-100"
+          )}
+        >
           {/* Collapsible Epidemic Curve Chart */}
           {showChart && (
             <div className="w-full border-b border-spatio-border/50 pb-3 animate-fade-in">
@@ -932,7 +1099,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                     {t('exp_cumulative_periods', { count: selectedPeriods.size })}
                   </div>
                   <div className="text-[10px] text-slate-700 dark:text-slate-200 font-medium leading-tight mt-0.5 truncate max-w-[130px]" title={`${selectedPeriodObjects[0].label} — ${selectedPeriodObjects[selectedPeriodObjects.length - 1].label}`}>
-                    {selectedPeriodObjects[0].label.replace('สัปดาห์ที่ ', 'W').split(' ')[0]} — {selectedPeriodObjects[selectedPeriodObjects.length - 1].label.replace('สัปดาห์ที่ ', 'W').split(' ')[0]}
+                    {selectedPeriodObjects[0].label.replace(/^(สัปดาห์ที่ |Week )/, 'W').split(' ')[0]} — {selectedPeriodObjects[selectedPeriodObjects.length - 1].label.replace(/^(สัปดาห์ที่ |Week )/, 'W').split(' ')[0]}
                   </div>
                   <div className="text-[9px] text-spatio-muted mt-0.5">{t('exp_custom_selection')}</div>
                 </>
@@ -967,16 +1134,16 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
                 </div>
               )}
             </div>
-            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedStart); }} className="text-spatio-muted hover:text-spatio-text" title={language === 'th' ? 'ไปช่วงเวลาแรก' : 'First period'}><SkipBack size={14} /></button>
-            <button onClick={() => { clearPeriodSelection(); useAppStore.getState().prevStep(); }} className="text-spatio-muted hover:text-spatio-text"><ChevronLeft size={16} /></button>
+            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedStart); }} className="text-spatio-muted hover:text-spatio-text cursor-pointer" title={language === 'th' ? 'ไปช่วงเวลาแรก' : 'First period'}><SkipBack size={14} /></button>
+            <button onClick={() => { clearPeriodSelection(); useAppStore.getState().prevStep(); }} className="text-spatio-muted hover:text-spatio-text cursor-pointer" title={language === 'th' ? 'ช่วงเวลาก่อนหน้า' : 'Previous period'}><ChevronLeft size={16} /></button>
             <button onClick={() => {
               if (!isPlaying) clearPeriodSelection();
               setIsPlaying(!isPlaying);
-            }} className="w-8 h-8 rounded-full bg-spatio-primary hover:bg-blue-500 dark:hover:bg-blue-400 flex items-center justify-center">
+            }} className="w-8 h-8 rounded-full bg-spatio-primary hover:bg-blue-500 dark:hover:bg-blue-400 flex items-center justify-center cursor-pointer" title={isPlaying ? (language === 'th' ? 'หยุด' : 'Pause') : (language === 'th' ? 'เล่น' : 'Play')}>
               {isPlaying ? <Pause size={14} className="text-white" /> : <Play size={14} className="text-white ml-0.5" />}
             </button>
-            <button onClick={() => { clearPeriodSelection(); useAppStore.getState().nextStep(); }} className="text-spatio-muted hover:text-spatio-text"><ChevronRight size={16} /></button>
-            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedEnd); }} className="text-spatio-muted hover:text-spatio-text"><SkipForward size={14} /></button>
+            <button onClick={() => { clearPeriodSelection(); useAppStore.getState().nextStep(); }} className="text-spatio-muted hover:text-spatio-text cursor-pointer" title={language === 'th' ? 'ช่วงเวลาถัดไป' : 'Next period'}><ChevronRight size={16} /></button>
+            <button onClick={() => { clearPeriodSelection(); setCurrentStep(clampedEnd); }} className="text-spatio-muted hover:text-spatio-text cursor-pointer" title={language === 'th' ? 'ไปช่วงเวลาสุดท้าย' : 'Last period'}><SkipForward size={14} /></button>
 
             {/* Start Limit Dropdown */}
             <select

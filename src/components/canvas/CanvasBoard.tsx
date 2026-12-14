@@ -1,12 +1,14 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react'
 import { clsx } from 'clsx'
 import { useShallow } from 'zustand/react/shallow'
-import { useAppStore, type MapWidgetConfig } from '../../store/useAppStore'
+import { useAppStore, type LegendWidgetConfig, type MapWidgetConfig } from '../../store/useAppStore'
 import { getMap } from '../../map/mapController'
 import { computeActiveLegendBands } from '../../utils/legendHelpers'
+import { resolveLegendWidgetBands } from '../../utils/exportScaleEngine'
 import { MapCallouts } from '../MapCallouts'
 import { CanvasWidgetItem } from './CanvasWidgetItem'
 import { CanvasContextMenu } from './CanvasContextMenu'
+import { ExtraMapWidget } from './ExtraMapWidget'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props {
@@ -24,7 +26,7 @@ const hexToRgba = (hex: string, alpha: number) => {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
+export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const {
@@ -48,6 +50,12 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     mapVersion,
     geoMode,
     pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
     pointCategoryVisual,
     pointCategoryStyles,
     rawRows,
@@ -55,6 +63,18 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     periods,
     ingestionMode,
     colorMode,
+    scope,
+    showBaseMap,
+    dictionary,
+    adminLevel,
+    isCumulative,
+    selectedPeriods,
+    timelineStartKey,
+    timelineEndKey,
+    scaleStatsToRange,
+    groupingMode,
+    numClasses,
+    isBreaksCustomized,
   } = useAppStore(useShallow(s => ({
     canvasWidgets: s.canvasWidgets,
     canvasSettings: s.canvasSettings,
@@ -76,6 +96,12 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     mapVersion: s.mapVersion,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointColorStrategy: s.pointColorStrategy,
+    kdeKernel: s.kdeKernel,
+    kdeBandwidthMode: s.kdeBandwidthMode,
+    kdeBandwidthKm: s.kdeBandwidthKm,
+    kdeScaleMode: s.kdeScaleMode,
+    kdeWeighted: s.kdeWeighted,
     pointCategoryVisual: s.pointCategoryVisual,
     pointCategoryStyles: s.pointCategoryStyles,
     rawRows: s.rawRows,
@@ -83,13 +109,52 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     periods: s.periods,
     ingestionMode: s.ingestionMode,
     colorMode: s.colorMode,
+    scope: s.scope,
+    showBaseMap: s.showBaseMap,
+    dictionary: s.dictionary,
+    adminLevel: s.adminLevel,
+    isCumulative: s.isCumulative,
+    selectedPeriods: s.selectedPeriods,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    scaleStatsToRange: s.scaleStatsToRange,
+    groupingMode: s.groupingMode,
+    numClasses: s.numClasses,
+    isBreaksCustomized: s.isBreaksCustomized,
   })))
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number } | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => () => { dragCleanupRef.current?.() }, [])
 
-  const mapWidget = canvasWidgets.find(w => w.type === 'map')
+  const mapWidgets = useMemo(() => canvasWidgets.filter(w => w.type === 'map'), [canvasWidgets])
+  const mapWidget = mapWidgets[0]
+  const extraMapWidgets = useMemo(() => mapWidgets.slice(1), [mapWidgets])
+  const widgetTypeMeta = useMemo(() => {
+    const byType = new Map<string, string[]>()
+    canvasWidgets.forEach(w => {
+      const list = byType.get(w.type)
+      if (list) list.push(w.id)
+      else byType.set(w.type, [w.id])
+    })
+    const meta: Record<string, { typeIndex: number; totalOfType: number }> = {}
+    byType.forEach(ids => {
+      ids.forEach((id, idx) => {
+        meta[id] = { typeIndex: idx + 1, totalOfType: ids.length }
+      })
+    })
+    return meta
+  }, [canvasWidgets])
+  const selectCallbacks = useMemo(() => {
+    const cbs: Record<string, () => void> = {}
+    canvasWidgets.forEach(w => {
+      cbs[w.id] = () => setSelectedWidgetId(w.id)
+    })
+    return cbs
+  }, [canvasWidgets, setSelectedWidgetId])
+  const primaryMapConfig = mapWidget ? (widgetConfigs[mapWidget.id] as MapWidgetConfig | undefined) : undefined
+  const primaryEffectiveScope = primaryMapConfig?.customScope ?? scope
+  const primaryShowBaseMap = !canvasSettings.transparentBg && (primaryMapConfig?.showBaseMap ?? showBaseMap)
 
   // Invalidate map size when widgets geometry or configs change, to make sure Leaflet resizes correctly
   const mapWidth = mapWidget?.w
@@ -145,6 +210,15 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
         geoMode,
         colorMode,
         pointStyle,
+        pointColorStrategy,
+        kdeKernel,
+        kdeBandwidthMode,
+        kdeBandwidthKm,
+        kdeScaleMode,
+        kdeWeighted,
+        scope,
+        adminLevel,
+        language,
         pointCategoryVisual,
         pointCategoryStyles,
         rawRows,
@@ -152,8 +226,82 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
         periods,
         ingestionMode,
       }),
-    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
+    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode, kdeWeighted, scope, adminLevel, language, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
   )
+
+  const colorScaleMode = canvasSettings.colorScaleMode ?? 'shared-canvas'
+  const legendScaleSig = useMemo(() => {
+    const mapSig = canvasWidgets
+      .filter(w => w.type === 'map')
+      .map(w => {
+        const mc = widgetConfigs[w.id] as MapWidgetConfig | undefined
+        return `${w.id}:${JSON.stringify(mc?.customScope ?? null)}`
+      })
+      .join(';')
+    const legSig = canvasWidgets
+      .filter(w => w.type === 'legend')
+      .map(w => {
+        const lc = widgetConfigs[w.id] as LegendWidgetConfig | undefined
+        return `${w.id}:${lc?.linkedMapId ?? ''}:${JSON.stringify(lc?.customBands ?? null)}:${JSON.stringify(lc?.customLabels ?? null)}`
+      })
+      .join(';')
+    return `${mapSig}|${legSig}`
+  }, [canvasWidgets, widgetConfigs])
+  const legendBandsById = useMemo(() => {
+    const latest = useAppStore.getState()
+    const stateSnap = {
+      canvasSettings: { colorScaleMode },
+      canvasWidgets: latest.canvasWidgets,
+      widgetConfigs: latest.widgetConfigs,
+      globalBreaks,
+      isBreaksCustomized,
+      scope,
+      dictionary,
+      rawRows,
+      periods,
+      adminLevel,
+      geoMode,
+      isCumulative,
+      selectedPeriods,
+      timelineStartKey,
+      timelineEndKey,
+      numClasses,
+      scaleStatsToRange,
+      dataKeys,
+      groupingMode,
+      breaksStart,
+      palette,
+      customColors,
+      colorMode,
+      pointStyle,
+      pointColorStrategy,
+      kdeKernel,
+      kdeBandwidthMode,
+      kdeBandwidthKm,
+      kdeScaleMode,
+      kdeWeighted,
+      language,
+      pointCategoryVisual,
+      pointCategoryStyles,
+      ingestionMode,
+    }
+    const map: Record<string, ReturnType<typeof resolveLegendWidgetBands>> = {}
+    latest.canvasWidgets.forEach(w => {
+      if (w.type === 'legend') {
+        map[w.id] = resolveLegendWidgetBands(stateSnap, w.id)
+      }
+    })
+    return map
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    legendScaleSig, colorScaleMode, scope, dictionary, rawRows,
+    periods, adminLevel, geoMode, isCumulative, selectedPeriods, timelineStartKey,
+    timelineEndKey, numClasses, scaleStatsToRange, dataKeys, groupingMode,
+    globalBreaks, breaksStart, palette, customColors, colorMode, pointStyle,
+    pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode,
+    kdeWeighted, language,
+    pointCategoryVisual, pointCategoryStyles, ingestionMode, isBreaksCustomized,
+  ])
 
   // Dragging annotations (labels and arrows) with Pointer Capture
   const handleAnnotationPointerDown = (
@@ -228,16 +376,18 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     }
 
     const detachListeners = () => {
-      target.removeEventListener('pointermove', handlePointerMove)
-      target.removeEventListener('pointerup', cleanup)
-      target.removeEventListener('pointercancel', cleanup)
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      target.removeEventListener('lostpointercapture', cleanup)
       if (dragCleanupRef.current === detachListeners) dragCleanupRef.current = null
     }
 
-    const cleanup = (upEvent: PointerEvent) => {
+    const cleanup = (upEvent: Event) => {
+      const ptrId = 'pointerId' in upEvent ? (upEvent as PointerEvent).pointerId : undefined
       try {
-        if (target.hasPointerCapture(upEvent.pointerId)) {
-          target.releasePointerCapture(upEvent.pointerId)
+        if (ptrId !== undefined && target.hasPointerCapture(ptrId)) {
+          target.releasePointerCapture(ptrId)
         }
       } catch { /* ignore */ } finally {
         detachListeners()
@@ -245,9 +395,10 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
     }
 
     dragCleanupRef.current = detachListeners
-    target.addEventListener('pointermove', handlePointerMove)
-    target.addEventListener('pointerup', cleanup)
-    target.addEventListener('pointercancel', cleanup)
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+    target.addEventListener('lostpointercapture', cleanup)
   }
 
   // Handle Delete Key for selected widget
@@ -321,7 +472,10 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       {mapWidget && (
         <div
           id="spatio-map-export-wrapper"
-          className={clsx(isTransparentPreview && 'export-transparent-bg')}
+          className={clsx(
+            isTransparentPreview && 'export-transparent-bg',
+            !primaryShowBaseMap && 'export-hide-base-pane'
+          )}
           style={{
             position: 'absolute',
             left: `${mapWidget.x}%`,
@@ -382,21 +536,41 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
               pointerEvents: 'none',
             }}
           >
-            <MapCallouts isExportMode={true} />
+            <MapCallouts
+              isExportMode={true}
+              widgetId={mapWidget.id}
+              scopeOverride={primaryEffectiveScope}
+            />
           </div>
         </div>
       )}
 
-      {/* Render other widgets inside the artboard */}
-      {canvasWidgets.map((w) => (
-        <CanvasWidgetItem
-          key={w.id}
-          widget={w}
-          isSelected={selectedWidgetId === w.id}
-          onSelect={() => setSelectedWidgetId(w.id)}
-          bands={bands}
+      {/* Render any additional Map Widgets (2..N) with independent Leaflet instances */}
+      {extraMapWidgets.map((extraMap) => (
+        <ExtraMapWidget
+          key={extraMap.id}
+          widget={extraMap}
+          mapConfig={widgetConfigs[extraMap.id] as MapWidgetConfig | undefined}
+          isTransparentPreview={isTransparentPreview}
+          aspectRatio={canvasSettings.aspectRatio}
         />
       ))}
+
+      {/* Render other widgets inside the artboard */}
+      {canvasWidgets.map((w) => {
+        const meta = widgetTypeMeta[w.id]
+        return (
+          <CanvasWidgetItem
+            key={w.id}
+            widget={w}
+            isSelected={selectedWidgetId === w.id}
+            onSelect={selectCallbacks[w.id]}
+            bands={w.type === 'legend' ? (legendBandsById[w.id] ?? bands) : bands}
+            typeIndex={meta?.typeIndex}
+            totalOfType={meta?.totalOfType}
+          />
+        )
+      })}
 
       {/* 1. Center Background Watermark Logo */}
       {logoUrl && logoPlacement === 'center-bg' && (
@@ -545,4 +719,4 @@ export const CanvasBoard: React.FC<Props> = ({ mapRef }) => {
       </svg>
     </div>
   )
-}
+})

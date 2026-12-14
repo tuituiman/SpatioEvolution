@@ -63,6 +63,7 @@ class LocationResolver {
 
   private _codeToFull = new Map<string, ResolvedLocation>()
   private _pendingEnNames = new Map<string, string>()
+  private _sortedProvEnRegexes: Array<{ re: RegExp; code: string }> | null = null
 
   /** 
    * โหลด Master Data จิ๋ว (จังหวัด+อำเภอ+ตำบล) ครั้งเดียวจบ
@@ -139,6 +140,15 @@ class LocationResolver {
       })
     })
 
+    // Master-data spelling aliases for Mueang districts (missing vowel / omitted เมือง prefix in thailand_hierarchy.json)
+    if (this._codeToFull.has('4601')) {
+      this._distByCompound.set('46|เมืองกาฬสินธุ์', '4601')
+    }
+    if (this._codeToFull.has('1401')) {
+      this._distByCompound.set('14|เมืองพระนครศรีอยุธยา', '1401')
+    }
+    this._sortedProvEnRegexes = null
+
     // 3. Process Subdistricts
     Object.entries(data.t).forEach(([tCode, [tName, aCode]]) => {
       const cleanT = cleanName(tName)
@@ -179,6 +189,7 @@ class LocationResolver {
         if (cleaned) {
           this._provEnByName.set(cleaned, code)
           if (spaceless && spaceless !== cleaned) this._provEnByName.set(spaceless, code)
+          this._sortedProvEnRegexes = null
         }
       } else if (code.length === 4) {
         info.aNameEn = nameEn
@@ -213,6 +224,8 @@ class LocationResolver {
     let pCode = ''
     if (/^\d{1,2}$/.test(rawP)) {
       pCode = rawP.padStart(2, '0')
+    } else if (/^\d{4}$/.test(rawP) || /^\d{6}$/.test(rawP)) {
+      pCode = rawP.slice(0, 2)
     } else if (rawP && !isPlaceholder) {
       const cleaned = cleanName(rawP)
       pCode = this._provByName.get(cleaned) || ''
@@ -224,23 +237,31 @@ class LocationResolver {
           }
         }
       }
-      if (!pCode) {
+      if (!pCode && /[a-z]/i.test(rawP)) {
         const cleanedEn = cleanEnglishName(rawP, 'P').toLowerCase()
         pCode = this._provEnByName.get(cleanedEn) || ''
         if (!pCode && cleanedEn) {
-          const sortedEn = Array.from(this._provEnByName.entries()).sort((a, b) => b[0].length - a[0].length)
-          for (const [provEn, code] of sortedEn) {
-            const escaped = provEn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            if (new RegExp(`\\b${escaped}\\b`).test(cleanedEn)) {
-              pCode = code
+          if (!this._sortedProvEnRegexes) {
+            this._sortedProvEnRegexes = Array.from(this._provEnByName.entries())
+              .sort((a, b) => b[0].length - a[0].length)
+              .map(([provEn, code]) => {
+                const escaped = provEn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                return { re: new RegExp(`\\b${escaped}\\b`), code }
+              })
+          }
+          for (const entry of this._sortedProvEnRegexes) {
+            if (entry.re.test(cleanedEn)) {
+              pCode = entry.code
               break
             }
           }
         }
       }
-    } else if (/^\d{4}$/.test(rawA)) {
+    }
+    if (!pCode && /^\d{4}$/.test(rawA)) {
       pCode = rawA.slice(0, 2)
-    } else if (/^\d{6}$/.test(rawT)) {
+    }
+    if (!pCode && /^\d{6}$/.test(rawT)) {
       pCode = rawT.slice(0, 2)
     }
     if (!pCode) return null
@@ -260,7 +281,7 @@ class LocationResolver {
           aCode = this._distByCompound.get(`${pCode}|${cleanName(mueangName)}`) || ''
         }
       }
-      if (!aCode) {
+      if (!aCode && /[a-z]/i.test(rawA)) {
         const cleanedEn = cleanEnglishName(rawA, 'A').toLowerCase()
         aCode = this._distEnByCompound.get(`${pCode}|${cleanedEn}`) || ''
         if (!aCode && cleanedEn.startsWith('mueang')) {
@@ -269,8 +290,13 @@ class LocationResolver {
           if (pEn) aCode = this._distEnByCompound.get(`${pCode}|mueang ${pEn}`) || ''
         }
       }
-    } else if (/^\d{6}$/.test(rawT)) {
+    }
+    if (!aCode && /^\d{6}$/.test(rawT)) {
       aCode = rawT.slice(0, 4)
+    } else if (!aCode && /^\d{4}$/.test(rawP)) {
+      aCode = rawP
+    } else if (!aCode && /^\d{6}$/.test(rawP)) {
+      aCode = rawP.slice(0, 4)
     }
 
     // 3. Resolve Subdistrict
@@ -281,10 +307,13 @@ class LocationResolver {
       tCode = aCode + rawT.padStart(2, '0') // รหัสย่อย 2 หลัก ต่อท้ายอำเภอ
     } else if (rawT && aCode) {
       tCode = this._subByCompound.get(`${aCode}|${cleanName(rawT)}`) || ''
-      if (!tCode) {
+      if (!tCode && /[a-z]/i.test(rawT)) {
         const cleanedEn = cleanEnglishName(rawT, 'T').toLowerCase()
         tCode = this._subEnByCompound.get(`${aCode}|${cleanedEn}`) || ''
       }
+    }
+    if (!tCode && /^\d{6}$/.test(rawP)) {
+      tCode = rawP
     }
 
     // คืนค่าระดับที่ลึกที่สุดที่หาเจอ
@@ -294,18 +323,23 @@ class LocationResolver {
   }
 
   getByCode(code: string): ResolvedLocation | null {
-    const cleanCode = String(code || '').replace(/\D/g, '')
-    // จัดการกรณีรหัสไม่เต็ม (เช่น มาแค่ 1 หลัก)
-    const padded = cleanCode.length % 2 !== 0 ? cleanCode.padStart(cleanCode.length + 1, '0') : cleanCode
-    const info = this._codeToFull.get(padded)
+    let info = code ? this._codeToFull.get(code) : undefined
+    if (!info) {
+      const cleanCode = String(code || '').replace(/\D/g, '')
+      // จัดการกรณีรหัสไม่เต็ม (เช่น มาแค่ 1 หลัก)
+      const padded = cleanCode.length % 2 !== 0 ? cleanCode.padStart(cleanCode.length + 1, '0') : cleanCode
+      info = this._codeToFull.get(padded)
+    }
     if (!info) return null
 
-    // Dynamically retrieve English names from hierarchy if missing
-    if (!info.pNameEn && info.pCode) {
-      info.pNameEn = this._codeToFull.get(info.pCode)?.pNameEn
+    // Dynamically sync English names from parent hierarchy (refreshes stale fallback names too)
+    if (info.pCode && info.pCode !== info.aCode) {
+      const parentPEn = this._codeToFull.get(info.pCode)?.pNameEn
+      if (parentPEn) info.pNameEn = parentPEn
     }
-    if (!info.aNameEn && info.aCode) {
-      info.aNameEn = this._codeToFull.get(info.aCode)?.aNameEn
+    if (info.aCode && info.tCode) {
+      const parentAEn = this._codeToFull.get(info.aCode)?.aNameEn
+      if (parentAEn) info.aNameEn = parentAEn
     }
     return info
   }

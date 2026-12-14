@@ -121,17 +121,39 @@ export function readCsvToWorkbook(bytes: Uint8Array, XLSX: any): any {
 // Thai Mojibake & Unicode NFC Repair
 // ──────────────────────────────────────────
 export const repairThai = repairMojibake
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\x00-\x7F]/
 
-export function repairRow(row: Record<string, unknown>): Record<string, unknown> {
+function repairTextFast(val: string): string {
+  if (!val || !NON_ASCII_RE.test(val)) return val
+  return repairThai(val.normalize('NFC'))
+}
+
+export function repairRow(
+  row: Record<string, unknown>,
+  cleanKeyMap?: Map<string, string>
+): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const k in row) {
-    const cleanKey = repairThai(k.toString().normalize('NFC').trim())
+    let cleanKey: string
+    if (cleanKeyMap) {
+      const cached = cleanKeyMap.get(k)
+      if (cached !== undefined) {
+        cleanKey = cached
+      } else {
+        cleanKey = repairTextFast(k.toString().trim())
+        cleanKeyMap.set(k, cleanKey)
+      }
+    } else {
+      cleanKey = repairTextFast(k.toString().trim())
+    }
     const val = row[k]
-    out[cleanKey] = typeof val === 'string' ? repairThai(val.normalize('NFC')) : val
+    out[cleanKey] = typeof val === 'string' ? repairTextFast(val) : val
   }
   return out
 }
 
 export function repairRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
-  return rows.map(repairRow)
+  const cleanKeyMap = new Map<string, string>()
+  return rows.map(r => repairRow(r, cleanKeyMap))
 }

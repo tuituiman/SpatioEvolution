@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 
@@ -8,7 +9,16 @@ export function Settings() {
     language, setLanguage,
     yearFormat, setYearFormat,
     scaleStatsToRange, setScaleStatsToRange
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    theme: s.theme,
+    setTheme: s.setTheme,
+    language: s.language,
+    setLanguage: s.setLanguage,
+    yearFormat: s.yearFormat,
+    setYearFormat: s.setYearFormat,
+    scaleStatsToRange: s.scaleStatsToRange,
+    setScaleStatsToRange: s.setScaleStatsToRange,
+  })))
 
   return (
     <div className="p-6 h-full overflow-auto animate-fade-in bg-spatio-bg text-spatio-text transition-colors">

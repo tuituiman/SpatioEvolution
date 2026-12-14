@@ -1,5 +1,6 @@
 import type L from 'leaflet'
 import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
+import type { Scope } from '../types'
 import { getMap, getColor, calcBreaks } from '../map/mapController'
 import { getLocKeys, isInScope, getScopeFilters, getCentroid } from '../map/layerUtils'
 import { getDictValue, getDictColor, buildCumulativeSlice, buildSelectionSlice } from '../data/aggregator'
@@ -10,13 +11,19 @@ import { cleanName, PROVINCE_CODE_MAP } from '../data/thaiNormalizer'
 import { parseToKey } from '../data/dateParser'
 import {
   getActiveCoordinatesSlice,
+  getCoordinateKdeSurface,
   getPointCategoryEntries,
   hasNumericPointValues,
-  isExplicitCssColor,
+  resolveCoordinatePointColor,
   type PointRecord,
 } from '../map/pointLayer'
+import { getContrastingStroke } from '../map/kdeEngine'
 import { drawShapeOnCanvas, type PointShape } from '../map/pointShapes'
 import { getEffectiveLabelLevels, type LabelLevel } from '../utils/labelHelpers'
+import { applyLabelLimitFilter } from '../utils/labelFilter'
+import { resolveLabelCollisions } from '../utils/labelCollision'
+import { getBorderLevelStyles } from '../map/borderLayer'
+import { resolveExportMapBreaks } from '../utils/exportScaleEngine'
 
 /** Draw any PointShape centered at (x, y) on a 2D canvas context */
 export function drawPointShapeOnCanvas(
@@ -29,8 +36,16 @@ export function drawPointShapeOnCanvas(
   drawShapeOnCanvas(ctx, x, y, r, shape)
 }
 
+const _path2dCache = new WeakMap<GeoFeature, { key: string; path: Path2D }>()
+const HAS_PATH2D = typeof Path2D !== 'undefined'
+
+const ZONE_PROVINCE_SETS = HEALTH_ZONES.map(z => ({
+  zone: z,
+  provinces: new Set(z.provinces.map(p => cleanName(p))),
+}))
+
 function traceGeoRings(
-  ctx: CanvasRenderingContext2D,
+  target: CanvasRenderingContext2D | Path2D,
   geometry: unknown,
   project: (lat: number, lng: number) => [number, number]
 ): void {
@@ -41,14 +56,16 @@ function traceGeoRings(
       for (let i = 0; i < ring.length; i++) {
         const [lng, lat] = ring[i]
         const [px, py] = project(lat, lng)
-        if (i === 0) ctx.moveTo(px, py)
-        else ctx.lineTo(px, py)
+        if (i === 0) target.moveTo(px, py)
+        else target.lineTo(px, py)
       }
-      ctx.closePath()
+      target.closePath()
     }
   }
 
-  ctx.beginPath()
+  if (typeof (target as CanvasRenderingContext2D).beginPath === 'function') {
+    ;(target as CanvasRenderingContext2D).beginPath()
+  }
   if (g.type === 'Polygon' && Array.isArray(g.coordinates)) {
     drawPoly(g.coordinates as number[][][])
   } else if (g.type === 'MultiPolygon' && Array.isArray(g.coordinates)) {
@@ -56,6 +73,21 @@ function traceGeoRings(
       drawPoly(poly)
     }
   }
+}
+
+function getFeaturePath2D(
+  f: GeoFeature,
+  cameraKey: string,
+  project: (lat: number, lng: number) => [number, number]
+): Path2D {
+  const cached = _path2dCache.get(f)
+  if (cached && cached.key === cameraKey) {
+    return cached.path
+  }
+  const path = new Path2D()
+  traceGeoRings(path, f.geometry, project)
+  _path2dCache.set(f, { key: cameraKey, path })
+  return path
 }
 
 function stripThaiPrefix(name: string, level: LabelLevel): string {
@@ -87,9 +119,16 @@ export function renderMapFrameToCanvas(
   targetWidth: number,
   targetHeight: number,
   stepIdx: number,
-  options: { transparent: boolean; bgColor: string; startIdx?: number }
+  options: {
+    transparent: boolean
+    bgColor: string
+    startIdx?: number
+    mapInstance?: L.Map | null
+    scopeOverride?: Scope
+    widgetId?: string
+  }
 ): boolean {
-  const map: L.Map | null = getMap()
+  const map: L.Map | null = options.mapInstance ?? getMap()
   if (!map) return false
   const container = map.getContainer()
   const rect = container.getBoundingClientRect()
@@ -98,6 +137,8 @@ export function renderMapFrameToCanvas(
   const scaleX = targetWidth / rect.width
   const scaleY = targetHeight / rect.height
   const scale = Math.min(scaleX, scaleY)
+  const mapCenter = map.getCenter()
+  const cameraKey = `${map.getZoom()}|${mapCenter.lat.toFixed(6)},${mapCenter.lng.toFixed(6)}|${targetWidth}x${targetHeight}|${rect.width.toFixed(1)}x${rect.height.toFixed(1)}`
 
   const project = (lat: number, lng: number): [number, number] => {
     const pt = map.latLngToContainerPoint([lat, lng])
@@ -122,11 +163,21 @@ export function renderMapFrameToCanvas(
     showBorders,
     palette,
     customColors,
-    globalBreaks,
     numClasses,
     colorMode,
     geoMode,
     pointStyle,
+    pointColor,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    kdeClipToScope,
+    kdeOpacity,
+    kdeShowPoints,
+    kdePointColor,
     pointCategoryVisual,
     pointCategoryStyles,
     pointSize,
@@ -145,6 +196,8 @@ export function renderMapFrameToCanvas(
     mapLabelColumn,
     mapLabelLimit,
     mapLabelThreshold,
+    mapLabelTopPerArea,
+    mapLabelAvoidOverlap,
     mapLabelNameLevel,
     mapLabelLevels,
     labelCallouts,
@@ -167,10 +220,12 @@ export function renderMapFrameToCanvas(
   const activeKey = useSelection ? '__selection__' : isCumulative ? '__cumulative__' : period.key
   const periodSlice = activeDict[activeKey] || {}
 
-  const filters = getScopeFilters(scope)
+  const activeScope = options.scopeOverride ?? scope
+  const filters = getScopeFilters(activeScope)
   const features = registry.getFeatures(adminLevel)
 
-  let effectiveAdminBreaks = globalBreaks
+  const resolvedBreaks = resolveExportMapBreaks(s, options.widgetId, true)
+  let effectiveAdminBreaks = resolvedBreaks
   if (effectiveAdminBreaks.length === 0 && geoMode === 'admin' && features.length > 0) {
     const vals: number[] = []
     features.forEach(f => {
@@ -212,14 +267,25 @@ export function renderMapFrameToCanvas(
 
       const hasData = isChoropleth && (val > 0 || !!directColor)
 
-      traceGeoRings(ctx, f.geometry, project)
-      if (hasData || showZeroAreas) {
-        ctx.fillStyle = hasData ? (directColor || valColor) : '#f8fafc'
-        ctx.fill('evenodd')
+      if (HAS_PATH2D) {
+        const path = getFeaturePath2D(f, cameraKey, project)
+        if (hasData || showZeroAreas) {
+          ctx.fillStyle = hasData ? (directColor || valColor) : '#f8fafc'
+          ctx.fill(path, 'evenodd')
+        }
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.8)'
+        ctx.lineWidth = Math.max(0.5, 0.5 * scale)
+        ctx.stroke(path)
+      } else {
+        traceGeoRings(ctx, f.geometry, project)
+        if (hasData || showZeroAreas) {
+          ctx.fillStyle = hasData ? (directColor || valColor) : '#f8fafc'
+          ctx.fill('evenodd')
+        }
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.8)'
+        ctx.lineWidth = Math.max(0.5, 0.5 * scale)
+        ctx.stroke()
       }
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.8)'
-      ctx.lineWidth = Math.max(0.5, 0.5 * scale)
-      ctx.stroke()
     })
 
     // 2. Bubble markers
@@ -265,14 +331,14 @@ export function renderMapFrameToCanvas(
       : isCumulative
         ? periods.slice(safeStartIdx, stepIdx + 1).map(p => p.key)
         : [period.key]
-    const sliceData = getActiveCoordinatesSlice(keysToUse)
+    const sliceData = getActiveCoordinatesSlice(keysToUse, activeScope)
     activePointsSlice = sliceData
     const hasNumericVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
     const catEntries = getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
     const catMap = new Map(catEntries.map(e => [e.label, e]))
     const pointVals = sliceData.map(pt => pt.value).filter(v => v > 0)
-    const breaks = globalBreaks.length > 0
-      ? globalBreaks
+    const breaks = resolvedBreaks.length > 0
+      ? resolvedBreaks
       : (pointVals.length > 0 ? calcBreaks(pointVals, numClasses) : [1, 5, 10, 50, 100])
 
     const resolvePtShape = (pt: PointRecord): PointShape => {
@@ -281,51 +347,72 @@ export function renderMapFrameToCanvas(
       }
       return 'circle'
     }
-    const resolvePtColor = (pt: PointRecord, fallback: string) => {
-      if (pt.color && isExplicitCssColor(pt.color)) return pt.color
-      if (pt.category && (pointCategoryVisual === 'color' || pointCategoryVisual === 'both')) {
-        return catMap.get(pt.category)?.color ?? fallback
-      }
-      if (hasNumericVal && pt.value > 0 && (colorMode === 'value' || pointCategoryVisual === 'shape')) {
-        return getColor(pt.value, breaks, palette, customColors)
-      }
-      return fallback
-    }
+    const resolvePtColor = (pt: PointRecord, fallback: string) =>
+      resolveCoordinatePointColor(pt, {
+        colorMode,
+        pointColorStrategy,
+        pointColor: fallback,
+        pointCategoryVisual,
+        categoryMap: catMap,
+        hasNumericVal,
+        breaks,
+        palette,
+        customColors,
+      })
+
+    const basePointColor = pointColor || '#3b82f6'
 
     if (pointStyle === 'heatmap') {
-      sliceData.forEach(pt => {
-        if (hasNumericVal && pt.value <= 0) return
-        const [cx, cy] = project(pt.lat, pt.lng)
-        const r = metersToCanvasPx(pt.lat, pt.lng, 2500)
-        const c = pt.color ? resolvePtColor(pt, '#ef4444') : '#ef4444'
-        ctx.save()
-        ctx.globalAlpha = Math.min(0.2, 0.02 * Math.max(1, pt.value))
-        ctx.beginPath()
-        ctx.arc(cx, cy, r, 0, Math.PI * 2)
-        ctx.fillStyle = c
-        ctx.fill()
-        ctx.restore()
+      const { surface } = getCoordinateKdeSurface(sliceData, {
+        scope: activeScope,
+        adminLevel,
+        hasNumericVal,
+        palette,
+        customColors,
+        kdeKernel,
+        kdeBandwidthMode,
+        kdeBandwidthKm,
+        kdeScaleMode,
+        kdeWeighted,
+        kdeClipToScope,
+        kdeOpacity,
+        gridMaxDim: 220,
       })
-      sliceData.forEach(pt => {
-        if (hasNumericVal && pt.value <= 0) return
-        const [cx, cy] = project(pt.lat, pt.lng)
-        ctx.save()
-        ctx.beginPath()
-        ctx.arc(cx, cy, 3 * scale, 0, Math.PI * 2)
-        ctx.fillStyle = '#ffffff'
-        ctx.globalAlpha = 0.9
-        ctx.fill()
-        ctx.strokeStyle = '#e2e8f0'
-        ctx.lineWidth = Math.max(0.8, 1 * scale)
-        ctx.stroke()
-        ctx.restore()
-      })
+      if (surface && surface.canvas) {
+        const [south, west] = surface.bounds[0]
+        const [north, east] = surface.bounds[1]
+        const tl = project(north, west)
+        const br = project(south, east)
+        const dw = br[0] - tl[0]
+        const dh = br[1] - tl[1]
+        if (dw > 0 && dh > 0) {
+          ctx.drawImage(surface.canvas, tl[0], tl[1], dw, dh)
+        }
+      }
+      if (kdeShowPoints) {
+        const dotR = Math.max(2.5, Math.min(8, pointSize * 0.55)) * scale
+        const dotStroke = getContrastingStroke(kdePointColor)
+        sliceData.forEach(pt => {
+          if (hasNumericVal && pt.value <= 0) return
+          const [cx, cy] = project(pt.lat, pt.lng)
+          ctx.save()
+          ctx.beginPath()
+          ctx.arc(cx, cy, dotR, 0, Math.PI * 2)
+          ctx.fillStyle = kdePointColor
+          ctx.globalAlpha = 0.92
+          ctx.fill()
+          ctx.strokeStyle = dotStroke
+          ctx.lineWidth = Math.max(0.8, 1.25 * scale)
+          ctx.stroke()
+          ctx.restore()
+        })
+      }
     } else {
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0 && !pt.color) return
         const [cx, cy] = project(pt.lat, pt.lng)
         const shape = resolvePtShape(pt)
-        const color = resolvePtColor(pt, '#3b82f6')
+        const color = resolvePtColor(pt, basePointColor)
         const baseR = Math.max(4, pointSize - 1)
         const radius = (pointStyle === 'proportional' && hasNumericVal
           ? Math.min(65, Math.max(baseR, baseR + Math.sqrt(Math.max(0, pt.value)) * 2.5))
@@ -395,14 +482,15 @@ export function renderMapFrameToCanvas(
     }
   }
 
-  // 4. Admin Borders
+  // 4. Admin Borders (exact shared styles from borderLayer.ts)
   if (showBorders) {
+    const widgetShowBaseMap = options.widgetId
+      ? ((widgetConfigs[options.widgetId] as MapWidgetConfig | undefined)?.showBaseMap ?? showBaseMap)
+      : showBaseMap
     const isWhiteBg =
       (showBoundaries && showZeroAreas) ||
-      (!options.transparent && showBaseMap && baseMapStyle === 'street')
-    const provColor = isWhiteBg ? '#0f172a' : '#ffffff'
-    const distColor = isWhiteBg ? '#334155' : '#cbd5e1'
-    const subColor = isWhiteBg ? '#64748b' : '#94a3b8'
+      (!options.transparent && widgetShowBaseMap && baseMapStyle === 'street') ||
+      (!options.transparent && !widgetShowBaseMap && options.bgColor.toLowerCase() === '#ffffff')
 
     const drawBorderLevel = (lvl: 'province' | 'district' | 'subdistrict', stroke: string, width: number, alpha: number) => {
       const feats = registry.getFeatures(lvl)
@@ -418,22 +506,19 @@ export function renderMapFrameToCanvas(
           ? (!filters.scopePCodes || filters.scopePCodes.has(pCode))
           : isInScope(pCode, aCode, filters, tCode)
         if (!ok) return
-        traceGeoRings(ctx, f.geometry, project)
-        ctx.stroke()
+        if (HAS_PATH2D) {
+          ctx.stroke(getFeaturePath2D(f, cameraKey, project))
+        } else {
+          traceGeoRings(ctx, f.geometry, project)
+          ctx.stroke()
+        }
       })
       ctx.restore()
     }
 
-    if (adminLevel === 'subdistrict') {
-      drawBorderLevel('subdistrict', subColor, 0.5, 0.75)
-      drawBorderLevel('district', distColor, 1.2, 0.85)
-      drawBorderLevel('province', provColor, 2.0, 1.0)
-    } else if (adminLevel === 'district') {
-      drawBorderLevel('district', distColor, 0.8, 0.75)
-      drawBorderLevel('province', provColor, 1.8, 1.0)
-    } else {
-      drawBorderLevel('province', provColor, 1.5, 0.85)
-    }
+    getBorderLevelStyles(adminLevel, isWhiteBg).forEach(spec => {
+      drawBorderLevel(spec.level, spec.color, spec.weight, spec.opacity)
+    })
   }
 
   // 5. Multi-Level Area Labels & Callouts (Admin & Coordinate Points)
@@ -441,7 +526,9 @@ export function renderMapFrameToCanvas(
     const effectiveLevels = getEffectiveLabelLevels(mapLabelLevels, mapLabelNameLevel, adminLevel)
     const isMulti = geoMode !== 'coordinate' && effectiveLevels.length > 1
     const deepest = effectiveLevels[effectiveLevels.length - 1]
-    const mapWidget = canvasWidgets.find(w => w.type === 'map')
+    const mapWidget = options.widgetId
+      ? canvasWidgets.find(w => w.id === options.widgetId)
+      : canvasWidgets.find(w => w.type === 'map')
     const mapCfg = mapWidget ? (widgetConfigs[mapWidget.id] as MapWidgetConfig | undefined) : undefined
     const showCalloutLines = mapCfg?.showLabelCallouts ?? true
 
@@ -474,7 +561,12 @@ export function renderMapFrameToCanvas(
       text: string
       val: number
       latLng: [number, number]
+      cx: number
+      cy: number
       isUpper: boolean
+      pCode?: string
+      aCode?: string
+      tCode?: string
     }
     const upperItems: LabelDrawItem[] = []
     let deepestItems: LabelDrawItem[] = []
@@ -494,30 +586,52 @@ export function renderMapFrameToCanvas(
     }
 
     if (geoMode === 'coordinate') {
+      const coordCustomMap = new Map<string, string>()
+      if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0 && dataKeys.lat && dataKeys.lng) {
+        const activeKeysSet = useSelection
+          ? selectedPeriods
+          : isCumulative
+            ? new Set(periods.slice(safeStartIdx, stepIdx + 1).map(p => p.key))
+            : new Set([period.key])
+        for (let rIdx = 0; rIdx < rawRows.length; rIdx++) {
+          const row = rawRows[rIdx]
+          if (dataKeys.date) {
+            const k = parseToKey(row[dataKeys.date], groupingMode)
+            if (!activeKeysSet.has(k)) continue
+          }
+          const rLat = parseFloat(String(row[dataKeys.lat] ?? '').trim())
+          const rLng = parseFloat(String(row[dataKeys.lng] ?? '').trim())
+          if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) continue
+          const valStr = String(row[mapLabelColumn] ?? '').trim()
+          if (!valStr) continue
+          const rColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''
+          const baseKey = `${rLat.toFixed(5)},${rLng.toFixed(5)}`
+          if (rColor) coordCustomMap.set(`${baseKey}|${rColor}`, valStr)
+          if (!coordCustomMap.has(baseKey)) coordCustomMap.set(baseKey, valStr)
+        }
+      }
+
       activePointsSlice.forEach((pt) => {
         if (pt.value <= 0 && !pt.color) return
         const id = pt.color
           ? `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}_${pt.color}`
           : `point_${pt.lat.toFixed(5)}_${pt.lng.toFixed(5)}`
         let customVal = ''
-        if (mapLabelSource === 'custom-column' && mapLabelColumn && rawRows.length > 0) {
-          const matchedRow = rawRows.find(row => {
-            const rowLat = parseFloat(String(row[dataKeys.lat] || '').trim())
-            const rowLng = parseFloat(String(row[dataKeys.lng] || '').trim())
-            return !isNaN(rowLat) && !isNaN(rowLng) &&
-              Math.abs(rowLat - pt.lat) < 1e-5 &&
-              Math.abs(rowLng - pt.lng) < 1e-5
-          })
-          if (matchedRow) customVal = String(matchedRow[mapLabelColumn] || '')
+        if (mapLabelSource === 'custom-column' && mapLabelColumn) {
+          const baseKey = `${pt.lat.toFixed(5)},${pt.lng.toFixed(5)}`
+          customVal = (pt.color ? coordCustomMap.get(`${baseKey}|${pt.color}`) : undefined) ?? coordCustomMap.get(baseKey) ?? ''
         }
         const ptName = pt.label || (language === 'th' ? 'จุดพิกัด' : 'Point')
         const text = formatText(ptName, pt.value, false, customVal)
         if (!text) return
+        const [cx, cy] = project(pt.lat, pt.lng)
         deepestItems.push({
           id,
           text,
           val: pt.value,
           latLng: [pt.lat, pt.lng],
+          cx,
+          cy,
           isUpper: false,
         })
       })
@@ -526,104 +640,146 @@ export function renderMapFrameToCanvas(
         const isUpper = isMulti && lvl !== deepest
         if (lvl === 'region') {
           const provFeatures = registry.getFeatures('province')
-          HEALTH_ZONES.forEach(zone => {
+          ZONE_PROVINCE_SETS.forEach(({ zone, provinces: zoneProvs }) => {
             const matched = provFeatures.filter(f => {
               const keys = getLocKeys(f.properties, 'province')
               if (filters.scopePCodes && !filters.scopePCodes.has(keys.pCode)) return false
               const canonicalProv = PROVINCE_CODE_MAP[keys.pCode] || String(f.properties.P_Name_T ?? '')
-              return zone.provinces.includes(cleanName(canonicalProv))
+              return zoneProvs.has(cleanName(canonicalProv))
             })
-          if (matched.length === 0) return
-          let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity, zVal = 0
-          matched.forEach(f => {
-            const c = getCentroid(f)
-            if (c) {
-              if (c[0] < minLat) minLat = c[0]
-              if (c[0] > maxLat) maxLat = c[0]
-              if (c[1] < minLng) minLng = c[1]
-              if (c[1] > maxLng) maxLng = c[1]
+            if (matched.length === 0) return
+            let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity, zVal = 0
+            matched.forEach(f => {
+              const c = getCentroid(f)
+              if (c) {
+                if (c[0] < minLat) minLat = c[0]
+                if (c[0] > maxLat) maxLat = c[0]
+                if (c[1] < minLng) minLng = c[1]
+                if (c[1] > maxLng) maxLng = c[1]
+              }
+              const keys = getLocKeys(f.properties, 'province')
+              zVal += lookupSliceValue(periodSlice, 'province', keys.pCode, '', '')
+            })
+            const latLng: [number, number] = isFinite(minLat)
+              ? [(minLat + maxLat) / 2, (minLng + maxLng) / 2]
+              : [(zone.bounds[0][0] + zone.bounds[1][0]) / 2, (zone.bounds[0][1] + zone.bounds[1][1]) / 2]
+            const nm = language === 'en' ? `Region ${zone.id}` : showLocationPrefix ? zone.label : `เขต ${zone.id}`
+            const [cx, cy] = project(latLng[0], latLng[1])
+            const item: LabelDrawItem = {
+              id: `region:${zone.id}`,
+              text: formatText(nm, zVal, isUpper, ''),
+              val: zVal,
+              latLng,
+              cx,
+              cy,
+              isUpper,
             }
-            const keys = getLocKeys(f.properties, 'province')
-            zVal += lookupSliceValue(periodSlice, 'province', keys.pCode, '', '')
+            if (isUpper) upperItems.push(item)
+            else deepestItems.push(item)
           })
-          const latLng: [number, number] = isFinite(minLat)
-            ? [(minLat + maxLat) / 2, (minLng + maxLng) / 2]
-            : [(zone.bounds[0][0] + zone.bounds[1][0]) / 2, (zone.bounds[0][1] + zone.bounds[1][1]) / 2]
-          const nm = language === 'en' ? `Region ${zone.id}` : showLocationPrefix ? zone.label : `เขต ${zone.id}`
-          const item: LabelDrawItem = {
-            id: `region:${zone.id}`,
-            text: formatText(nm, zVal, isUpper, ''),
-            val: zVal,
-            latLng,
-            isUpper,
-          }
-          if (isUpper) upperItems.push(item)
-          else deepestItems.push(item)
-        })
-        return
-      }
+          return
+        }
 
-      registry.getFeatures(lvl).forEach((f: GeoFeature) => {
-        const { p, a, t, pCode, aCode, tCode } = getLocKeys(f.properties, lvl)
-        if (!inLvlScope(lvl, pCode, aCode, tCode)) return
-        const code = lvl === 'province' ? pCode : lvl === 'district' ? aCode : tCode
-        let disp = lvl === 'province' ? p : lvl === 'district' ? a : t
-        const resolved = locationResolver.getByCode(code)
-        if (resolved) {
-          if (language === 'en') {
-            disp = (lvl === 'province' ? resolved.pNameEn : lvl === 'district' ? resolved.aNameEn : resolved.tNameEn) || disp
-          } else {
-            disp = (lvl === 'province' ? resolved.pName : lvl === 'district' ? resolved.aName : resolved.tName) || disp
+        registry.getFeatures(lvl).forEach((f: GeoFeature) => {
+          const { p, a, t, pCode, aCode, tCode } = getLocKeys(f.properties, lvl)
+          if (!inLvlScope(lvl, pCode, aCode, tCode)) return
+          const code = lvl === 'province' ? pCode : lvl === 'district' ? aCode : tCode
+          let disp = lvl === 'province' ? p : lvl === 'district' ? a : t
+          const resolved = locationResolver.getByCode(code)
+          if (resolved) {
+            if (language === 'en') {
+              disp = (lvl === 'province' ? resolved.pNameEn : lvl === 'district' ? resolved.aNameEn : resolved.tNameEn) || disp
+            } else {
+              disp = (lvl === 'province' ? resolved.pName : lvl === 'district' ? resolved.aName : resolved.tName) || disp
+            }
           }
-        }
-        if (language !== 'en' && !showLocationPrefix) disp = stripThaiPrefix(disp, lvl)
-        const c = getCentroid(f)
-        if (!c) return
-        const val = lookupSliceValue(periodSlice, lvl, pCode, aCode, tCode)
-        const item: LabelDrawItem = {
-          id: code,
-          text: formatText(disp, val, isUpper, isUpper ? '' : (customByCode.get(code) || '')),
-          val,
-          latLng: c,
-          isUpper,
-        }
+          if (language !== 'en' && !showLocationPrefix) disp = stripThaiPrefix(disp, lvl)
+          const c = getCentroid(f)
+          if (!c) return
+          const val = lookupSliceValue(periodSlice, lvl, pCode, aCode, tCode)
+          const [cx, cy] = project(c[0], c[1])
+          const item: LabelDrawItem = {
+            id: code,
+            text: formatText(disp, val, isUpper, isUpper ? '' : (customByCode.get(code) || '')),
+            val,
+            latLng: c,
+            cx,
+            cy,
+            isUpper,
+            pCode,
+            aCode,
+            tCode,
+          }
           if (isUpper) upperItems.push(item)
           else deepestItems.push(item)
         })
       })
     }
 
-    if (mapLabelLimit === 'top-5') {
-      deepestItems.sort((a, b) => b.val - a.val)
-      deepestItems = deepestItems.slice(0, 5)
-    } else if (mapLabelLimit === 'top-10') {
-      deepestItems.sort((a, b) => b.val - a.val)
-      deepestItems = deepestItems.slice(0, 10)
-    } else if (mapLabelLimit === 'top-20') {
-      deepestItems.sort((a, b) => b.val - a.val)
-      deepestItems = deepestItems.slice(0, 20)
-    } else if (mapLabelLimit === 'threshold') {
-      deepestItems = deepestItems.filter(it => it.val >= mapLabelThreshold)
-    }
+    deepestItems = applyLabelLimitFilter(deepestItems, {
+      limit: mapLabelLimit,
+      threshold: mapLabelThreshold,
+      scope: activeScope,
+      geoMode,
+      perArea: mapLabelTopPerArea,
+    })
 
     const drawList = [...deepestItems, ...upperItems]
+    const primaryMapId = canvasWidgets.find(w => w.type === 'map')?.id
+    const isPrimaryCanvasMap = !options.widgetId || options.widgetId === primaryMapId
+    const getCanvasCallout = (itemId: string) =>
+      (options.widgetId ? labelCallouts[`${options.widgetId}::${itemId}`] : undefined) ??
+      (isPrimaryCanvasMap ? labelCallouts[itemId] : undefined)
+
+    const collisionMap = resolveLabelCollisions(
+      drawList.map(item => {
+        const callout = getCanvasCallout(item.id)
+        const st = { ...globalLabelStyle, ...(callout?.style ?? {}) }
+        const baseFont = st.fontSize || 10
+        const fontPx = (isMulti ? (item.isUpper ? Math.round(baseFont * 1.25) : Math.max(8, Math.round(baseFont * 0.95))) : baseFont) * scale
+        ctx.save()
+        ctx.font = `700 ${fontPx}px 'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif`
+        const measuredW = ctx.measureText(item.text).width + 16 * scale
+        ctx.restore()
+        return {
+          id: item.id,
+          cx: item.cx,
+          cy: item.cy,
+          width: Math.max(24 * scale, measuredW),
+          height: Math.max(14 * scale, fontPx * 1.35 + 10 * scale),
+          manualDx: (callout?.dx ?? 0) * scaleX,
+          manualDy: (callout?.dy ?? 0) * scaleY,
+          isUpper: item.isUpper,
+          val: item.val,
+        }
+      }),
+      {
+        enabled: mapLabelAvoidOverlap,
+        containerWidth: targetWidth,
+        containerHeight: targetHeight,
+        scale,
+      }
+    )
 
     // Pass 1: Draw all leader lines & target anchor markers before label text
     drawList.forEach(item => {
-      const callout = labelCallouts[item.id]
-      const dx = (callout?.dx ?? 0) * scaleX
-      const dy = (callout?.dy ?? 0) * scaleY
-      if (!showCalloutLines || (dx === 0 && dy === 0)) return
-      const [cx, cy] = project(item.latLng[0], item.latLng[1])
+      const callout = getCanvasCallout(item.id)
+      const col = collisionMap.get(item.id)
+      const dx = col?.dx ?? (callout?.dx ?? 0) * scaleX
+      const dy = col?.dy ?? (callout?.dy ?? 0) * scaleY
+      const hasManualMove = (callout?.dx ?? 0) !== 0 || (callout?.dy ?? 0) !== 0
+      if (!showCalloutLines || (dx === 0 && dy === 0) || (!hasManualMove && !col?.showAutoLeader)) return
+      const { cx, cy } = item
       const st = { ...globalLabelStyle, ...(callout?.style ?? {}) }
       const lineColor = st.lineColor || '#f1f5f9'
 
       ctx.save()
+      ctx.globalAlpha = hasManualMove ? 1 : 0.75
       ctx.beginPath()
       ctx.moveTo(cx, cy)
       ctx.lineTo(cx + dx, cy + dy)
       ctx.strokeStyle = lineColor
-      ctx.lineWidth = (st.lineWidth || 1.5) * scale
+      ctx.lineWidth = hasManualMove ? (st.lineWidth || 1.5) * scale : Math.max(0.8 * scale, (st.lineWidth || 1.5) * 0.75 * scale)
       if (st.lineStyle === 'dashed') ctx.setLineDash([4 * scale, 3 * scale])
       else if (st.lineStyle === 'dotted') ctx.setLineDash([1.5 * scale, 2 * scale])
       ctx.stroke()
@@ -653,10 +809,11 @@ export function renderMapFrameToCanvas(
 
     // Pass 2: Draw all label text on top of leader lines
     drawList.forEach(item => {
-      const callout = labelCallouts[item.id]
-      const dx = (callout?.dx ?? 0) * scaleX
-      const dy = (callout?.dy ?? 0) * scaleY
-      const [cx, cy] = project(item.latLng[0], item.latLng[1])
+      const callout = getCanvasCallout(item.id)
+      const col = collisionMap.get(item.id)
+      const dx = col?.dx ?? (callout?.dx ?? 0) * scaleX
+      const dy = col?.dy ?? (callout?.dy ?? 0) * scaleY
+      const { cx, cy } = item
       const st = { ...globalLabelStyle, ...(callout?.style ?? {}) }
 
       const baseFont = st.fontSize || 10

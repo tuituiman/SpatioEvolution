@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { useAppStore } from '../store/useAppStore'
+import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
 import { useTranslation } from '../hooks/useTranslation'
 import { WidgetInspectorPanel } from '../components/inspector/WidgetInspectorPanel'
 import { exportMapAsImage, exportOnlyMapAsImage, exportTimelineAsVideo, type VideoFormat, type VideoResolution } from '../core/mapExporter'
@@ -10,7 +10,6 @@ import {
   Video as VideoIcon,
   Download,
   Loader2,
-  ArrowLeft,
   CheckCircle2,
   Settings,
   X,
@@ -23,7 +22,6 @@ export function ExportStudio() {
     isWidgetInspectorOpen,
     setIsWidgetInspectorOpen,
     showBaseMap,
-    setShowBaseMap,
     canvasSettings,
     setCanvasSettings,
     periods,
@@ -31,23 +29,28 @@ export function ExportStudio() {
     selectedWidgetId,
     loadCanvasTemplate,
     mapReady,
-    currentStep,
     adminLevel,
-  } = useAppStore(useShallow(s => ({
-    isWidgetInspectorOpen: s.isWidgetInspectorOpen,
-    setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
-    showBaseMap: s.showBaseMap,
-    setShowBaseMap: s.setShowBaseMap,
-    canvasSettings: s.canvasSettings,
-    setCanvasSettings: s.setCanvasSettings,
-    periods: s.periods,
-    notify: s.notify,
-    selectedWidgetId: s.selectedWidgetId,
-    loadCanvasTemplate: s.loadCanvasTemplate,
-    mapReady: s.mapReady,
-    currentStep: s.currentStep,
-    adminLevel: s.adminLevel,
-  })))
+    primaryMapShowBaseMap,
+  } = useAppStore(useShallow(s => {
+    const primaryMapId = s.canvasWidgets.find(w => w.type === 'map')?.id
+    const primaryShow = primaryMapId
+      ? (s.widgetConfigs[primaryMapId] as MapWidgetConfig | undefined)?.showBaseMap
+      : undefined
+    return {
+      isWidgetInspectorOpen: s.isWidgetInspectorOpen,
+      setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
+      showBaseMap: s.showBaseMap,
+      canvasSettings: s.canvasSettings,
+      setCanvasSettings: s.setCanvasSettings,
+      periods: s.periods,
+      notify: s.notify,
+      selectedWidgetId: s.selectedWidgetId,
+      loadCanvasTemplate: s.loadCanvasTemplate,
+      mapReady: s.mapReady,
+      adminLevel: s.adminLevel,
+      primaryMapShowBaseMap: primaryShow,
+    }
+  }))
   const { t, language } = useTranslation()
   const isTh = language === 'th'
 
@@ -70,9 +73,7 @@ export function ExportStudio() {
   const [isRecordingVideo, setIsRecordingVideo] = useState(false)
   const [videoProgress, setVideoProgress] = useState<{ current: number; total: number; phase: 'capture' | 'record' } | null>(null)
   const [videoExportSuccess, setVideoExportSuccess] = useState(false)
-  const [lastSavedFormat, setLastSavedFormat] = useState<string>('')
   const videoAbortRef = useRef<AbortController | null>(null)
-  const prevShowBaseMapRef = useRef<boolean | null>(null)
 
   useEffect(() => {
     return () => {
@@ -91,19 +92,26 @@ export function ExportStudio() {
     setEndStepIndex(periods.length > 0 ? periods.length - 1 : 0)
   }, [periods])
 
-  // Map visibility effect
+  // Map visibility effect (respect per-map primary override + transparent canvas mode)
   useEffect(() => {
     if (mapReady) {
-      updateBaseMapVisibility(showBaseMap)
+      const effectiveShow = !canvasSettings.transparentBg && (primaryMapShowBaseMap ?? showBaseMap)
+      updateBaseMapVisibility(effectiveShow)
     }
-  }, [mapReady, showBaseMap])
+  }, [mapReady, showBaseMap, primaryMapShowBaseMap, canvasSettings.transparentBg])
 
   // Sync videoTransparent default when canvas transparent mode toggles
   useEffect(() => {
     const isTrans = Boolean(canvasSettings.transparentBg)
     setVideoTransparent(isTrans)
     if (isTrans) {
-      setVideoFormat(prev => (prev === 'mp4' ? 'gif' : prev))
+      setVideoFormat(prev => {
+        const nextFmt = prev === 'mp4' ? 'gif' : prev
+        if (nextFmt === 'gif') {
+          setVideoResolution(res => (res === '2k' || res === '4k' ? '720p' : res))
+        }
+        return nextFmt
+      })
     }
   }, [canvasSettings.transparentBg])
 
@@ -129,7 +137,8 @@ export function ExportStudio() {
     setIsExportingImage(true)
     setImageExportSuccess(false)
     try {
-      const activePeriod = periods.length > 0 ? periods[currentStep] : null
+      const step = useAppStore.getState().currentStep
+      const activePeriod = periods.length > 0 ? periods[step] : null
       const dataUrl = await exportMapAsImage('spatio-capture-area', imgScale, Boolean(canvasSettings.transparentBg))
 
       const link = document.createElement('a')
@@ -152,7 +161,8 @@ export function ExportStudio() {
     setIsExportingTransparent(true)
     setTransparentExportSuccess(false)
     try {
-      const activePeriod = periods.length > 0 ? periods[currentStep] : null
+      const step = useAppStore.getState().currentStep
+      const activePeriod = periods.length > 0 ? periods[step] : null
       const dataUrl = await exportOnlyMapAsImage(imgScale)
 
       const link = document.createElement('a')
@@ -248,7 +258,6 @@ export function ExportStudio() {
 
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
 
-      setLastSavedFormat(filenameExtension.toUpperCase())
       setVideoExportSuccess(true)
       notify('success', isTh ? `ดาวน์โหลดวิดีโอสำเร็จ (${filenameExtension.toUpperCase()})` : `Video downloaded (${filenameExtension.toUpperCase()})`)
     } catch (err: any) {
@@ -264,12 +273,6 @@ export function ExportStudio() {
       }
       setIsRecordingVideo(false)
       setVideoProgress(null)
-    }
-  }
-
-  const goBackToMap = () => {
-    if ((window as any).setActivePage) {
-      (window as any).setActivePage('explorer')
     }
   }
 
@@ -439,7 +442,7 @@ export function ExportStudio() {
                     disabled={isRecordingVideo}
                     className="bg-slate-800 border border-slate-700 text-slate-200 rounded px-2 py-1.5 text-sm"
                   >
-                    <option value="original">Original</option>
+                    <option value="original">{isTh ? 'ขนาดต้นฉบับ (Original)' : 'Original'}</option>
                     <option value="720p">720p HD</option>
                     <option value="1080p">1080p Full HD</option>
                     <option value="2k" disabled={videoFormat === 'gif'}>2K QHD</option>
@@ -524,19 +527,9 @@ export function ExportStudio() {
                           if (fmt.id === 'mp4') {
                             setVideoTransparent(false)
                             setCanvasSettings({ transparentBg: false })
-                            if (prevShowBaseMapRef.current !== null) {
-                              setShowBaseMap(prevShowBaseMapRef.current)
-                              updateBaseMapVisibility(prevShowBaseMapRef.current)
-                              prevShowBaseMapRef.current = null
-                            }
                           } else {
-                            if (prevShowBaseMapRef.current === null) {
-                              prevShowBaseMapRef.current = showBaseMap
-                            }
                             setVideoTransparent(true)
                             setCanvasSettings({ transparentBg: true })
-                            setShowBaseMap(false)
-                            updateBaseMapVisibility(false)
                             if (fmt.id === 'gif' && (videoResolution === '2k' || videoResolution === '4k')) {
                               setVideoResolution('720p')
                             }
@@ -592,20 +585,11 @@ export function ExportStudio() {
                         setVideoTransparent(checked)
                         setCanvasSettings({ transparentBg: checked })
                         if (checked) {
-                          if (prevShowBaseMapRef.current === null) {
-                            prevShowBaseMapRef.current = showBaseMap
-                          }
-                          setShowBaseMap(false)
-                          updateBaseMapVisibility(false)
                           const nextFmt = videoFormat === 'mp4' ? 'gif' : videoFormat
                           if (videoFormat === 'mp4') setVideoFormat('gif')
                           if (nextFmt === 'gif' && (videoResolution === '2k' || videoResolution === '4k')) {
                             setVideoResolution('720p')
                           }
-                        } else if (prevShowBaseMapRef.current !== null) {
-                          setShowBaseMap(prevShowBaseMapRef.current)
-                          updateBaseMapVisibility(prevShowBaseMapRef.current)
-                          prevShowBaseMapRef.current = null
                         }
                       }}
                       className="accent-teal-500 w-4 h-4 cursor-pointer"
@@ -655,7 +639,7 @@ export function ExportStudio() {
                     <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-indigo-500 transition-all duration-300"
-                        style={{ width: `${(videoProgress.current / videoProgress.total) * 100}%` }}
+                        style={{ width: `${videoProgress.total > 0 ? (videoProgress.current / videoProgress.total) * 100 : 0}%` }}
                       />
                     </div>
                   </div>

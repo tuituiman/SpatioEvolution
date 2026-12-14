@@ -58,23 +58,29 @@ export function normalizeTransparentGifPalette(
 export function quantizeTransparentGifFrame(
   rgba: Uint8Array,
   width: number,
-  height: number
+  height: number,
+  scratchOpaque?: Uint8Array,
+  scratchIndex?: Uint8Array
 ): { palette: number[][]; index: Uint8Array; hasTransparency: boolean; transparentIndex: number } {
   const totalPixels = width * height
   let opaqueCount = 0
   for (let p = 0; p < totalPixels; p++) {
     if (rgba[p * 4 + 3] > 127) opaqueCount++
   }
+  const index = scratchIndex && scratchIndex.length === totalPixels ? scratchIndex : new Uint8Array(totalPixels)
   if (opaqueCount === 0) {
+    index.fill(0)
     return {
       palette: [[0, 0, 0], [0, 0, 0]],
-      index: new Uint8Array(totalPixels),
+      index,
       hasTransparency: true,
       transparentIndex: 0,
     }
   }
 
-  const opaqueRgba = new Uint8Array(opaqueCount * 4)
+  const opaqueLen = opaqueCount * 4
+  const opaqueBuf = scratchOpaque && scratchOpaque.length >= opaqueLen ? scratchOpaque : new Uint8Array(opaqueLen)
+  const opaqueRgba = opaqueBuf.length === opaqueLen ? opaqueBuf : opaqueBuf.subarray(0, opaqueLen)
   let oi = 0
   for (let p = 0; p < totalPixels; p++) {
     const src = p * 4
@@ -90,7 +96,6 @@ export function quantizeTransparentGifFrame(
   const opaquePalette = quantize(opaqueRgba, 255, { format: 'rgb565' }) as number[][]
   const opaqueIdx = applyPalette(opaqueRgba, opaquePalette, 'rgb565')
   const palette: number[][] = [[0, 0, 0], ...opaquePalette]
-  const index = new Uint8Array(totalPixels)
 
   let op = 0
   for (let p = 0; p < totalPixels; p++) {
@@ -117,6 +122,9 @@ export function createGifEncoder(
 ): StreamingEncoder {
   const gif = GIFEncoder()
   const { canvas: scratch, ctx } = createScratchCanvas(width, height)
+  const totalPixels = width * height
+  let scratchOpaque: Uint8Array | null = transparent ? new Uint8Array(totalPixels * 4) : null
+  let scratchIndex: Uint8Array | null = transparent ? new Uint8Array(totalPixels) : null
   let frameCount = 0
   let aborted = false
 
@@ -129,7 +137,13 @@ export function createGifEncoder(
       const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 
       if (transparent) {
-        const { palette, index, hasTransparency, transparentIndex } = quantizeTransparentGifFrame(rgba, width, height)
+        const { palette, index, hasTransparency, transparentIndex } = quantizeTransparentGifFrame(
+          rgba,
+          width,
+          height,
+          scratchOpaque ?? undefined,
+          scratchIndex ?? undefined
+        )
         gif.writeFrame(index, width, height, {
           palette,
           delay: Math.max(20, Math.round(durationMs)),
@@ -160,19 +174,22 @@ export function createGifEncoder(
 
     async finish(): Promise<{ blob: Blob; filenameExtension: VideoFormat }> {
       gif.finish()
-      const raw = gif.bytes()
-      const bytes = new Uint8Array(raw.length)
-      bytes.set(raw)
+      const view = typeof gif.bytesView === 'function' ? gif.bytesView() : gif.bytes()
+      const blob = new Blob([view as Uint8Array<ArrayBuffer>], { type: 'image/gif' })
+      scratchOpaque = null
+      scratchIndex = null
       scratch.width = 0
       scratch.height = 0
       return {
-        blob: new Blob([bytes], { type: 'image/gif' }),
+        blob,
         filenameExtension: 'gif',
       }
     },
 
     abort(): void {
       aborted = true
+      scratchOpaque = null
+      scratchIndex = null
       scratch.width = 0
       scratch.height = 0
     },
@@ -356,7 +373,15 @@ export function createMediaRecorderEncoder(
   const recorderOptions: MediaRecorderOptions = mimeType
     ? { mimeType, videoBitsPerSecond }
     : { videoBitsPerSecond }
-  const recorder = new MediaRecorder(stream, recorderOptions)
+  let recorder: MediaRecorder
+  try {
+    recorder = new MediaRecorder(stream, recorderOptions)
+  } catch (err) {
+    stream.getTracks().forEach(t => t.stop())
+    canvas.width = 0
+    canvas.height = 0
+    throw err
+  }
 
   recorder.ondataavailable = (event) => {
     if (event.data.size > 0) recordedChunks.push(event.data)
@@ -431,32 +456,31 @@ export function createMediaRecorderEncoder(
     },
 
     async finish(): Promise<{ blob: Blob; filenameExtension: VideoFormat }> {
-      if (recorderError) throw recorderError
-      if (!started || stopped || recorder.state === 'inactive') {
+      try {
+        if (recorderError) throw recorderError
+        if (!started || stopped || recorder.state === 'inactive') {
+          if (stopped) return await recordPromise
+          const isMp4 = filenameExtension === 'mp4'
+          return {
+            blob: new Blob(recordedChunks, { type: isMp4 ? 'video/mp4' : 'video/webm' }),
+            filenameExtension,
+          }
+        }
+        if (recorder.state === 'paused') {
+          try {
+            recorder.resume()
+          } catch { /* ignore */ }
+        }
+        await sleepCancellable(100)
+        if (!stopped && (recorder.state as string) !== 'inactive') {
+          recorder.stop()
+        }
+        return await recordPromise
+      } finally {
         stream.getTracks().forEach(t => t.stop())
         canvas.width = 0
         canvas.height = 0
-        if (stopped) return await recordPromise
-        const isMp4 = filenameExtension === 'mp4'
-        return {
-          blob: new Blob(recordedChunks, { type: isMp4 ? 'video/mp4' : 'video/webm' }),
-          filenameExtension,
-        }
       }
-      if (recorder.state === 'paused') {
-        try {
-          recorder.resume()
-        } catch { /* ignore */ }
-      }
-      await sleepCancellable(100)
-      if (!stopped && (recorder.state as string) !== 'inactive') {
-        recorder.stop()
-      }
-      const res = await recordPromise
-      stream.getTracks().forEach(t => t.stop())
-      canvas.width = 0
-      canvas.height = 0
-      return res
     },
 
     abort(): void {

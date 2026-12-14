@@ -14,8 +14,8 @@ export function calculateArrayStats(values: number[]): Omit<StatsRecord, 'maxAre
     return { min: 0, max: 0, mean: 0, median: 0, p25: 0, p75: 0 }
   }
 
-  // เรียงลำดับเพื่อหา Median / Quantiles
-  const sorted = [...finite].sort((a, b) => a - b)
+  // เรียงลำดับเพื่อหา Median / Quantiles (finite is already a new array from filter)
+  const sorted = finite.sort((a, b) => a - b)
   const sum = sorted.reduce((a, b) => a + b, 0)
   const mean = sum / sorted.length
 
@@ -48,7 +48,7 @@ export function calculateGlobalBreaks(allValues: number[]): number[] {
   if (allValues.length === 0) return [1, 5, 10, 50, 100]
 
   // กรองค่า > 0 ที่เป็น finite และเรียงลำดับเพื่อหา Percentile
-  const sorted = [...allValues].filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b)
+  const sorted = allValues.filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b)
   if (sorted.length === 0) return [1, 5, 10, 50, 100]
 
   const len = sorted.length

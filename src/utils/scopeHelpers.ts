@@ -112,3 +112,111 @@ export function getNextScopeColor(existing: ScopeItem[]): string {
   const unused = AREA_COMPARE_PALETTE.find(c => !used.has(c))
   return unused || AREA_COMPARE_PALETTE[existing.length % AREA_COMPARE_PALETTE.length]
 }
+
+/** Resolve active ScopeItems + union Scope for an EpiChart widget across Export/Explorer modes */
+export function resolveChartAreas(opts: {
+  dataSourceMode?: 'auto-canvas' | 'linked-map' | 'custom-areas' | 'global'
+  linkedMapId?: string | null
+  customAreas?: ScopeItem[]
+  globalScope: Scope
+  canvasWidgets: Array<{ id: string; type: string }>
+  widgetConfigs: Record<string, unknown>
+  isExportPreview: boolean
+}): { areas: ScopeItem[]; combinedScope: Scope; autoMulti: boolean } {
+  const baseAreas = getActiveScopeItems(opts.globalScope)
+  if (!opts.isExportPreview) {
+    return { areas: baseAreas, combinedScope: opts.globalScope, autoMulti: false }
+  }
+
+  const mode = opts.dataSourceMode ?? 'auto-canvas'
+  if (mode === 'global') {
+    return { areas: baseAreas, combinedScope: opts.globalScope, autoMulti: false }
+  }
+
+  if (mode === 'linked-map') {
+    const linked = opts.canvasWidgets.find(w => w.type === 'map' && w.id === opts.linkedMapId)
+    if (linked) {
+      const cfg = opts.widgetConfigs[linked.id] as { customScope?: Scope | null } | undefined
+      const mapScope = cfg?.customScope ?? opts.globalScope
+      const items = getActiveScopeItems(mapScope)
+      return { areas: items, combinedScope: mapScope, autoMulti: items.length > 1 }
+    }
+    return { areas: baseAreas, combinedScope: opts.globalScope, autoMulti: false }
+  }
+
+  if (mode === 'custom-areas') {
+    const custom = opts.customAreas ?? []
+    if (custom.length > 0) {
+      return {
+        areas: custom,
+        combinedScope: {
+          region: 'all',
+          province: 'all',
+          district: 'all',
+          subdistrict: 'all',
+          areas: custom,
+        },
+        autoMulti: custom.length > 1,
+      }
+    }
+    return { areas: baseAreas, combinedScope: opts.globalScope, autoMulti: false }
+  }
+
+  // 'auto-canvas': gather scopes across all map widgets
+  const mapWidgets = opts.canvasWidgets.filter(w => w.type === 'map')
+  if (mapWidgets.length === 0) {
+    return { areas: baseAreas, combinedScope: opts.globalScope, autoMulti: false }
+  }
+  if (mapWidgets.length === 1) {
+    const cfg = opts.widgetConfigs[mapWidgets[0].id] as { customScope?: Scope | null } | undefined
+    const singleScope = cfg?.customScope ?? opts.globalScope
+    const items = getActiveScopeItems(singleScope)
+    return { areas: items, combinedScope: singleScope, autoMulti: false }
+  }
+
+  const seen = new Set<string>()
+  const merged: ScopeItem[] = []
+  let hasNationwide = false
+
+  const pushArea = (item: ScopeItem) => {
+    if (seen.has(item.id)) return
+    seen.add(item.id)
+    const usedColors = new Set(merged.map(m => m.color))
+    const color = !usedColors.has(item.color) ? item.color : getNextScopeColor(merged)
+    merged.push({ ...item, color })
+  }
+
+  mapWidgets.forEach(w => {
+    const cfg = opts.widgetConfigs[w.id] as { customScope?: Scope | null } | undefined
+    const wScope = cfg?.customScope ?? opts.globalScope
+    const items = getActiveScopeItems(wScope)
+    if (items.length > 0) {
+      items.forEach(pushArea)
+    } else {
+      hasNationwide = true
+      pushArea({
+        id: makeScopeItemId({
+          region: wScope.region,
+          province: wScope.province,
+          district: wScope.district,
+          subdistrict: wScope.subdistrict || 'all',
+        }),
+        region: wScope.region || 'all',
+        province: wScope.province || 'all',
+        district: wScope.district || 'all',
+        subdistrict: wScope.subdistrict || 'all',
+        color: getNextScopeColor(merged),
+      })
+    }
+  })
+
+  const combinedScope: Scope = hasNationwide || merged.length === 0
+    ? { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: [] }
+    : { region: 'all', province: 'all', district: 'all', subdistrict: 'all', areas: merged }
+
+  return {
+    areas: merged.length > 0 ? merged : baseAreas,
+    combinedScope,
+    autoMulti: merged.length > 1,
+  }
+}

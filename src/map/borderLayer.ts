@@ -14,6 +14,7 @@ let _districtBorder: L.GeoJSON | null = null
 let _subdistrictBorder: L.GeoJSON | null = null
 let _currentScopeProvinces: Set<string> | null = null
 let _currentScopeFilters: ScopeFilters | null = null
+let _lastEffectiveShowBaseMap: boolean | undefined = undefined
 
 /** Mount เส้นขอบจังหวัด อำเภอ ตำบล (เฉพาะระดับที่ใช้งานจริง เพื่อลด DOM/Canvas paths) */
 export function mountBorders(level: AppState['adminLevel'] = 'province'): void {
@@ -61,25 +62,56 @@ export function mountBorders(level: AppState['adminLevel'] = 'province'): void {
   }
 }
 
+export interface BorderLevelStyleSpec {
+  level: AppState['adminLevel']
+  color: string
+  weight: number
+  opacity: number
+}
+
+/** Shared bottom-to-top border stroke styles for main map, ExtraMapWidget, and canvas renderer */
+export function getBorderLevelStyles(
+  level: AppState['adminLevel'],
+  isWhiteBg: boolean
+): BorderLevelStyleSpec[] {
+  const provColor = isWhiteBg ? '#0f172a' : '#ffffff'
+  const distColor = isWhiteBg ? '#334155' : '#cbd5e1'
+  const subColor = isWhiteBg ? '#64748b' : '#94a3b8'
+
+  if (level === 'province') {
+    return [{ level: 'province', color: provColor, weight: 1.5, opacity: 0.85 }]
+  }
+  if (level === 'district') {
+    return [
+      { level: 'district', color: distColor, weight: 0.8, opacity: 0.75 },
+      { level: 'province', color: provColor, weight: 1.8, opacity: 1.0 },
+    ]
+  }
+  return [
+    { level: 'subdistrict', color: subColor, weight: 0.5, opacity: 0.75 },
+    { level: 'district', color: distColor, weight: 1.2, opacity: 0.85 },
+    { level: 'province', color: provColor, weight: 2.0, opacity: 1.0 },
+  ]
+}
+
 /** อัปเดตการแสดงผลตาม Admin Level (และรักษาสถานะ Scope) */
-export function updateBorderVisibility(level: AppState['adminLevel']): void {
+export function updateBorderVisibility(level: AppState['adminLevel'], effectiveShowBaseMap?: boolean): void {
+  if (effectiveShowBaseMap !== undefined) {
+    _lastEffectiveShowBaseMap = effectiveShowBaseMap
+  }
   mountBorders(level)
   if (!_provinceBorder) return
 
-  const baseMapStyle = useAppStore.getState().baseMapStyle
-  const showBaseMap = useAppStore.getState().showBaseMap
-  const showBoundaries = useAppStore.getState().showBoundaries
-  const showZeroAreas = useAppStore.getState().showZeroAreas
+  const store = useAppStore.getState()
+  const baseMapStyle = store.baseMapStyle
+  const showBaseMap = effectiveShowBaseMap ?? _lastEffectiveShowBaseMap ?? store.showBaseMap
+  const showBoundaries = store.showBoundaries
+  const showZeroAreas = store.showZeroAreas
 
   // "มีพื้นหลังขาว" ถ้า:
   // 1. เปิดระเบิดสีระบายขอบเขต (showBoundaries) และ เปิดระบายพื้นที่ว่างเป็นสีขาวทึบ (showZeroAreas)
   // 2. หรือเปิดแผนที่ฐานแบบสว่างปกติ (showBaseMap และ baseMapStyle เป็น street)
   const isWhiteBg = (showBoundaries && showZeroAreas) || (showBaseMap && baseMapStyle === 'street')
-
-  // กำหนดสีกรอบแผนที่แบบมีคอนทราสต์สูงตามธีมพื้นหลัง
-  const provColor = isWhiteBg ? '#0f172a' : '#ffffff' // จังหวัด: ดำเข้มชัดเจน / ขาวเด่นชัด
-  const distColor = isWhiteBg ? '#334155' : '#cbd5e1' // อำเภอ: Slate-700 / เทา Slate-300
-  const subColor = isWhiteBg ? '#64748b' : '#94a3b8'  // ตำบล: Slate-500 / เทา Slate-400
 
   const applyStyle = (layer: L.GeoJSON | null, style: { opacity: number; weight: number; color: string }, layerLevel: AppState['adminLevel']) => {
     if (!layer) return
@@ -101,10 +133,12 @@ export function updateBorderVisibility(level: AppState['adminLevel']): void {
         inScope = _currentScopeProvinces.has(p)
       }
 
-      if (!inScope) {
-        ; (l as L.Path).setStyle({ opacity: 0, weight: 0 })
-      } else {
-        ; (l as L.Path).setStyle(style)
+      const targetStyle = inScope ? style : { opacity: 0, weight: 0, color: style.color }
+      const styleKey = inScope ? `${style.opacity}_${style.weight}_${style.color}` : 'hidden'
+      const cached = l as L.Path & { _lastBorderStyleKey?: string }
+      if (cached._lastBorderStyleKey !== styleKey) {
+        cached.setStyle(targetStyle)
+        cached._lastBorderStyleKey = styleKey
       }
     })
   }
@@ -112,63 +146,64 @@ export function updateBorderVisibility(level: AppState['adminLevel']): void {
   const map = getMap()
   if (!map) return
 
-  if (level === 'province') {
-    // แสดงเฉพาะเส้นขอบจังหวัด
-    if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (_districtBorder && map.hasLayer(_districtBorder)) map.removeLayer(_districtBorder)
-    if (_subdistrictBorder && map.hasLayer(_subdistrictBorder)) map.removeLayer(_subdistrictBorder)
-
-    applyStyle(_provinceBorder, { opacity: 0.85, weight: 1.5, color: provColor }, 'province')
-  } else if (level === 'district') {
-    // แสดงขอบจังหวัด + ขอบอำเภอ
-    if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (_districtBorder && !map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
-    if (_subdistrictBorder && map.hasLayer(_subdistrictBorder)) map.removeLayer(_subdistrictBorder)
-
-    applyStyle(_provinceBorder, { opacity: 1.0, weight: 1.8, color: provColor }, 'province')
-    applyStyle(_districtBorder, { opacity: 0.75, weight: 0.8, color: distColor }, 'district')
-  } else {
-    // แสดงขอบจังหวัด + ขอบอำเภอ + ขอบตำบล
-    if (!map.hasLayer(_provinceBorder)) _provinceBorder.addTo(map)
-    if (_districtBorder && !map.hasLayer(_districtBorder)) _districtBorder.addTo(map)
-    if (_subdistrictBorder && !map.hasLayer(_subdistrictBorder)) _subdistrictBorder.addTo(map)
-
-    applyStyle(_provinceBorder, { opacity: 1.0, weight: 2.0, color: provColor }, 'province')
-    applyStyle(_districtBorder, { opacity: 0.85, weight: 1.2, color: distColor }, 'district')
-    applyStyle(_subdistrictBorder, { opacity: 0.75, weight: 0.5, color: subColor }, 'subdistrict')
+  const layerByLevel: Record<AppState['adminLevel'], L.GeoJSON | null> = {
+    province: _provinceBorder,
+    district: _districtBorder,
+    subdistrict: _subdistrictBorder,
   }
+  const activeSpecs = getBorderLevelStyles(level, isWhiteBg)
+  const activeSet = new Set(activeSpecs.map(s => s.level))
+
+  ;(['subdistrict', 'district', 'province'] as const).forEach(lvl => {
+    const lyr = layerByLevel[lvl]
+    if (!activeSet.has(lvl) && lyr && map.hasLayer(lyr)) {
+      map.removeLayer(lyr)
+    }
+  })
+
+  activeSpecs.forEach(spec => {
+    const lyr = layerByLevel[spec.level]
+    if (!lyr) return
+    if (!map.hasLayer(lyr)) lyr.addTo(map)
+    applyStyle(lyr, { opacity: spec.opacity, weight: spec.weight, color: spec.color }, spec.level)
+  })
 
   // ค้ำประกัน Z-Index ชั้นเส้นแบ่ง: ให้ระดับย่อยอยู่หลังสุด -> จังหวัดทับอยู่หน้าสุดเสมอ
   if (_subdistrictBorder && map.hasLayer(_subdistrictBorder)) {
-    try { _subdistrictBorder.bringToFront() } catch { }
+    try { _subdistrictBorder.bringToFront() } catch { /* ignore */ }
   }
   if (_districtBorder && map.hasLayer(_districtBorder)) {
-    try { _districtBorder.bringToFront() } catch { }
+    try { _districtBorder.bringToFront() } catch { /* ignore */ }
   }
   if (_provinceBorder && map.hasLayer(_provinceBorder)) {
-    try { _provinceBorder.bringToFront() } catch { }
+    try { _provinceBorder.bringToFront() } catch { /* ignore */ }
   }
 }
 
 export function destroyBorders(): void {
   const map = getMap()
   if (map) {
-    if (_provinceBorder) { try { map.removeLayer(_provinceBorder) } catch { } }
-    if (_districtBorder) { try { map.removeLayer(_districtBorder) } catch { } }
-    if (_subdistrictBorder) { try { map.removeLayer(_subdistrictBorder) } catch { } }
+    if (_provinceBorder) { try { map.removeLayer(_provinceBorder) } catch { /* ignore */ } }
+    if (_districtBorder) { try { map.removeLayer(_districtBorder) } catch { /* ignore */ } }
+    if (_subdistrictBorder) { try { map.removeLayer(_subdistrictBorder) } catch { /* ignore */ } }
   }
   _provinceBorder = null
   _districtBorder = null
   _subdistrictBorder = null
   _currentScopeProvinces = null
   _currentScopeFilters = null
+  _lastEffectiveShowBaseMap = undefined
 }
 
 /**
  * ซ่อนเส้น border ในพื้นที่นอก scope
  * scopeOrProvinces = null → แสดงทั้งหมดตามปกติ
  */
-export function applyBorderScope(scopeOrProvinces: ScopeFilters | Set<string> | null, level: AppState['adminLevel']): void {
+export function applyBorderScope(
+  scopeOrProvinces: ScopeFilters | Set<string> | null,
+  level: AppState['adminLevel'],
+  effectiveShowBaseMap?: boolean
+): void {
   if (scopeOrProvinces && typeof scopeOrProvinces === 'object' && 'rules' in scopeOrProvinces) {
     _currentScopeFilters = scopeOrProvinces
     _currentScopeProvinces = null
@@ -179,5 +214,5 @@ export function applyBorderScope(scopeOrProvinces: ScopeFilters | Set<string> | 
       : null
   }
   // สั่ง update ทันทีเพื่อให้ mask ทำงาน
-  updateBorderVisibility(level)
+  updateBorderVisibility(level, effectiveShowBaseMap)
 }

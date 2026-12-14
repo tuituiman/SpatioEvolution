@@ -1,4 +1,5 @@
-import React, { useRef, useEffect } from 'react'
+import React, { useRef, useEffect, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
 import { getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
@@ -11,7 +12,6 @@ import { useTranslation } from '../hooks/useTranslation'
 export function ExportOverlays() {
   const { language } = useTranslation()
   const isTh = language === 'th'
-  const store = useAppStore()
   const {
     exportTitle,
     exportSubtitle,
@@ -34,12 +34,61 @@ export function ExportOverlays() {
     widgetConfigs,
     geoMode,
     pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    scope,
     pointCategoryVisual,
     pointCategoryStyles,
     rawRows,
     dataKeys,
     ingestionMode,
-  } = store
+    globalBreaks,
+    breaksStart,
+    includeEpiCurve,
+    legendPosition,
+  } = useAppStore(useShallow(s => ({
+    exportTitle: s.exportTitle,
+    exportSubtitle: s.exportSubtitle,
+    watermarkPosition: s.watermarkPosition,
+    logoUrl: s.logoUrl,
+    logoPlacement: s.logoPlacement,
+    logoOpacity: s.logoOpacity,
+    annotations: s.annotations,
+    arrows: s.arrows,
+    periods: s.periods,
+    currentStep: s.currentStep,
+    adminLevel: s.adminLevel,
+    isCumulative: s.isCumulative,
+    palette: s.palette,
+    customColors: s.customColors,
+    colorMode: s.colorMode,
+    setAnnotations: s.setAnnotations,
+    setArrows: s.setArrows,
+    canvasWidgets: s.canvasWidgets,
+    widgetConfigs: s.widgetConfigs,
+    geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    pointColorStrategy: s.pointColorStrategy,
+    kdeKernel: s.kdeKernel,
+    kdeBandwidthMode: s.kdeBandwidthMode,
+    kdeBandwidthKm: s.kdeBandwidthKm,
+    kdeScaleMode: s.kdeScaleMode,
+    kdeWeighted: s.kdeWeighted,
+    scope: s.scope,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    ingestionMode: s.ingestionMode,
+    globalBreaks: s.globalBreaks,
+    breaksStart: s.breaksStart,
+    includeEpiCurve: s.includeEpiCurve,
+    legendPosition: s.legendPosition,
+  })))
 
   const dragCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => {
@@ -52,7 +101,7 @@ export function ExportOverlays() {
   const chartWidget = canvasWidgets.find(w => w.type === 'chart')
   const chartConfig = chartWidget ? (widgetConfigs[chartWidget.id] as ChartWidgetConfig | undefined) : undefined
 
-  const breaks = store.globalBreaks
+  const breaks = globalBreaks
   const activePeriod = periods.length > 0 ? periods[currentStep] : null
   const isCustomColor = colorMode === 'custom'
 
@@ -152,21 +201,53 @@ export function ExportOverlays() {
   }
 
   // Pre-calculate colors and bands for Legend
-  const bands = computeActiveLegendBands({
+  const bands = useMemo(() => computeActiveLegendBands({
     globalBreaks: breaks,
-    breaksStart: store.breaksStart,
+    breaksStart,
     palette,
     customColors,
     geoMode,
     colorMode,
-    pointStyle: store.pointStyle,
+    pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    scope,
+    adminLevel,
+    language,
     pointCategoryVisual,
     pointCategoryStyles,
     rawRows,
     dataKeys,
     periods,
     ingestionMode,
-  })
+  }), [
+    breaks,
+    breaksStart,
+    palette,
+    customColors,
+    geoMode,
+    colorMode,
+    pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    scope,
+    adminLevel,
+    language,
+    pointCategoryVisual,
+    pointCategoryStyles,
+    rawRows,
+    dataKeys,
+    periods,
+    ingestionMode,
+  ])
 
   return (
     <div className="absolute inset-0 z-[1100] pointer-events-none w-full h-full select-none">
@@ -187,7 +268,7 @@ export function ExportOverlays() {
       )}
 
       {/* 2. Custom Title Watermark Box */}
-      <div className={clsx('absolute spatio-glass p-3.5 flex gap-3.5 max-w-[360px] pointer-events-auto border border-blue-500/20 shadow-2xl z-[10] transition-all duration-300', getPositionClasses(watermarkPosition, store.includeEpiCurve))}>
+      <div className={clsx('absolute spatio-glass p-3.5 flex gap-3.5 max-w-[360px] pointer-events-auto border border-blue-500/20 shadow-2xl z-[10] transition-all duration-300', getPositionClasses(watermarkPosition, includeEpiCurve))}>
         {logoUrl && logoPlacement === 'watermark' && (
           <div className="w-12 h-12 rounded-lg bg-slate-950/45 p-1 flex items-center justify-center shrink-0 border border-slate-700/30">
             <img src={logoUrl} alt="Logo" className="w-full h-full object-contain" />
@@ -222,7 +303,7 @@ export function ExportOverlays() {
         const showCustom = isCustomColor && catEntries.length === 0
         if (!showNumeric && !showCustom && catEntries.length === 0) return null
         return (
-          <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-spatio-border shadow-xl z-[10] transition-all duration-300', getPositionClasses(store.legendPosition, store.includeEpiCurve))}>
+          <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-spatio-border shadow-xl z-[10] transition-all duration-300', getPositionClasses(legendPosition, includeEpiCurve))}>
             <span className="block text-[9px] font-bold text-spatio-muted uppercase tracking-wider mb-1.5 border-b border-spatio-border pb-1">
               {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
             </span>
@@ -398,7 +479,7 @@ export function ExportOverlays() {
       </svg>
 
       {/* 6. Epidemic Curve Chart Overlay inside Capture Area */}
-      {store.includeEpiCurve && (
+      {includeEpiCurve && (
         <div className="absolute bottom-4 left-4 right-4 z-[10] bg-[#0f172a]/90 backdrop-blur-md border border-slate-800 rounded-xl p-3 shadow-2xl pointer-events-auto animate-fade-in">
           <EpiChart isExportPreview={true} config={chartConfig} />
         </div>

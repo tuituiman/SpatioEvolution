@@ -1,5 +1,4 @@
-import L from 'leaflet'
-import { getLocKeys as getLocKeysRaw, isAreaInScope, makeTooltip as makeTooltipRaw } from '../data/aggregator'
+import { getLocKeys as getLocKeysRaw, makeTooltip as makeTooltipRaw } from '../data/aggregator'
 import { cleanName, PROVINCE_CODE_MAP } from '../data/thaiNormalizer'
 import { getProvincesInZone } from '../data/healthZones'
 import type { AppState } from '../store/useAppStore'
@@ -37,7 +36,11 @@ export function makeTooltip(p: string, a: string, t: string, val: number, level:
   return makeTooltipRaw(p, a, t, val, level, hideValue)
 }
 
-/** หาจุดกึ่งกลางของพื้นที่ (พร้อมระบบ Cache) */
+const PROVINCE_NAME_TO_CODE = new Map<string, string>(
+  Object.entries(PROVINCE_CODE_MAP).map(([code, name]) => [cleanName(name), code])
+)
+
+/** หาจุดกึ่งกลางของพื้นที่ (พร้อมระบบ Cache - ไม่สร้าง Leaflet layers ชั่วคราว) */
 export function getCentroid(feature: any): [number, number] | null {
   if (!feature) return null
   const props = feature.properties || {}
@@ -48,16 +51,43 @@ export function getCentroid(feature: any): [number, number] | null {
     }
   }
 
-  try {
-    const layer = L.geoJSON(feature)
-    const bounds = layer.getBounds()
-    if (!bounds.isValid()) return null
-    const center = bounds.getCenter()
-    if (isNaN(center.lat) || isNaN(center.lng)) return null
-    const result = [center.lat, center.lng] as [number, number]
+  const geom = feature.geometry as { type?: string; coordinates?: unknown } | undefined
+  if (!geom || !Array.isArray(geom.coordinates)) return null
+
+  let minLat = Infinity
+  let maxLat = -Infinity
+  let minLng = Infinity
+  let maxLng = -Infinity
+
+  const scanRings = (rings: number[][][]) => {
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const lng = ring[i][0]
+        const lat = ring[i][1]
+        if (lat < minLat) minLat = lat
+        if (lat > maxLat) maxLat = lat
+        if (lng < minLng) minLng = lng
+        if (lng > maxLng) maxLng = lng
+      }
+    }
+  }
+
+  if (geom.type === 'Polygon') {
+    scanRings(geom.coordinates as number[][][])
+  } else if (geom.type === 'MultiPolygon') {
+    for (const poly of geom.coordinates as number[][][][]) {
+      scanRings(poly)
+    }
+  } else {
+    return null
+  }
+
+  if (!isFinite(minLat) || !isFinite(minLng)) return null
+  const result: [number, number] = [(minLat + maxLat) / 2, (minLng + maxLng) / 2]
+  if (feature.properties) {
     props._spatioCentroid = result
-    return result
-  } catch { return null }
+  }
+  return result
 }
 
 /** แปลงค่า Scope จาก Store ให้เป็น "บาร์โค้ด" (Codes) ที่ใช้งานได้จริง รองรับหลายพื้นที่ข้ามระดับ */
@@ -66,12 +96,6 @@ export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
   if (items.length === 0) {
     return { rules: null, scopePCodes: null, scopeACode: null, scopeTCode: null }
   }
-
-  // สร้างดัชนีระบุรหัสจังหวัดแบบ Static เพื่อความเสถียร 100% ป้องกันจังหวัดหายหาก Resolver ยังโหลดไม่เสร็จ!
-  const nameToCode = new Map<string, string>()
-  Object.entries(PROVINCE_CODE_MAP).forEach(([code, name]) => {
-    nameToCode.set(cleanName(name), code)
-  })
 
   const rules: CompiledScopeRule[] = []
   const unionPCodes = new Set<string>()
@@ -82,7 +106,7 @@ export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
     }
     if (item.province !== 'all') {
       const cleanedProv = cleanName(item.province)
-      const pCode = nameToCode.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
+      const pCode = PROVINCE_NAME_TO_CODE.get(cleanedProv) || locationResolver.resolve(item.province, '', '')?.pCode
       if (!pCode) continue
 
       let aCode: string | null = null
@@ -103,7 +127,7 @@ export function getScopeFilters(scope: AppState['scope']): ScopeFilters {
       const provinceNames = getProvincesInZone(Number(item.region))
       const codes = provinceNames.map(n => {
         const cleaned = cleanName(n)
-        return nameToCode.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
+        return PROVINCE_NAME_TO_CODE.get(cleaned) || locationResolver.resolve(n, '', '')?.pCode
       }).filter(Boolean) as string[]
       if (codes.length === 0) continue
       codes.forEach(c => unionPCodes.add(c))

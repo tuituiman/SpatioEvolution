@@ -1,6 +1,7 @@
 import { domToPng, domToCanvas } from 'modern-screenshot'
-import { useAppStore } from '../store/useAppStore'
+import { useAppStore, type MapWidgetConfig } from '../store/useAppStore'
 import { updateBaseMapVisibility } from '../map/mapController'
+import { getExportMap } from '../map/exportMapRegistry'
 import { renderMapFrameToCanvas } from './canvasMapRenderer'
 import {
   createGifEncoder,
@@ -22,8 +23,10 @@ function makeExportFilter(hideBasePane: boolean) {
     // Ignore elements with no-export class
     if (el.classList.contains('no-export')) return false
 
-    // Ignore base tile pane when base map is hidden or exporting transparent output
-    if (hideBasePane && el.classList.contains('leaflet-basePane-pane')) return false
+    // Ignore base tile pane when globally hidden or inside a per-map wrapper with base map disabled
+    if ((el.classList.contains('leaflet-base-pane') || el.classList.contains('leaflet-basePane-pane')) && (hideBasePane || Boolean(el.closest('.export-hide-base-pane')))) {
+      return false
+    }
 
     // Ignore buttons
     if (el.tagName?.toUpperCase() === 'BUTTON') return false
@@ -103,9 +106,13 @@ function beginCaptureSession(
   extraElements: Array<HTMLElement | null>,
   transparent: boolean
 ): () => void {
+  const extraMapEls = Array.from(document.querySelectorAll('[id^="spatio-map-"]')).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement
+  )
   const targets = Array.from(
     new Set([
       ...extraElements,
+      ...extraMapEls,
       document.getElementById('spatio-capture-area'),
       document.getElementById('spatio-map-export-wrapper'),
       document.getElementById('spatio-map'),
@@ -141,7 +148,17 @@ function beginCaptureSession(
       if (transparent && !hadTrans[idx]) el.classList.remove('export-transparent-bg')
     })
     if (transparent) {
-      updateBaseMapVisibility(useAppStore.getState().showBaseMap)
+      const s = useAppStore.getState()
+      const mapWidgets = s.canvasWidgets.filter(w => w.type === 'map')
+      const primaryId = mapWidgets[0]?.id
+      const primaryShow = primaryId
+        ? ((s.widgetConfigs[primaryId] as MapWidgetConfig | undefined)?.showBaseMap ?? s.showBaseMap)
+        : s.showBaseMap
+      const isExportCanvasActive = Boolean(document.getElementById('spatio-capture-area'))
+      const restoreVisible = isExportCanvasActive
+        ? (!s.canvasSettings.transparentBg && primaryShow)
+        : s.showBaseMap
+      updateBaseMapVisibility(restoreVisible)
     }
   }
 }
@@ -174,6 +191,15 @@ export async function exportMapAsImage(
     await waitForFonts()
     await waitForDomPaint()
 
+    const hasAnyVisibleBaseMap = !transparent && (() => {
+      const mapWidgets = store.canvasWidgets.filter(w => w.type === 'map')
+      if (mapWidgets.length === 0) return store.showBaseMap
+      return mapWidgets.some(w => {
+        const cfg = store.widgetConfigs[w.id] as MapWidgetConfig | undefined
+        return cfg?.showBaseMap ?? store.showBaseMap
+      })
+    })()
+
     const bgColor = transparent
       ? 'transparent'
       : store.canvasSettings.theme === 'light'
@@ -183,7 +209,7 @@ export async function exportMapAsImage(
     const dataUrl = await domToPng(element, {
       scale: scale,
       backgroundColor: bgColor,
-      filter: makeExportFilter(!store.showBaseMap || transparent),
+      filter: makeExportFilter(!hasAnyVisibleBaseMap),
       style: {
         fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
       },
@@ -198,13 +224,37 @@ export async function exportMapAsImage(
   }
 }
 
+function resolveActiveMapExportTarget() {
+  const s = useAppStore.getState()
+  const mapWidgets = s.canvasWidgets.filter(w => w.type === 'map')
+  const primaryId = mapWidgets[0]?.id
+  const selectedMap = s.selectedWidgetId ? mapWidgets.find(w => w.id === s.selectedWidgetId) : undefined
+  const active = selectedMap ?? mapWidgets[0]
+  if (!active) {
+    return {
+      widgetId: undefined,
+      elementId: 'spatio-map-export-wrapper',
+      mapInstance: getExportMap(undefined),
+      scopeOverride: undefined,
+    }
+  }
+  const isPrimary = active.id === primaryId
+  const cfg = s.widgetConfigs[active.id] as MapWidgetConfig | undefined
+  return {
+    widgetId: active.id,
+    elementId: isPrimary ? 'spatio-map-export-wrapper' : `spatio-map-export-wrapper-${active.id}`,
+    mapInstance: getExportMap(active.id),
+    scopeOverride: cfg?.customScope ?? undefined,
+  }
+}
+
 /**
  * ดึงเฉพาะรูปแผนที่พร้อมป้ายกำกับ โดยไม่เอาพื้นหลัง (โปร่งใส)
  */
 export async function exportOnlyMapAsImage(scale: number = 2): Promise<string> {
-  const mapElementId = 'spatio-map-export-wrapper'
-  const element = document.getElementById(mapElementId)
-  if (!element) throw new Error(`Map wrapper element #${mapElementId} not found`)
+  const { elementId } = resolveActiveMapExportTarget()
+  const element = document.getElementById(elementId)
+  if (!element) throw new Error(`Map wrapper element #${elementId} not found`)
 
   const store = useAppStore.getState()
   const originalSelectedWidgetId = store.selectedWidgetId
@@ -301,7 +351,12 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
   const targetFormat: VideoFormat = format ?? (transparent ? 'gif' : 'mp4')
   const effectiveTransparent = targetFormat === 'mp4' ? false : transparent
 
-  const targetElementId = mapOnly ? 'spatio-map-export-wrapper' : mapElementId
+  if (signal?.aborted) {
+    throw new DOMException('Video export aborted', 'AbortError')
+  }
+
+  const activeMapTarget = mapOnly ? resolveActiveMapExportTarget() : null
+  const targetElementId = activeMapTarget ? activeMapTarget.elementId : mapElementId
   const element = document.getElementById(targetElementId)
   if (!element) throw new Error(`Map element #${targetElementId} not found`)
 
@@ -400,7 +455,20 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
       encoder = createMediaRecorderEncoder(targetWidth, targetHeight, fps, effectiveTransparent, (t) => selectVideoMimeType(t, 'webm'))
     }
 
-    const usePureCanvas = mapOnly && (!store.showBaseMap || effectiveTransparent)
+    const activeMapShowBaseMap = activeMapTarget?.widgetId
+      ? ((store.widgetConfigs[activeMapTarget.widgetId] as MapWidgetConfig | undefined)?.showBaseMap ?? store.showBaseMap)
+      : store.showBaseMap
+    const anyMapShowsBaseMap = mapOnly
+      ? activeMapShowBaseMap
+      : (() => {
+          const mapWidgets = store.canvasWidgets.filter(w => w.type === 'map')
+          if (mapWidgets.length === 0) return store.showBaseMap
+          return mapWidgets.some(w => {
+            const cfg = store.widgetConfigs[w.id] as MapWidgetConfig | undefined
+            return cfg?.showBaseMap ?? store.showBaseMap
+          })
+        })()
+    const usePureCanvas = mapOnly && (!activeMapShowBaseMap || effectiveTransparent)
     let vectorCtx: CanvasRenderingContext2D | null = null
     if (usePureCanvas) {
       vectorCanvas = document.createElement('canvas')
@@ -423,48 +491,53 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
       let frameCanvas: HTMLCanvasElement | null = null
       let renderedPure = false
 
-      if (usePureCanvas && vectorCanvas && vectorCtx) {
-        renderedPure = renderMapFrameToCanvas(vectorCtx, targetWidth, targetHeight, i, {
-          transparent: effectiveTransparent,
-          bgColor,
-          startIdx,
-        })
-        if (renderedPure) {
-          frameCanvas = vectorCanvas
+      try {
+        if (usePureCanvas && vectorCanvas && vectorCtx) {
+          renderedPure = renderMapFrameToCanvas(vectorCtx, targetWidth, targetHeight, i, {
+            transparent: effectiveTransparent,
+            bgColor,
+            startIdx,
+            mapInstance: activeMapTarget?.mapInstance,
+            scopeOverride: activeMapTarget?.scopeOverride,
+            widgetId: activeMapTarget?.widgetId,
+          })
+          if (renderedPure) {
+            frameCanvas = vectorCanvas
+          }
         }
-      }
 
-      if (!frameCanvas) {
-        store.setCurrentStep(i)
-        await waitForDomPaint()
+        if (!frameCanvas) {
+          store.setCurrentStep(i)
+          await waitForDomPaint()
+          if (signal?.aborted) {
+            encoder.abort()
+            throw new DOMException('Video export aborted', 'AbortError')
+          }
+          frameCanvas = await domToCanvas(element, {
+            scale,
+            backgroundColor: bgColor,
+            filter: makeExportFilter(effectiveTransparent || !anyMapShowsBaseMap),
+            style: {
+              fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
+            },
+          })
+          if (signal?.aborted) {
+            encoder.abort()
+            throw new DOMException('Video export aborted', 'AbortError')
+          }
+        }
+
+        await encoder.addFrame(frameCanvas, frameDurationMs)
+
         if (signal?.aborted) {
           encoder.abort()
           throw new DOMException('Video export aborted', 'AbortError')
         }
-        frameCanvas = await domToCanvas(element, {
-          scale,
-          backgroundColor: bgColor,
-          filter: makeExportFilter(!store.showBaseMap || effectiveTransparent),
-          style: {
-            fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
-          },
-        })
-        if (signal?.aborted) {
-          encoder.abort()
-          throw new DOMException('Video export aborted', 'AbortError')
+      } finally {
+        if (frameCanvas && !renderedPure && frameCanvas !== vectorCanvas) {
+          frameCanvas.width = 0
+          frameCanvas.height = 0
         }
-      }
-
-      await encoder.addFrame(frameCanvas, frameDurationMs)
-
-      if (signal?.aborted) {
-        encoder.abort()
-        throw new DOMException('Video export aborted', 'AbortError')
-      }
-
-      if (!renderedPure && frameCanvas !== vectorCanvas) {
-        frameCanvas.width = 0
-        frameCanvas.height = 0
       }
     }
 

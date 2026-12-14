@@ -23,7 +23,14 @@ export interface GeoJSON {
 // ──────────────────────────────────────────
 function extractCode(props: Record<string, unknown>, level: AdminLevel): string {
   if (level === 'subdistrict') {
-    const digits = String(props.Admin_code ?? props.T_code ?? '').replace(/\D/g, '')
+    const digits = String(props.Admin_code ?? props.T_code_full ?? props.T_code ?? '').replace(/\D/g, '')
+    if (digits.length > 0 && digits.length <= 2) {
+      const pDigits = String(props.P_code ?? '').replace(/\D/g, '')
+      const aDigits = String(props.A_code ?? '').replace(/\D/g, '')
+      const p = pDigits ? pDigits.padStart(2, '0') : ''
+      const a = aDigits ? aDigits.padStart(2, '0') : ''
+      if (p && a) return p + a + digits.padStart(2, '0')
+    }
     return digits ? digits.padStart(6, '0') : ''
   }
   if (level === 'district') {
@@ -99,6 +106,9 @@ export class SpatialRegistry {
     const levelNameMap = this._nameIdxByLevel.get(level)!
     levelNameMap.clear()
 
+    const seenEnP = new Set<string>()
+    const seenEnA = new Set<string>()
+
     geoData.features.forEach(f => {
       // Repair encoding first
       f.properties = repairGeoJSONProperties(f.properties)
@@ -113,7 +123,7 @@ export class SpatialRegistry {
 
       features.push(f)
 
-      // Register English names dynamically
+      // Register English names dynamically (dedup province/district calls across 7,408 subdistricts)
       if (code) {
         if (level === 'province' && f.properties.P_Name_E) {
           const nameEn = cleanEnglishName(String(f.properties.P_Name_E), 'P')
@@ -121,13 +131,19 @@ export class SpatialRegistry {
         } else if (level === 'subdistrict') {
           if (f.properties.P_Name_E) {
             const pCode = code.substring(0, 2)
-            const pNameEn = cleanEnglishName(String(f.properties.P_Name_E), 'P')
-            locationResolver.addEnglishName(pCode, pNameEn)
+            if (!seenEnP.has(pCode)) {
+              seenEnP.add(pCode)
+              const pNameEn = cleanEnglishName(String(f.properties.P_Name_E), 'P')
+              locationResolver.addEnglishName(pCode, pNameEn)
+            }
           }
           if (f.properties.A_Name_E) {
             const aCode = code.substring(0, 4)
-            const aNameEn = cleanEnglishName(String(f.properties.A_Name_E), 'A')
-            locationResolver.addEnglishName(aCode, aNameEn)
+            if (!seenEnA.has(aCode)) {
+              seenEnA.add(aCode)
+              const aNameEn = cleanEnglishName(String(f.properties.A_Name_E), 'A')
+              locationResolver.addEnglishName(aCode, aNameEn)
+            }
           }
           if (f.properties.T_Name_E) {
             const tNameEn = cleanEnglishName(String(f.properties.T_Name_E), 'T')

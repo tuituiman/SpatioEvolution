@@ -1,7 +1,10 @@
 import React, { useState, useMemo } from 'react'
 import { ChevronRight, ChevronDown } from 'lucide-react'
-import { useAppStore } from '../../store/useAppStore'
-import type { LegendWidgetConfig } from '../../store/useAppStore'
+import { useShallow } from 'zustand/react/shallow'
+import { useAppStore, MAX_EXPORT_LEGENDS } from '../../store/useAppStore'
+import type { LegendWidgetConfig, MapWidgetConfig } from '../../store/useAppStore'
+import { formatScopeItemLabel, getActiveScopeItems } from '../../utils/scopeHelpers'
+import { resolveLegendWidgetBreaks } from '../../utils/exportScaleEngine'
 import { computeActiveLegendBands } from '../../utils/legendHelpers'
 import { useTranslation } from '../../hooks/useTranslation'
 
@@ -61,26 +64,142 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
     customColors,
     geoMode,
     pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
     pointCategoryVisual,
     pointCategoryStyles,
     rawRows,
     dataKeys,
     periods,
     ingestionMode,
-  } = useAppStore()
+    canvasWidgets,
+    canvasSettings,
+    setCanvasSettings,
+    scope,
+    dictionary,
+    adminLevel,
+    isCumulative,
+    selectedPeriods,
+    timelineStartKey,
+    timelineEndKey,
+    scaleStatsToRange,
+    groupingMode,
+    numClasses,
+    isBreaksCustomized,
+    recalculateBreaksFromExportMaps,
+    generatePerMapLegends,
+  } = useAppStore(useShallow(s => ({
+    widgetConfigs: s.widgetConfigs,
+    setWidgetConfig: s.setWidgetConfig,
+    globalBreaks: s.globalBreaks,
+    breaksStart: s.breaksStart,
+    colorMode: s.colorMode,
+    palette: s.palette,
+    customColors: s.customColors,
+    geoMode: s.geoMode,
+    pointStyle: s.pointStyle,
+    pointColorStrategy: s.pointColorStrategy,
+    kdeKernel: s.kdeKernel,
+    kdeBandwidthMode: s.kdeBandwidthMode,
+    kdeBandwidthKm: s.kdeBandwidthKm,
+    kdeScaleMode: s.kdeScaleMode,
+    kdeWeighted: s.kdeWeighted,
+    pointCategoryVisual: s.pointCategoryVisual,
+    pointCategoryStyles: s.pointCategoryStyles,
+    rawRows: s.rawRows,
+    dataKeys: s.dataKeys,
+    periods: s.periods,
+    ingestionMode: s.ingestionMode,
+    canvasWidgets: s.canvasWidgets,
+    canvasSettings: s.canvasSettings,
+    setCanvasSettings: s.setCanvasSettings,
+    scope: s.scope,
+    dictionary: s.dictionary,
+    adminLevel: s.adminLevel,
+    isCumulative: s.isCumulative,
+    selectedPeriods: s.selectedPeriods,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    scaleStatsToRange: s.scaleStatsToRange,
+    groupingMode: s.groupingMode,
+    numClasses: s.numClasses,
+    isBreaksCustomized: s.isBreaksCustomized,
+    recalculateBreaksFromExportMaps: s.recalculateBreaksFromExportMaps,
+    generatePerMapLegends: s.generatePerMapLegends,
+  })))
   const config = (widgetConfigs[widgetId] ?? {}) as LegendWidgetConfig
   const setC = (patch: Partial<LegendWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
+  const mapWidgets = canvasWidgets.filter(w => w.type === 'map')
+  const colorScaleMode = canvasSettings.colorScaleMode ?? 'shared-canvas'
+
+  const formatMapScopeLabel = (mapId: string, idx: number) => {
+    const cfg = widgetConfigs[mapId] as MapWidgetConfig | undefined
+    const mScope = cfg?.customScope ?? scope
+    const items = getActiveScopeItems(mScope)
+    const areaText =
+      items.length > 0
+        ? items.map(it => formatScopeItemLabel(it, language)).join(', ')
+        : isTh ? 'ทั่วประเทศ' : 'Nationwide'
+    return `${isTh ? 'แผนที่' : 'Map'} #${idx + 1} (${areaText})`
+  }
+
+  const legendInfo = useMemo(
+    () =>
+      resolveLegendWidgetBreaks(
+        {
+          canvasSettings: { colorScaleMode },
+          canvasWidgets,
+          widgetConfigs,
+          scope,
+          dictionary,
+          rawRows,
+          periods,
+          adminLevel,
+          geoMode,
+          isCumulative,
+          selectedPeriods,
+          timelineStartKey,
+          timelineEndKey,
+          numClasses,
+          scaleStatsToRange,
+          dataKeys,
+          groupingMode,
+          globalBreaks,
+          isBreaksCustomized,
+        },
+        widgetId
+      ),
+    [
+      widgetId, colorScaleMode, canvasWidgets, widgetConfigs, scope, dictionary,
+      rawRows, periods, adminLevel, geoMode, isCumulative, selectedPeriods,
+      timelineStartKey, timelineEndKey, numClasses, scaleStatsToRange,
+      dataKeys, groupingMode, globalBreaks, isBreaksCustomized,
+    ]
+  )
 
   const defaultBands = useMemo(
     () =>
       computeActiveLegendBands({
-        globalBreaks,
+        globalBreaks: legendInfo.breaks,
         breaksStart,
         palette,
         customColors,
         geoMode,
         colorMode,
         pointStyle,
+        pointColorStrategy,
+        kdeKernel,
+        kdeBandwidthMode,
+        kdeBandwidthKm,
+        kdeScaleMode,
+        kdeWeighted,
+        scope: legendInfo.scopes[0] ?? scope,
+        adminLevel,
+        language,
         pointCategoryVisual,
         pointCategoryStyles,
         rawRows,
@@ -88,7 +207,17 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
         periods,
         ingestionMode,
       }),
-    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
+    [
+      legendInfo.breaks, legendInfo.scopes, breaksStart, palette, customColors, geoMode, colorMode,
+      pointStyle, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
+      kdeScaleMode, kdeWeighted, scope, adminLevel, language,
+      pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys,
+      periods, ingestionMode,
+    ]
+  )
+
+  const hasCustomLabelOverrides = Boolean(
+    config.customLabels && Object.values(config.customLabels).some(v => v && v.trim() !== '')
   )
 
   const defaultLabels = useMemo(() => {
@@ -152,6 +281,111 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
 
   return (
     <div className="space-y-4 text-xs">
+      {/* 0. Color Scale Mode & Per-Map Legend Binding */}
+      {mapWidgets.length > 0 && (
+        <div className="bg-indigo-950/30 border border-indigo-800/50 rounded-xl p-3 space-y-2.5">
+          <div className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider">
+            {isTh ? '🎨 โหมดสเกลสี & แหล่งข้อมูล' : '🎨 Scale Mode & Binding'}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCanvasSettings({ colorScaleMode: 'shared-canvas' })}
+              className={`py-1.5 px-2 rounded text-[9.5px] font-bold transition-all cursor-pointer ${
+                colorScaleMode === 'shared-canvas'
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+              }`}
+            >
+              {isTh ? 'สเกลกลางร่วมทุกแผนที่' : 'Shared Canvas Scale'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCanvasSettings({ colorScaleMode: 'per-map' })}
+              className={`py-1.5 px-2 rounded text-[9.5px] font-bold transition-all cursor-pointer ${
+                colorScaleMode === 'per-map'
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+              }`}
+            >
+              {isTh ? 'แยกสเกลต่อแผนที่' : 'Per-Map Scale'}
+            </button>
+          </div>
+
+          {colorScaleMode === 'shared-canvas' ? (
+            <div className="space-y-2">
+              <div className="text-[9px] text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-2 py-1.5 leading-relaxed">
+                {isBreaksCustomized
+                  ? (isTh
+                      ? 'กำลังใช้ช่วงสีที่กำหนดเองจาก Sidebar (ทุกแผนที่ใช้ช่วงเดียวกัน)'
+                      : 'Using manual breaks from Sidebar (shared across all maps)')
+                  : (isTh
+                      ? `คำนวณอัตโนมัติรวมจาก ${mapWidgets.length} แผนที่: ${mapWidgets.map((mw, idx) => formatMapScopeLabel(mw.id, idx)).join(', ')}`
+                      : `Auto-computed across ${mapWidgets.length} map(s): ${mapWidgets.map((mw, idx) => formatMapScopeLabel(mw.id, idx)).join(', ')}`)}
+              </div>
+              {isBreaksCustomized && (
+                <button
+                  type="button"
+                  onClick={recalculateBreaksFromExportMaps}
+                  disabled={periods.length === 0}
+                  className="w-full py-1.5 px-2 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 disabled:opacity-40 border border-indigo-500/60 text-indigo-200 text-[10px] font-bold cursor-pointer transition-colors"
+                >
+                  {isTh ? `ปลดล็อกเป็น Auto รวม ${mapWidgets.length} แผนที่` : `Reset to Auto Union Scale (${mapWidgets.length} Maps)`}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="text-[10px] font-semibold text-slate-400 block">
+                  {isTh ? 'ผูก Legend กล่องนี้กับแผนที่' : 'Link This Legend to Map'}
+                </label>
+                <select
+                  value={legendInfo.linkedMapId ?? mapWidgets[0]?.id ?? ''}
+                  onChange={e => {
+                    const nextId = e.target.value || null
+                    const idx = mapWidgets.findIndex(w => w.id === nextId)
+                    const mCfg = nextId ? (widgetConfigs[nextId] as MapWidgetConfig | undefined) : undefined
+                    const mScope = mCfg?.customScope ?? scope
+                    const items = getActiveScopeItems(mScope)
+                    const autoTitle =
+                      items.length === 1
+                        ? formatScopeItemLabel(items[0], language)
+                        : idx >= 0
+                          ? (isTh ? `คำอธิบายสี #${idx + 1}` : `Legend #${idx + 1}`)
+                          : undefined
+                    setC({
+                      dataSourceMode: 'linked-map',
+                      linkedMapId: nextId,
+                      ...(autoTitle ? { customTitle: autoTitle } : {}),
+                    })
+                  }}
+                  className="w-full bg-slate-900 border border-slate-800 text-slate-200 rounded px-2 py-1.5 text-[10px] cursor-pointer focus:outline-none"
+                >
+                  {mapWidgets.map((mw, idx) => (
+                    <option key={mw.id} value={mw.id}>
+                      {formatMapScopeLabel(mw.id, idx)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mapWidgets.length > 1 && (
+                <button
+                  type="button"
+                  onClick={generatePerMapLegends}
+                  disabled={periods.length === 0}
+                  className="w-full py-1.5 px-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/50 text-emerald-200 text-[10px] font-bold cursor-pointer transition-colors"
+                >
+                  {isTh
+                    ? `✨ สร้าง Legend แยกครบทุกแผนที่ (${Math.min(mapWidgets.length, MAX_EXPORT_LEGENDS)} กล่อง)`
+                    : `✨ Generate ${Math.min(mapWidgets.length, MAX_EXPORT_LEGENDS)} Per-Map Legends`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 1. รูปแบบ Legend */}
       <CollapsibleSection title={isTh ? '1️⃣ รูปแบบ Legend' : '1️⃣ Legend Layout'} defaultOpen={true}>
         <div className="space-y-1">
@@ -240,7 +474,19 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
         </div>
 
         <hr className="border-slate-800" />
-        
+        {(hasCustomLabelOverrides || config.customBands) && (
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-amber-950/30 border border-amber-700/40 text-amber-200 text-[9px]">
+            <span>{isTh ? 'มีข้อความ/ช่วงสีที่แก้เอง (ไม่อัปเดตตัวเลขอัตโนมัติ)' : 'Custom labels/bands active'}</span>
+            <button
+              type="button"
+              onClick={() => setC({ customLabels: undefined, customBands: undefined })}
+              className="shrink-0 font-bold text-amber-300 hover:underline cursor-pointer"
+            >
+              {isTh ? 'ล้าง' : 'Reset'}
+            </button>
+          </div>
+        )}
+
         {config.customBands ? (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -294,7 +540,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <label className="text-[10px] font-semibold text-slate-400">
-                {colorMode === 'custom'
+                {defaultBands.length === 0 && colorMode === 'custom'
                   ? (isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors')
                   : (isTh ? 'ช่วงข้อมูลอัตโนมัติจากสถิติ' : 'Auto Statistical Ranges')}
               </label>
@@ -306,7 +552,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
               </button>
             </div>
 
-            {colorMode === 'custom' ? (
+            {defaultBands.length === 0 && colorMode === 'custom' ? (
               <p className="text-[9px] text-slate-500 italic bg-slate-900/25 p-2 rounded border border-slate-800/40">
                 {isTh
                   ? 'ขณะนี้แผนที่แสดงสีกำหนดเองจากคอลัมน์ของตารางข้อมูล หากต้องการจัดทำคำอธิบายสีเองสำหรับออกรายงาน ให้กดปุ่มด้านบนได้เลยครับ'

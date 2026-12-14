@@ -10,6 +10,7 @@ import {
   getSubdistrictsInDistrict,
 } from '../../data/healthZones'
 import { ensureGeoLevelLoaded } from '../../map/mapController'
+import { registry } from '../../data/registry'
 import { locationResolver } from '../../data/locationResolver'
 import { formatScopeItemLabel, makeScopeItemId } from '../../utils/scopeHelpers'
 
@@ -54,17 +55,25 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
     const maxHeight = Math.max(180, Math.min(420, openUp ? availAbove : availBelow))
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8))
     const top = openUp ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 12, rect.bottom + 6)
-    setPopoverPos({ top, left, openUp, maxHeight })
+    setPopoverPos(prev =>
+      prev.top === top && prev.left === left && prev.openUp === openUp && prev.maxHeight === maxHeight
+        ? prev
+        : { top, left, openUp, maxHeight }
+    )
   }, [])
 
   useLayoutEffect(() => {
     if (!isOpen) return
     updatePopoverPosition()
+    const onScroll = (e: Event) => {
+      if (portalRef.current && e.target instanceof Node && portalRef.current.contains(e.target)) return
+      updatePopoverPosition()
+    }
     window.addEventListener('resize', updatePopoverPosition)
-    window.addEventListener('scroll', updatePopoverPosition, true)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('resize', updatePopoverPosition)
-      window.removeEventListener('scroll', updatePopoverPosition, true)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [isOpen, updatePopoverPosition])
 
@@ -94,16 +103,19 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
   useEffect(() => {
     if (!isOpen && value.district === 'all' && value.subdistrict === 'all') return
     let cancelled = false
-    if (value.province !== 'all') {
-      ensureGeoLevelLoaded('district').then(() => {
+    const tasks: Promise<void>[] = []
+    if (value.province !== 'all' && registry.getFeatures('district').length === 0) {
+      tasks.push(ensureGeoLevelLoaded('district'))
+    }
+    if (value.province !== 'all' && value.district !== 'all' && registry.getFeatures('subdistrict').length === 0) {
+      tasks.push(ensureGeoLevelLoaded('subdistrict'))
+    }
+    if (tasks.length === 0) return
+    Promise.all(tasks)
+      .then(() => {
         if (!cancelled) setGeoTick(t => t + 1)
       })
-    }
-    if (value.province !== 'all' && value.district !== 'all') {
-      ensureGeoLevelLoaded('subdistrict').then(() => {
-        if (!cancelled) setGeoTick(t => t + 1)
-      })
-    }
+      .catch(err => console.warn('AreaPickerPopover geo load failed:', err))
     return () => { cancelled = true }
   }, [isOpen, value.province, value.district, value.subdistrict])
 
@@ -116,40 +128,42 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'))
   }, [value.region])
 
-  const getProvDisplay = useCallback((provTh: string) => {
-    if (isTh || !locationResolver.isReady()) return provTh
-    return locationResolver.resolve(provTh, '', '')?.pNameEn || provTh
-  }, [isTh])
-
-  const getDistDisplay = useCallback((distTh: string) => {
-    if (isTh || value.province === 'all' || !locationResolver.isReady()) return distTh
-    return locationResolver.resolve(value.province, distTh, '')?.aNameEn || distTh
-  }, [isTh, value.province])
-
-  const getSubDisplay = useCallback((subTh: string) => {
-    if (isTh || value.province === 'all' || value.district === 'all' || !locationResolver.isReady()) return subTh
-    return locationResolver.resolve(value.province, value.district, subTh)?.tNameEn || subTh
-  }, [isTh, value.province, value.district])
+  const provDisplayMap = useMemo(() => {
+    const map = new Map<string, string>()
+    const ready = !isTh && locationResolver.isReady()
+    allProvincesInRegion.forEach(p => {
+      map.set(p, ready ? (locationResolver.resolve(p, '', '')?.pNameEn || p) : p)
+    })
+    return map
+  }, [allProvincesInRegion, isTh])
 
   const filteredProvinces = useMemo(() => {
     const q = provQuery.trim().toLowerCase()
     if (!q) return allProvincesInRegion
     return allProvincesInRegion.filter(p =>
-      p.toLowerCase().includes(q) || getProvDisplay(p).toLowerCase().includes(q)
+      p.toLowerCase().includes(q) || (provDisplayMap.get(p) || p).toLowerCase().includes(q)
     )
-  }, [allProvincesInRegion, provQuery, getProvDisplay])
+  }, [allProvincesInRegion, provQuery, provDisplayMap])
 
-  const districts = useMemo(() => {
+  const distOptions = useMemo(() => {
     if (value.province === 'all') return []
-    return getDistrictsInProvince(value.province)
+    const ready = !isTh && locationResolver.isReady()
+    return getDistrictsInProvince(value.province).map(d => ({
+      value: d,
+      label: ready ? (locationResolver.resolve(value.province, d, '')?.aNameEn || d) : d,
+    }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value.province, geoTick])
+  }, [value.province, geoTick, isTh])
 
-  const subdistricts = useMemo(() => {
+  const subOptions = useMemo(() => {
     if (value.province === 'all' || value.district === 'all') return []
-    return getSubdistrictsInDistrict(value.province, value.district)
+    const ready = !isTh && locationResolver.isReady()
+    return getSubdistrictsInDistrict(value.province, value.district).map(t => ({
+      value: t,
+      label: ready ? (locationResolver.resolve(value.province, value.district, t)?.tNameEn || t) : t,
+    }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value.province, value.district, geoTick])
+  }, [value.province, value.district, geoTick, isTh])
 
   const emitScope = (partial: Omit<ScopeItem, 'id' | 'color'>) => {
     onChange({
@@ -288,7 +302,7 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
                     value.province === prov && 'bg-indigo-500/15 font-bold text-indigo-600 dark:text-indigo-400'
                   )}
                 >
-                  <span className="truncate">{getProvDisplay(prov)}</span>
+                  <span className="truncate">{provDisplayMap.get(prov) || prov}</span>
                   {value.province === prov && <Check size={11} />}
                 </button>
               ))}
@@ -312,8 +326,8 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
               className="w-full rounded-md px-2 py-1 bg-spatio-bg border border-spatio-border text-[11px] text-spatio-text disabled:opacity-40 focus:outline-none focus:border-indigo-500"
             >
               <option value="all" className="bg-white dark:bg-slate-900 text-black dark:text-white">{isTh ? 'ทุกอำเภอ' : 'All Districts'}</option>
-              {districts.map(d => (
-                <option key={d} value={d} className="bg-white dark:bg-slate-900 text-black dark:text-white">{getDistDisplay(d)}</option>
+              {distOptions.map(d => (
+                <option key={d.value} value={d.value} className="bg-white dark:bg-slate-900 text-black dark:text-white">{d.label}</option>
               ))}
             </select>
           </div>
@@ -330,8 +344,8 @@ export const AreaPickerPopover: React.FC<AreaPickerPopoverProps> = ({
               className="w-full rounded-md px-2 py-1 bg-spatio-bg border border-spatio-border text-[11px] text-spatio-text disabled:opacity-40 focus:outline-none focus:border-indigo-500"
             >
               <option value="all" className="bg-white dark:bg-slate-900 text-black dark:text-white">{isTh ? 'ทุกตำบล' : 'All Subdistricts'}</option>
-              {subdistricts.map(t => (
-                <option key={t} value={t} className="bg-white dark:bg-slate-900 text-black dark:text-white">{getSubDisplay(t)}</option>
+              {subOptions.map(t => (
+                <option key={t.value} value={t.value} className="bg-white dark:bg-slate-900 text-black dark:text-white">{t.label}</option>
               ))}
             </select>
           </div>

@@ -11,7 +11,6 @@ import {
   calcISOWeek,
   generatePeriods,
   getPeriodLabel,
-  type DateMode,
 } from '../dateParser'
 
 // ──────────────────────────────────────────

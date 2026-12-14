@@ -8,8 +8,8 @@ import { parseDate, toDateKey, getPeriodLabel, isValidWideTimeHeader, type DateM
 import { buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumulativeCache } from '../data/aggregator'
 import { isExplicitCssColor } from '../map/pointShapes'
 import {
-  Upload, FileSpreadsheet, CheckCircle2, AlertCircle,
-  RefreshCw, Download, ArrowRight, X, Sparkles,
+  Upload, FileSpreadsheet,
+  Download, ArrowRight, X, Sparkles,
   MapPin, Activity, Users, Settings, Trash2,
   Rocket, FolderOpen
 } from 'lucide-react'
@@ -36,11 +36,11 @@ export const MappingModal: React.FC = () => {
     rawRows, setRawRows,
     dataKeys, setDataKeys,
     setDictionary, setPeriods,
-    groupingMode, setGroupingMode,
-    colorMode, setColorMode,
+    groupingMode,
+    setColorMode,
     mappingModalTab, setMappingModalTab,
     pendingImport, setPendingImport,
-    ingestionMode, setIngestionMode,
+    ingestionMode,
     setLoading, notify,
     geoMode, setGeoMode,
     adminLevel,
@@ -56,15 +56,12 @@ export const MappingModal: React.FC = () => {
     setDictionary: s.setDictionary,
     setPeriods: s.setPeriods,
     groupingMode: s.groupingMode,
-    setGroupingMode: s.setGroupingMode,
-    colorMode: s.colorMode,
     setColorMode: s.setColorMode,
     mappingModalTab: s.mappingModalTab,
     setMappingModalTab: s.setMappingModalTab,
     pendingImport: s.pendingImport,
     setPendingImport: s.setPendingImport,
     ingestionMode: s.ingestionMode,
-    setIngestionMode: s.setIngestionMode,
     setLoading: s.setLoading,
     notify: s.notify,
     geoMode: s.geoMode,
@@ -101,6 +98,14 @@ export const MappingModal: React.FC = () => {
   const pendingFlowRef = React.useRef<FlowType>('static')
   const fileBytesRef = React.useRef<Uint8Array | null>(null)
   const consumedPendingRef = React.useRef<boolean>(false)
+  const mountedRef = React.useRef<boolean>(true)
+  const uploadSeqRef = React.useRef<number>(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [localGeoMode, setLocalGeoMode] = useState<'admin' | 'coordinate'>(geoMode)
 
   // Column mapping states
@@ -128,6 +133,7 @@ export const MappingModal: React.FC = () => {
       consumedPendingRef.current = false
       return
     }
+    if (consumedPendingRef.current && !pendingImport) return
     let cancelled = false
     if (isMappingOpen) {
       setDeletingDatasetId(null)
@@ -250,7 +256,7 @@ export const MappingModal: React.FC = () => {
           fileBytesRef.current = (meta as any).fileBytes
           if (!workbookRef.current) {
             loadXlsx().then(XLSX => {
-              if (workbookDatasetIdRef.current !== currentMetaId) return
+              if (cancelled || workbookDatasetIdRef.current !== currentMetaId) return
               try {
                 workbookRef.current = XLSX.read((meta as any).fileBytes, { type: 'array', cellDates: true })
               } catch (e) {
@@ -277,6 +283,10 @@ export const MappingModal: React.FC = () => {
         fileBytesRef.current = null
       }
     }
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMappingOpen, pendingImport])
 
   if (!isMappingOpen) return null
@@ -353,7 +363,6 @@ export const MappingModal: React.FC = () => {
       setActiveFlow(flow)
       setActiveId(null)
       setMappingModalTab('mapping')
-      notify('warning', language === 'th' ? `ไม่พบแถวข้อมูลในชีต "${sheetName}"` : `No rows found in sheet "${sheetName}"`)
       return
     }
 
@@ -373,11 +382,13 @@ export const MappingModal: React.FC = () => {
   }
 
   const loadFile = async (file: File, flow: FlowType) => {
-    const XLSX = await loadXlsx()
     if (!file.name.match(/\.(xlsx|xls|csv|ods)$/i)) {
       notify('error', t('exp_file_type_err'))
       return
     }
+    const seq = ++uploadSeqRef.current
+    const XLSX = await loadXlsx()
+    if (!mountedRef.current || seq !== uploadSeqRef.current) return
 
     // Clear old file and sheet states immediately to avoid showing stale data in UI
     setLocalRows([])
@@ -397,13 +408,16 @@ export const MappingModal: React.FC = () => {
     setLoading(true, t('dm_reading_flow', { flow: flowLabel }))
     const reader = new FileReader()
     reader.onerror = () => {
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return
       setLoading(false)
       notify('error', t('hub_read_failed', { msg: reader.error?.message || 'File read error' }))
     }
     reader.onabort = () => {
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return
       setLoading(false)
     }
     reader.onload = (e) => {
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer)
         fileBytesRef.current = data
@@ -416,13 +430,17 @@ export const MappingModal: React.FC = () => {
 
         setFileName(file.name)
 
-        // If the workbook has multiple sheets, load sheet 1 immediately and let user switch sheets
+        // If the workbook has multiple sheets, skip leading empty sheets and pick first sheet with data
         if (workbook.SheetNames.length > 1) {
           workbookRef.current = workbook
           pendingFlowRef.current = flow
           setSheetNames(workbook.SheetNames)
-          setSelectedSheet(workbook.SheetNames[0])
-          processSheet(workbook, workbook.SheetNames[0], flow)
+          const firstNonEmpty = workbook.SheetNames.find((name: string) => {
+            const ws = workbook.Sheets[name]
+            return ws && XLSX.utils.sheet_to_json(ws, { defval: '' }).length > 0
+          }) || workbook.SheetNames[0]
+          setSelectedSheet(firstNonEmpty)
+          processSheet(workbook, firstNonEmpty, flow)
         } else {
           // Single sheet — process immediately
           workbookRef.current = null
@@ -433,7 +451,9 @@ export const MappingModal: React.FC = () => {
       } catch (err: any) {
         notify('error', t('hub_read_failed', { msg: err.message }))
       } finally {
-        setLoading(false)
+        if (mountedRef.current && seq === uploadSeqRef.current) {
+          setLoading(false)
+        }
       }
     }
     reader.readAsArrayBuffer(file)
@@ -684,7 +704,7 @@ export const MappingModal: React.FC = () => {
       const colCount = isTh ? 'จำนวนผู้ป่วย' : 'Cases'
 
       if (exportLayoutFormat === 'wide') {
-        Object.entries(aggregated).forEach(([_, info]) => {
+        Object.values(aggregated).forEach((info) => {
           const item: any = {}
           if (exportAdminFormat === 'code') {
             if (areaLevel === 'subdistrict') {
@@ -715,7 +735,7 @@ export const MappingModal: React.FC = () => {
         })
       } else {
         // LONG TIME-SERIES LIST FORMAT (Grouped by area and time period, omitting 0 counts)
-        Object.entries(aggregated).forEach(([_, info]) => {
+        Object.values(aggregated).forEach((info) => {
           sortedPeriods.forEach(p => {
             const count = info.vals[p.key] || 0
             if (count > 0) {
@@ -853,8 +873,13 @@ export const MappingModal: React.FC = () => {
                             onClick={async () => {
                               setConfirmDeleteAll(false)
                               setLoading(true, language === 'th' ? 'กำลังลบข้อมูลทั้งหมด...' : 'Deleting all datasets...')
-                              await clearAllDatasets()
-                              setLoading(false)
+                              try {
+                                await clearAllDatasets()
+                              } catch (err) {
+                                console.error('Failed to delete all datasets:', err)
+                              } finally {
+                                setLoading(false)
+                              }
                             }}
                             className="px-2.5 py-1 text-[10px] font-bold rounded bg-rose-600 hover:bg-rose-500 text-white transition-all active:scale-95 cursor-pointer"
                           >
@@ -1063,7 +1088,11 @@ export const MappingModal: React.FC = () => {
                                   <button
                                     onClick={async () => {
                                       setDeletingDatasetId(null)
-                                      await deleteDatasetById(ds.id)
+                                      try {
+                                        await deleteDatasetById(ds.id)
+                                      } catch (err) {
+                                        console.error('Failed to delete dataset:', err)
+                                      }
                                     }}
                                     className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-sm"
                                   >
@@ -1128,15 +1157,21 @@ export const MappingModal: React.FC = () => {
                     </div>
                     <select
                       value={selectedSheet}
-                      onChange={e => {
+                      onChange={async e => {
                         const sheetName = e.target.value
                         setSelectedSheet(sheetName)
-                        if (workbookRef.current) {
-                          try {
-                            processSheet(workbookRef.current, sheetName, pendingFlowRef.current)
-                          } catch (err) {
-                            console.error(err)
+                        try {
+                          if (!workbookRef.current && fileBytesRef.current) {
+                            const XLSX = await loadXlsx()
+                            workbookRef.current = fileName.toLowerCase().endsWith('.csv')
+                              ? readCsvToWorkbook(fileBytesRef.current, XLSX)
+                              : XLSX.read(fileBytesRef.current, { type: 'array', cellDates: true })
                           }
+                          if (workbookRef.current) {
+                            processSheet(workbookRef.current, sheetName, pendingFlowRef.current)
+                          }
+                        } catch (err) {
+                          console.error(err)
                         }
                       }}
                       className="flex-1 text-[11px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-600/40 rounded-lg text-spatio-text focus:ring-1 focus:ring-amber-400 focus:outline-none"

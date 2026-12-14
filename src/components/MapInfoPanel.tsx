@@ -2,11 +2,12 @@
  * MapInfoPanel.tsx — Legend + Stats panel (bottom-right)
  * แสดง: ตำนานสี (Legend) + สถิติ (Max, Min, Mean, Median, P25, P75)
  */
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
-import { COLOR_PALETTES, buildLegendBands, fitToScopeObject } from '../map/mapController'
-import { getPointCategoryLegend, hasNumericPointValues } from '../map/pointLayer'
+import { COLOR_PALETTES, buildLegendBands, fitToScope, fitToScopeObject } from '../map/mapController'
+import { getActiveCoordinatesSlice, getCoordinateKdeSurface, getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
+import { formatKdeDensity } from '../map/kdeEngine'
 import { calculatePerAreaSummaries } from '../data/aggregator'
 import { getActiveScopeItems, formatScopeItemLabel, scopeItemToScope } from '../utils/scopeHelpers'
 import { PointShapeIcon } from './PointShapeIcon'
@@ -25,7 +26,7 @@ function fmt(v: number) {
 // ──────────────────────────────────────────
 // Legend Panel
 // ──────────────────────────────────────────
-function LegendPanel({ breaks, palette }: { breaks: number[]; palette: string }) {
+const LegendPanel = memo(function LegendPanel({ breaks, palette }: { breaks: number[]; palette: string }) {
   const { t } = useTranslation()
   const { breaksStart, showLegendZeroRow, showZeroAreas, customColors } = useAppStore(useShallow(s => ({
     breaksStart: s.breaksStart,
@@ -62,7 +63,7 @@ function LegendPanel({ breaks, palette }: { breaks: number[]; palette: string })
       )}
     </div>
   )
-}
+})
 
 // ──────────────────────────────────────────
 // Stats Row
@@ -108,15 +109,13 @@ function handlePeakLocationClick(locationStr: string) {
     if (subdistrict !== 'all' && resolved.tName) subdistrict = resolved.tName.replace(/^(ตำบล|ต\.|แขวง)/, '').trim()
   }
 
-  import('../map/mapController').then(({ fitToScope }) => {
-    fitToScope(province, district, subdistrict)
-  })
+  fitToScope(province, district, subdistrict)
 }
 
 // ──────────────────────────────────────────
 // Stats Panel
 // ──────────────────────────────────────────
-function StatsPanel() {
+const StatsPanel = memo(function StatsPanel() {
   const {
     isCumulative,
     globalStats,
@@ -253,22 +252,63 @@ function StatsPanel() {
       )}
     </div>
   )
-}
+})
 
 // ──────────────────────────────────────────
 // Main Export
 // ──────────────────────────────────────────
-export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
+export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOnly = false }: {
   periodsReady: boolean
   isColorOnly?: boolean
 }) {
-  const { palette, colorMode, globalBreaks, displayMode, geoMode, pointStyle, dataKeys, rawRows, periods, ingestionMode, pointCategoryVisual, pointCategoryStyles } = useAppStore(useShallow(s => ({
+  const {
+    palette,
+    customColors,
+    colorMode,
+    globalBreaks,
+    displayMode,
+    geoMode,
+    adminLevel,
+    pointStyle,
+    pointColorStrategy,
+    kdeKernel,
+    kdeBandwidthMode,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeWeighted,
+    kdeOpacity,
+    scope,
+    currentStep,
+    isCumulative,
+    timelineStartKey,
+    selectedPeriods,
+    dataKeys,
+    rawRows,
+    periods,
+    ingestionMode,
+    pointCategoryVisual,
+    pointCategoryStyles,
+  } = useAppStore(useShallow(s => ({
     palette: s.palette,
+    customColors: s.customColors,
     colorMode: s.colorMode,
     globalBreaks: s.globalBreaks,
     displayMode: s.displayMode,
     geoMode: s.geoMode,
+    adminLevel: s.adminLevel,
     pointStyle: s.pointStyle,
+    pointColorStrategy: s.pointColorStrategy,
+    kdeKernel: s.kdeKernel,
+    kdeBandwidthMode: s.kdeBandwidthMode,
+    kdeBandwidthKm: s.kdeBandwidthKm,
+    kdeScaleMode: s.kdeScaleMode,
+    kdeWeighted: s.kdeWeighted,
+    kdeOpacity: s.kdeOpacity,
+    scope: s.scope,
+    currentStep: s.currentStep,
+    isCumulative: s.isCumulative,
+    timelineStartKey: s.timelineStartKey,
+    selectedPeriods: s.selectedPeriods,
     dataKeys: s.dataKeys,
     rawRows: s.rawRows,
     periods: s.periods,
@@ -276,20 +316,65 @@ export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
     pointCategoryVisual: s.pointCategoryVisual,
     pointCategoryStyles: s.pointCategoryStyles,
   })))
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
+  const isTh = language === 'th'
   const breaks = globalBreaks
-  void pointCategoryStyles
 
   const isCustomColor = colorMode === 'custom'
   const isAdminShowable = geoMode === 'admin' && (displayMode === 'choropleth' || displayMode === 'bubble')
   const isCoordShowable = geoMode === 'coordinate'
-  const categoryLegend = isCoordShowable && dataKeys.color ? getPointCategoryLegend() : []
-  const hasNumericPointVal = isCoordShowable && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
+  const isHeatmapMode = isCoordShowable && pointStyle === 'heatmap'
+  const categoryLegend = useMemo(
+    () => (isCoordShowable && !isHeatmapMode && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []),
+    [isCoordShowable, isHeatmapMode, rawRows, dataKeys, pointCategoryStyles]
+  )
+  const hasNumericPointVal = useMemo(
+    () => (isCoordShowable ? hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode }) : false),
+    [isCoordShowable, rawRows, dataKeys, periods, ingestionMode]
+  )
 
-  const showCategoryLegend = isCoordShowable && categoryLegend.length > 0
+  const kdeLegendInfo = useMemo(() => {
+    if (!isHeatmapMode || !periodsReady) return null
+    const sliceData = getActiveCoordinatesSlice(undefined, scope)
+    const out = getCoordinateKdeSurface(sliceData, {
+      scope,
+      adminLevel,
+      hasNumericVal: hasNumericPointVal,
+      palette,
+      customColors,
+      kdeKernel,
+      kdeBandwidthMode,
+      kdeBandwidthKm,
+      kdeScaleMode,
+      kdeWeighted,
+      kdeClipToScope: false,
+      kdeOpacity,
+      gridMaxDim: 72,
+    })
+    if (out.scaleMax <= 0) return null
+    const paletteColors =
+      palette === 'Custom' && customColors && customColors.length > 0
+        ? customColors
+        : (COLOR_PALETTES[palette] ?? COLOR_PALETTES.YlOrRd)
+    return {
+      scaleMax: out.scaleMax,
+      bandwidthKm: out.bandwidthKm,
+      weighted: out.weighted,
+      paletteColors,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isHeatmapMode, periodsReady, scope, adminLevel, hasNumericPointVal,
+    palette, customColors, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
+    kdeScaleMode, kdeWeighted, kdeOpacity, currentStep, isCumulative,
+    timelineStartKey, selectedPeriods, rawRows, dataKeys, periods, ingestionMode,
+  ])
+
+  const showCategoryLegend = isCoordShowable && !isHeatmapMode && categoryLegend.length > 0
   const usesPointValueColor = isCoordShowable
+    && !isHeatmapMode
     && hasNumericPointVal
-    && pointStyle !== 'heatmap'
+    && pointColorStrategy === 'value'
     && (categoryLegend.length === 0 || pointCategoryVisual === 'shape')
     && !(dataKeys.color && categoryLegend.length === 0 && isCustomColor)
 
@@ -298,12 +383,40 @@ export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
     (isAdminShowable && !isCustomColor) || usesPointValueColor
   )
   const showStats = periodsReady && !isColorOnly && isAdminShowable
-  const showCustomColor = isCustomColor && (isAdminShowable || (isCoordShowable && !!dataKeys.color && categoryLegend.length === 0))
+  const showCustomColor = isCustomColor && (isAdminShowable || (isCoordShowable && !isHeatmapMode && !!dataKeys.color && categoryLegend.length === 0))
 
-  if (!showLegend && !showStats && !showCustomColor && !showCategoryLegend) return null
+  if (!showLegend && !showStats && !showCustomColor && !showCategoryLegend && !kdeLegendInfo) return null
 
   return (
     <div className="flex flex-col gap-1.5 w-[180px]">
+      {kdeLegendInfo && (
+        <div className="spatio-glass p-2 min-w-[180px] w-[180px]">
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <span className="text-[10px] text-spatio-muted font-bold uppercase tracking-wider">
+              {isTh ? 'ความหนาแน่น 2D KDE' : '2D KDE Density'}
+            </span>
+            <span className="text-[9px] px-1 py-0.5 rounded bg-indigo-500/15 text-indigo-500 font-semibold">
+              {kdeKernel === 'quartic' ? 'Quartic' : 'Gaussian'}
+            </span>
+          </div>
+          <div
+            className="w-full h-3 rounded border border-spatio-border/40"
+            style={{ background: `linear-gradient(to right, ${kdeLegendInfo.paletteColors.join(', ')})` }}
+          />
+          <div className="flex justify-between text-[9.5px] font-mono tabular-nums text-spatio-text mt-1">
+            <span>0</span>
+            <span>{formatKdeDensity(kdeLegendInfo.scaleMax / 2)}</span>
+            <span className="font-bold">{formatKdeDensity(kdeLegendInfo.scaleMax)}</span>
+          </div>
+          <div className="text-[9px] text-spatio-muted mt-1 leading-tight">
+            {kdeLegendInfo.weighted
+              ? (isTh ? 'หน่วย: ราย / ตร.กม.' : 'Unit: cases / km²')
+              : (isTh ? 'หน่วย: จุด / ตร.กม.' : 'Unit: points / km²')}
+            <br />
+            h = {kdeLegendInfo.bandwidthKm.toFixed(1)} km ({kdeBandwidthMode === 'auto' ? 'Silverman' : (isTh ? 'กำหนดเอง' : 'Manual')}) • {kdeScaleMode === 'global' || periods.length <= 1 ? 'Global' : 'Per-frame'}
+          </div>
+        </div>
+      )}
       {showCategoryLegend && (
         <div className="spatio-glass p-2 min-w-[180px] w-[180px]">
           <span className="block text-[10px] text-spatio-muted uppercase tracking-wider mb-1.5 truncate" title={dataKeys.color}>
@@ -339,4 +452,4 @@ export function MapInfoPanel({ periodsReady, isColorOnly = false }: {
       {showStats && <StatsPanel />}
     </div>
   )
-}
+})

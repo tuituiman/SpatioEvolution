@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo, memo } from 'react'
 import { type PageId } from '../../App'
 import {
   Map,
@@ -11,26 +11,14 @@ import { useAppStore } from '../../store/useAppStore'
 import type { ColorPalette } from '../../store/useAppStore'
 import { useTranslation } from '../../hooks/useTranslation'
 import { COLOR_PALETTES, getNextStartValue } from '../../map/mapController'
-import { getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
+import { getActiveCoordinatesSlice, getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
+import { computeSilvermanBandwidthKm } from '../../map/kdeEngine'
 import { POINT_SHAPES, POINT_SHAPE_LABELS, type PointShape } from '../../map/pointShapes'
 import { PointShapeIcon } from '../PointShapeIcon'
 
-interface NavItem {
-  id: PageId
-  label: string
-  icon: React.ReactNode
-  badge?: string
-}
-
-const NAV_ITEMS_KEYS: { id: PageId, key: any, icon: React.ReactNode, badge?: string }[] = [
-  { id: 'explorer', key: 'nav_explorer', icon: <Map size={18} />, badge: 'LIVE' },
-  { id: 'export', key: 'nav_export', icon: <Download size={18} /> },
-  { id: 'settings', key: 'nav_settings', icon: <Settings size={18} /> },
-]
-
 interface DraftBreakInputProps {
   value: number
-  onCommit: (next: number) => void
+  onCommit: (next: number) => number
   className: string
 }
 
@@ -51,7 +39,8 @@ function DraftBreakInput({ value, onCommit, className }: DraftBreakInputProps) {
       setDraft(String(value))
       return
     }
-    onCommit(n)
+    const committed = onCommit(n)
+    setDraft(String(committed))
   }
 
   return (
@@ -76,8 +65,28 @@ interface SidebarProps {
   onToggle: () => void
 }
 
-export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: SidebarProps) {
-  const { datasets, activeDatasetId, rawRows, dataKeys, periods, ingestionMode, isZenMode, palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses, customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart, showZeroAreas, setShowZeroAreas, showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, bubbleScale, setBubbleScale, geoMode, pointStyle, pointCategoryVisual, setPointCategoryVisual, pointCategoryStyles, setPointCategoryStyle, resetPointCategoryStyles, pointSize, setPointSize, pointRadiusBuffer, setPointRadiusBuffer } = useAppStore(useShallow(s => ({
+export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed, onToggle }: SidebarProps) {
+  const {
+    datasets, activeDatasetId, rawRows, dataKeys, periods, ingestionMode, isZenMode,
+    palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses,
+    customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart,
+    showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, scope,
+    bubbleScale, setBubbleScale,
+    geoMode, pointStyle,
+    pointColor, setPointColor,
+    pointColorStrategy, setPointColorStrategy,
+    kdeKernel, setKdeKernel,
+    kdeBandwidthMode, setKdeBandwidthMode,
+    kdeBandwidthKm, setKdeBandwidthKm,
+    kdeScaleMode, setKdeScaleMode,
+    kdeWeighted, setKdeWeighted,
+    kdeClipToScope, setKdeClipToScope,
+    kdeOpacity, setKdeOpacity,
+    kdeShowPoints, setKdeShowPoints,
+    kdePointColor, setKdePointColor,
+    pointCategoryVisual, setPointCategoryVisual, pointCategoryStyles, setPointCategoryStyle, resetPointCategoryStyles,
+    pointSize, setPointSize, pointRadiusBuffer, setPointRadiusBuffer,
+  } = useAppStore(useShallow(s => ({
     datasets: s.datasets,
     activeDatasetId: s.activeDatasetId,
     rawRows: s.rawRows,
@@ -97,16 +106,37 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
     resetBreaks: s.resetBreaks,
     breaksStart: s.breaksStart,
     setBreaksStart: s.setBreaksStart,
-    showZeroAreas: s.showZeroAreas,
-    setShowZeroAreas: s.setShowZeroAreas,
     showLegendZeroRow: s.showLegendZeroRow,
     setShowLegendZeroRow: s.setShowLegendZeroRow,
     colorMode: s.colorMode,
     displayMode: s.displayMode,
+    scope: s.scope,
     bubbleScale: s.bubbleScale,
     setBubbleScale: s.setBubbleScale,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
+    setPointColor: s.setPointColor,
+    pointColorStrategy: s.pointColorStrategy,
+    setPointColorStrategy: s.setPointColorStrategy,
+    kdeKernel: s.kdeKernel,
+    setKdeKernel: s.setKdeKernel,
+    kdeBandwidthMode: s.kdeBandwidthMode,
+    setKdeBandwidthMode: s.setKdeBandwidthMode,
+    kdeBandwidthKm: s.kdeBandwidthKm,
+    setKdeBandwidthKm: s.setKdeBandwidthKm,
+    kdeScaleMode: s.kdeScaleMode,
+    setKdeScaleMode: s.setKdeScaleMode,
+    kdeWeighted: s.kdeWeighted,
+    setKdeWeighted: s.setKdeWeighted,
+    kdeClipToScope: s.kdeClipToScope,
+    setKdeClipToScope: s.setKdeClipToScope,
+    kdeOpacity: s.kdeOpacity,
+    setKdeOpacity: s.setKdeOpacity,
+    kdeShowPoints: s.kdeShowPoints,
+    setKdeShowPoints: s.setKdeShowPoints,
+    kdePointColor: s.kdePointColor,
+    setKdePointColor: s.setKdePointColor,
     pointCategoryVisual: s.pointCategoryVisual,
     setPointCategoryVisual: s.setPointCategoryVisual,
     pointCategoryStyles: s.pointCategoryStyles,
@@ -120,15 +150,31 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
   const { t, language } = useTranslation()
   const isTh = language === 'th'
   const activeDataset = datasets.find(d => d.id === activeDatasetId) || datasets[datasets.length - 1]
-  const hasNumericPointVal = hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
-  const categoryEntries = geoMode === 'coordinate' && dataKeys.color
-    ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles)
-    : []
+  const hasNumericPointVal = useMemo(
+    () => hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode }),
+    [rawRows, dataKeys, periods, ingestionMode]
+  )
+  const categoryEntries = useMemo(
+    () => (geoMode === 'coordinate' && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []),
+    [geoMode, rawRows, dataKeys, pointCategoryStyles]
+  )
+  const isHeatmapMode = geoMode === 'coordinate' && pointStyle === 'heatmap'
+  const hasColorDrivenByColumn = categoryEntries.length > 0
+    ? pointCategoryVisual !== 'shape'
+    : (Boolean(dataKeys.color) && colorMode === 'custom')
   const usesPointValueColor = geoMode === 'coordinate'
     && hasNumericPointVal
     && pointStyle !== 'heatmap'
-    && (categoryEntries.length === 0 || pointCategoryVisual === 'shape')
-    && !(dataKeys.color && categoryEntries.length === 0 && colorMode === 'custom')
+    && pointColorStrategy === 'value'
+    && !hasColorDrivenByColumn
+  const autoKdeBandwidthKm = useMemo(() => {
+    if (!isHeatmapMode || rawRows.length === 0) return kdeBandwidthKm
+    const slice = getActiveCoordinatesSlice(undefined, scope)
+    const pts = slice
+      .filter(pt => !hasNumericPointVal || pt.value > 0)
+      .map(pt => ({ lat: pt.lat, lng: pt.lng, weight: hasNumericPointVal && kdeWeighted ? pt.value : 1 }))
+    return pts.length > 0 ? computeSilvermanBandwidthKm(pts) : kdeBandwidthKm
+  }, [isHeatmapMode, rawRows.length, scope, hasNumericPointVal, kdeWeighted, kdeBandwidthKm])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(true)
   const paletteContainerRef = useRef<HTMLDivElement>(null)
@@ -171,7 +217,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               className="w-[115px] object-contain object-left shrink-0" 
             />
             <span className="text-[9px] font-black text-spatio-muted bg-slate-500/10 border border-slate-500/20 px-1.5 py-0.5 rounded-md whitespace-nowrap leading-none shrink-0">
-              v2.0
+              v2.1
             </span>
           </div>
         )}
@@ -285,17 +331,20 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
           )}
         </nav>
 
-      {/* Class Interval Settings (อันตภาคชั้น) */}
-      {!collapsed && rawRows.length > 0 && ((geoMode === 'admin' && colorMode !== 'custom' && (displayMode === 'choropleth' || displayMode === 'bubble')) || usesPointValueColor) && (
+      {/* Class Interval & Palette Settings */}
+      {!collapsed && rawRows.length > 0 && ((geoMode === 'admin' && colorMode !== 'custom' && (displayMode === 'choropleth' || displayMode === 'bubble')) || usesPointValueColor || isHeatmapMode) && (
         <div className="mx-2.5 my-1 p-3 rounded-xl border border-slate-300/40 bg-slate-100/35 dark:bg-slate-950/60 dark:border-slate-800/35 backdrop-blur-md flex flex-col gap-3 select-none animate-fade-in shrink-0">
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-indigo-400" />
             <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              {t('settings_palette')} / {isTh ? 'อันตภาคชั้น' : 'Class Intervals'}
+              {isHeatmapMode
+                ? (isTh ? 'ชุดสีความหนาแน่น KDE' : 'KDE Color Ramp')
+                : `${t('settings_palette')} / ${isTh ? 'อันตภาคชั้น' : 'Class Intervals'}`}
             </span>
           </div>
 
           <div className="flex flex-col gap-2">
+            {!isHeatmapMode && (
             <div className="flex items-center gap-2">
               <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">{isTh ? 'จำนวนชั้น:' : 'Classes:'}</span>
               <div className="flex-1 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded overflow-hidden h-7 select-none">
@@ -326,6 +375,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 </button>
               </div>
             </div>
+            )}
 
             <div className="flex items-center gap-2 relative">
               <span className="text-[10px] text-slate-600 dark:text-slate-300 w-12 font-medium shrink-0">{isTh ? 'ชุดสี:' : 'Palette:'}</span>
@@ -415,6 +465,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               </div>
             )}
 
+            {!isHeatmapMode && (
             <div className="flex flex-col gap-1.5 mt-1">
               <div className="flex justify-between items-center pr-1">
                 <span className="text-[9px] font-bold text-slate-700 dark:text-slate-200">{isTh ? 'กำหนดค่าช่วง (Breaks)' : 'Break Ranges'}</span>
@@ -478,6 +529,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                           onCommit={(n) => {
                             const clamped = globalBreaks.length > 0 ? Math.min(n, globalBreaks[0]) : n
                             setBreaksStart(clamped)
+                            return clamped
                           }}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"
                         />
@@ -496,10 +548,12 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                       <DraftBreakInput
                         value={b}
                         onCommit={(n) => {
+                          const clamped = Math.max(breaksStart, n)
                           const newBreaks = [...globalBreaks]
-                          newBreaks[i] = Math.max(breaksStart, n)
+                          newBreaks[i] = clamped
                           newBreaks.sort((a, c) => a - c)
                           setGlobalBreaks(newBreaks)
+                          return clamped
                         }}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-md text-[10.5px] px-1.5 py-0.5 text-slate-700 dark:text-slate-300 text-center font-semibold focus:outline-none focus:border-indigo-500 transition-colors"
                       />
@@ -546,6 +600,7 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 )}
               </div>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -556,34 +611,365 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
           <div className="flex items-center gap-1.5 pb-2 border-b border-slate-300/50 dark:border-slate-700/50">
             <Palette size={14} className="text-blue-400" />
             <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              {isTh ? 'รูปแบบจุดพิกัด' : 'Point Styling'}
+              {isHeatmapMode
+                ? (isTh ? 'ตั้งค่า 2D KDE Heatmap' : '2D KDE Heatmap Settings')
+                : (isTh ? 'รูปแบบจุดพิกัด' : 'Point Styling')}
             </span>
           </div>
 
           <div className="flex flex-col gap-2.5">
-            {/* Point Size Slider */}
-            {pointStyle !== 'heatmap' && (
-              <div className="flex flex-col gap-1">
-                <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
-                  <span>{isTh ? 'ขนาดจุด:' : 'Point Size:'}</span>
-                  <span className="font-mono font-bold text-indigo-500">{pointSize}px</span>
+            {isHeatmapMode ? (
+              <>
+                {/* Method explanation badge */}
+                <div className="p-2 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-[9.5px] leading-snug text-slate-700 dark:text-slate-200">
+                  <div className="font-bold text-indigo-600 dark:text-indigo-400">
+                    2D Kernel Density Estimation (KDE)
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300 mt-0.5">
+                    {isTh
+                      ? 'คำนวณความหนาแน่นเชิงพื้นที่ต่อ ตร.กม. ตามระยะทางจริง'
+                      : 'Metric spatial density per km² across true surface distance.'}
+                  </div>
                 </div>
-                <div className="flex items-center pr-1.5 min-w-0">
-                  <input
-                    type="range"
-                    min="4"
-                    max="16"
-                    step="1"
-                    value={pointSize}
-                    onChange={(e) => setPointSize(Number(e.target.value))}
-                    className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
-                  />
+
+                {/* Kernel function selector */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                    {isTh ? 'ฟังก์ชันเคอร์เนล (Kernel):' : 'Kernel Function:'}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                    {([
+                      { id: 'quartic', label: 'Quartic' },
+                      { id: 'gaussian', label: 'Gaussian' },
+                    ] as const).map(k => (
+                      <button
+                        key={k.id}
+                        type="button"
+                        onClick={() => setKdeKernel(k.id)}
+                        className={clsx(
+                          'py-1 rounded text-[9.5px] font-bold transition-all cursor-pointer text-center',
+                          kdeKernel === k.id
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {k.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">
+                    {kdeKernel === 'quartic'
+                      ? (isTh ? 'Quartic (Biweight): มาตรฐาน GIS ขอบชัดเจนที่รัศมี h' : 'Quartic (Biweight): GIS standard with compact cutoff at h')
+                      : (isTh ? 'Gaussian: กระจายเรียบต่อเนื่อง ครอบคลุมระยะ 3h' : 'Gaussian: smooth continuous decay over 3h support')}
+                  </span>
                 </div>
-              </div>
+
+                {/* Bandwidth mode & slider */}
+                <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                  <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                    <span>{isTh ? 'รัศมีค้นหา (h):' : 'Bandwidth (h):'}</span>
+                    <span className="font-mono font-bold text-indigo-500">
+                      {(kdeBandwidthMode === 'auto' ? autoKdeBandwidthKm : kdeBandwidthKm).toFixed(1)} km
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setKdeBandwidthMode('auto')}
+                      className={clsx(
+                        'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                        kdeBandwidthMode === 'auto'
+                          ? 'bg-indigo-500 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      )}
+                    >
+                      {isTh ? 'อัตโนมัติ (Silverman)' : 'Auto (Silverman)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKdeBandwidthMode('manual')}
+                      className={clsx(
+                        'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                        kdeBandwidthMode === 'manual'
+                          ? 'bg-indigo-500 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      )}
+                    >
+                      {isTh ? 'กำหนดเอง' : 'Manual'}
+                    </button>
+                  </div>
+                  {kdeBandwidthMode === 'manual' && (
+                    <div className="flex items-center pr-1.5 min-w-0">
+                      <input
+                        type="range"
+                        min="0.5"
+                        max="50"
+                        step="0.5"
+                        value={kdeBandwidthKm}
+                        onChange={(e) => setKdeBandwidthKm(Number(e.target.value))}
+                        className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Timeline scale mode (Global Max vs Per-frame) */}
+                {periods.length > 1 && (
+                  <div className="flex flex-col gap-1 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                      {isTh ? 'สเกลสี Timeline:' : 'Timeline Color Scale:'}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setKdeScaleMode('global')}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          kdeScaleMode === 'global'
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'Global Max (คงที่)' : 'Global Max'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setKdeScaleMode('per-frame')}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          kdeScaleMode === 'per-frame'
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'Per-frame (รายช่วง)' : 'Per-frame'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Weighting toggle (when dataset has numeric value column) */}
+                {hasNumericPointVal && (
+                  <div className="flex flex-col gap-1 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                      {isTh ? 'การถ่วงน้ำหนัก:' : 'Weighting:'}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setKdeWeighted(true)}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          kdeWeighted
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'ตามค่า (ราย/ตร.กม.)' : 'Weighted (cases)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setKdeWeighted(false)}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          !kdeWeighted
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'นับจุด (จุด/ตร.กม.)' : 'Count Only (pts)'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Heatmap Opacity */}
+                <div className="flex flex-col gap-1 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                  <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                    <span>{isTh ? 'ความทึบความร้อน:' : 'Heat Opacity:'}</span>
+                    <span className="font-mono font-bold text-indigo-500">{Math.round(kdeOpacity * 100)}%</span>
+                  </div>
+                  <div className="flex items-center pr-1.5 min-w-0">
+                    <input
+                      type="range"
+                      min="0.2"
+                      max="1"
+                      step="0.05"
+                      value={kdeOpacity}
+                      onChange={(e) => setKdeOpacity(Number(e.target.value))}
+                      className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
+                    />
+                  </div>
+                </div>
+
+                {/* Optional Scope Clip */}
+                <div className="flex flex-col gap-1 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                  <label className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <span>{isTh ? 'ตัดขอบตามขอบเขตพื้นที่:' : 'Clip to Boundary:'}</span>
+                    <input
+                      type="checkbox"
+                      checked={kdeClipToScope}
+                      onChange={(e) => setKdeClipToScope(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-indigo-500 rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+                  <span className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">
+                    {isTh
+                      ? 'ค่าเริ่มต้นปิด เพื่อให้สีกระจายข้ามเส้นแบ่งเขตได้ตามจริง'
+                      : 'Off by default so density spreads naturally across borders'}
+                  </span>
+                </div>
+
+                {/* Overlay Point Markers & Custom Color */}
+                <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
+                  <label className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <span>{isTh ? 'แสดงจุดพิกัดบน Heatmap:' : 'Show Overlay Points:'}</span>
+                    <input
+                      type="checkbox"
+                      checked={kdeShowPoints}
+                      onChange={(e) => setKdeShowPoints(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-indigo-500 rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+                  {kdeShowPoints && (
+                    <div className="flex flex-col gap-1.5 pl-0.5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[9.5px] text-slate-600 dark:text-slate-300">
+                          {isTh ? 'สีจุด:' : 'Dot Color:'}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {['#ffffff', '#0f172a', '#ef4444', '#3b82f6', '#22c55e', '#fbbf24'].map(c => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setKdePointColor(c)}
+                              style={{ backgroundColor: c }}
+                              className={clsx(
+                                'w-4 h-4 rounded-full border cursor-pointer transition-transform',
+                                kdePointColor.toLowerCase() === c ? 'border-indigo-500 scale-110 ring-1 ring-indigo-500/50' : 'border-slate-400/60 hover:scale-105'
+                              )}
+                              title={c}
+                            />
+                          ))}
+                          <input
+                            type="color"
+                            value={kdePointColor}
+                            onChange={(e) => setKdePointColor(e.target.value)}
+                            className="w-4 h-4 p-0 border-0 rounded cursor-pointer bg-transparent shrink-0"
+                            title={isTh ? 'เลือกสีจุด' : 'Pick dot color'}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between items-center text-[9.5px] text-slate-600 dark:text-slate-300">
+                          <span>{isTh ? 'ขนาดจุด:' : 'Dot Size:'}</span>
+                          <span className="font-mono font-bold text-indigo-500">{pointSize}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="4"
+                          max="14"
+                          step="1"
+                          value={pointSize}
+                          onChange={(e) => setPointSize(Number(e.target.value))}
+                          className="w-full h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Coloring Strategy (By Value vs Single Color) when numeric values exist and column-color isn't overriding */}
+                {hasNumericPointVal && !hasColorDrivenByColumn && (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                      {isTh ? 'โหมดสีจุด:' : 'Point Coloring:'}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 bg-white/60 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/50 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setPointColorStrategy('value')}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          pointColorStrategy === 'value'
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'ตามค่า (ชั้นสี)' : 'By Value'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPointColorStrategy('single')}
+                        className={clsx(
+                          'py-1 rounded text-[9px] font-bold transition-all cursor-pointer text-center',
+                          pointColorStrategy === 'single'
+                            ? 'bg-indigo-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        )}
+                      >
+                        {isTh ? 'สีเดียว (ตำแหน่ง)' : 'Single Color'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* User-customizable single Point Color picker (location-focused or Single Color mode) */}
+                {!hasColorDrivenByColumn && (!hasNumericPointVal || pointColorStrategy === 'single') && (
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                      {isTh ? 'สีจุดพิกัด:' : 'Point Color:'}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#0f172a'].map(c => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setPointColor(c)}
+                          style={{ backgroundColor: c }}
+                          className={clsx(
+                            'w-4 h-4 rounded-full border cursor-pointer transition-transform',
+                            pointColor.toLowerCase() === c ? 'border-indigo-500 scale-110 ring-1 ring-indigo-500/50' : 'border-slate-400/50 hover:scale-105'
+                          )}
+                          title={c}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={pointColor}
+                        onChange={(e) => setPointColor(e.target.value)}
+                        className="w-4 h-4 p-0 border-0 rounded cursor-pointer bg-transparent shrink-0"
+                        title={isTh ? 'เลือกสีจุดเอง' : 'Pick custom point color'}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Point Size Slider */}
+                <div className="flex flex-col gap-1">
+                  <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                    <span>{isTh ? 'ขนาดจุด:' : 'Point Size:'}</span>
+                    <span className="font-mono font-bold text-indigo-500">{pointSize}px</span>
+                  </div>
+                  <div className="flex items-center pr-1.5 min-w-0">
+                    <input
+                      type="range"
+                      min="4"
+                      max="16"
+                      step="1"
+                      value={pointSize}
+                      onChange={(e) => setPointSize(Number(e.target.value))}
+                      className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
+                    />
+                  </div>
+                </div>
+              </>
             )}
 
             {/* Category Style Controls */}
-            {categoryEntries.length > 0 && (
+            {!isHeatmapMode && categoryEntries.length > 0 && (
               <div className="flex flex-col gap-2 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
                 <div className="flex items-center justify-between">
                   <span className="text-[9.5px] font-bold text-slate-700 dark:text-slate-200 truncate" title={dataKeys.color}>
@@ -671,7 +1057,8 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
               </div>
             )}
 
-            {/* Buffer Radius */}
+            {/* Buffer Radius (Points / Scaled modes, max 10,000 m) */}
+            {!isHeatmapMode && (
             <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-300/30 dark:border-slate-700/30">
               <div className="flex justify-between items-center text-[10px] font-medium text-slate-600 dark:text-slate-300">
                 <span>{isTh ? 'รัศมีขอบเขต:' : 'Buffer Radius:'}</span>
@@ -683,38 +1070,41 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
                 <input
                   type="range"
                   min="0"
-                  max="5000"
+                  max="10000"
                   step="100"
                   value={pointRadiusBuffer}
                   onChange={(e) => setPointRadiusBuffer(Number(e.target.value))}
                   className="w-full flex-1 min-w-0 h-1.5 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
                 />
               </div>
-            </div>
 
-            {/* Quick Presets */}
-            <div className="grid grid-cols-4 gap-1 mt-1">
-              {[
-                { label: isTh ? 'ปิด' : 'Off', value: 0 },
-                { label: '500m', value: 500 },
-                { label: '1km', value: 1000 },
-                { label: '2km', value: 2000 },
-              ].map((p) => (
-                <button
-                  key={p.value}
-                  type="button"
-                  onClick={() => setPointRadiusBuffer(p.value)}
-                  className={clsx(
-                    "text-[9px] font-semibold py-1 rounded transition-colors select-none cursor-pointer border text-center",
-                    pointRadiusBuffer === p.value
-                      ? "bg-indigo-500 text-white border-indigo-500 shadow-sm font-bold"
-                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-800 hover:bg-black/5 dark:hover:bg-white/5"
-                  )}
-                >
-                  {p.label}
-                </button>
-              ))}
+              {/* Quick Presets up to 10 km */}
+              <div className="grid grid-cols-3 gap-1 mt-1">
+                {[
+                  { label: isTh ? 'ปิด' : 'Off', value: 0 },
+                  { label: '500m', value: 500 },
+                  { label: '1km', value: 1000 },
+                  { label: '2km', value: 2000 },
+                  { label: '5km', value: 5000 },
+                  { label: '10km', value: 10000 },
+                ].map((p) => (
+                  <button
+                    key={p.value}
+                    type="button"
+                    onClick={() => setPointRadiusBuffer(p.value)}
+                    className={clsx(
+                      "text-[9px] font-semibold py-1 rounded transition-colors select-none cursor-pointer border text-center",
+                      pointRadiusBuffer === p.value
+                        ? "bg-indigo-500 text-white border-indigo-500 shadow-sm font-bold"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-800 hover:bg-black/5 dark:hover:bg-white/5"
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -816,4 +1206,4 @@ export function Sidebar({ activePage, onNavigate, collapsed, onToggle }: Sidebar
       </div>
     </aside>
   )
-}
+})

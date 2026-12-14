@@ -1,23 +1,33 @@
 import React from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
 import { MapInspector } from './MapInspector'
 import { ChartInspector } from './ChartInspector'
 import { TitleInspector } from './TitleInspector'
 import { LegendInspector } from './LegendInspector'
 import { LogoInspector } from './LogoInspector'
-import { X, Layers, Trash2 } from 'lucide-react'
+import { Layers, Trash2 } from 'lucide-react'
 import { useTranslation } from '../../hooks/useTranslation'
 
 export const WidgetInspectorPanel: React.FC = () => {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const {
-    selectedWidgetId, setSelectedWidgetId,
+    selectedWidgetId,
     canvasWidgets, deleteCanvasWidget,
     notify,
     bringWidgetToFront, sendWidgetToBack,
     bringWidgetForward, sendWidgetBackward,
-  } = useAppStore()
+  } = useAppStore(useShallow(s => ({
+    selectedWidgetId: s.selectedWidgetId,
+    canvasWidgets: s.canvasWidgets,
+    deleteCanvasWidget: s.deleteCanvasWidget,
+    notify: s.notify,
+    bringWidgetToFront: s.bringWidgetToFront,
+    sendWidgetToBack: s.sendWidgetToBack,
+    bringWidgetForward: s.bringWidgetForward,
+    sendWidgetBackward: s.sendWidgetBackward,
+  })))
 
   const activeWidget = canvasWidgets.find(w => w.id === selectedWidgetId)
 

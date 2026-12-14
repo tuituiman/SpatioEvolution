@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react'
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Sidebar } from './components/layout/Sidebar'
 import { Explorer }    from './pages/Explorer'
 import { Settings }    from './pages/Settings'
@@ -14,6 +14,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const hydrateFromDB = useAppStore(s => s.hydrateFromDB)
   const theme = useAppStore(s => s.theme)
+  const language = useAppStore(s => s.language)
 
   useEffect(() => {
     // โหลดข้อมูลพื้นที่จิ๋ว (จังหวัด/อำเภอ/ตำบล) ทันทีที่เข้าแอป
@@ -33,8 +34,13 @@ export default function App() {
       useAppStore.getState().notify('error', msg)
     }
     window.addEventListener('spatio:storage-quota', handleStorageQuota)
-    return () => window.removeEventListener('spatio:storage-quota', handleStorageQuota)
+    return () => {
+      window.removeEventListener('spatio:storage-quota', handleStorageQuota)
+      delete (window as any).setActivePage
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleToggleSidebar = useCallback(() => setSidebarCollapsed(p => !p), [])
 
   useEffect(() => {
     const root = document.documentElement
@@ -61,12 +67,12 @@ export default function App() {
         activePage={activePage}
         onNavigate={setActivePage}
         collapsed={sidebarCollapsed}
-        onToggle={() => setSidebarCollapsed(p => !p)}
+        onToggle={handleToggleSidebar}
       />
 
       {/* Main Content Area — ไม่มี TopBar */}
       <main className="flex-1 overflow-hidden relative min-w-0">
-        <Suspense fallback={<div className="w-full h-full flex items-center justify-center text-sm font-semibold text-spatio-muted">Loading...</div>}>
+        <Suspense fallback={<div className="w-full h-full flex items-center justify-center text-sm font-semibold text-spatio-muted">{language === 'th' ? 'กำลังโหลด...' : 'Loading...'}</div>}>
           {/* Keep Explorer mounted for export so that map can be captured */}
           {(activePage === 'explorer' || activePage === 'export') && (
             <div className="w-full h-full relative">

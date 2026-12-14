@@ -2,7 +2,7 @@
  * ScopeFilter.tsx — กรองพื้นที่ + ซูม
  * เขตสุขภาพ 1-13 / จังหวัด / อำเภอ
  */
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, memo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { ChevronDown, MapPin, X, RotateCcw, Plus, Grid } from 'lucide-react'
 import { useAppStore, type ScopeItem } from '../store/useAppStore'
@@ -29,7 +29,7 @@ interface SelectProps {
   disabled?: boolean
 }
 
-function ScopeSelect({ label, value, options, onChange, disabled }: SelectProps) {
+const ScopeSelect = memo(function ScopeSelect({ label, value, options, onChange, disabled }: SelectProps) {
   return (
     <div className="flex flex-col gap-0.5">
       <span className="text-[10px] text-spatio-muted/70 uppercase tracking-wider px-1">{label}</span>
@@ -59,7 +59,7 @@ function ScopeSelect({ label, value, options, onChange, disabled }: SelectProps)
       </div>
     </div>
   )
-}
+})
 
 interface SearchableSelectProps {
   label:    string
@@ -69,7 +69,7 @@ interface SearchableSelectProps {
   disabled?: boolean
 }
 
-function SearchableScopeSelect({ label, value, options, onChange, disabled }: SearchableSelectProps) {
+const SearchableScopeSelect = memo(function SearchableScopeSelect({ label, value, options, onChange, disabled }: SearchableSelectProps) {
   const { language } = useTranslation()
   const isTh = language === 'th'
   const [isOpen, setIsOpen] = useState(false)
@@ -121,6 +121,12 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
             }
             setIsOpen(true)
             setSearchQuery('')
+          }}
+          onClick={() => {
+            if (!disabled && !isOpen) {
+              setIsOpen(true)
+              setSearchQuery('')
+            }
           }}
           onBlur={() => {
             if (blurTimerRef.current) clearTimeout(blurTimerRef.current)
@@ -183,12 +189,12 @@ function SearchableScopeSelect({ label, value, options, onChange, disabled }: Se
       </div>
     </div>
   )
-}
+})
 
 // ──────────────────────────────────────────
 // Main Component
 // ──────────────────────────────────────────
-export function ScopeFilter() {
+export const ScopeFilter = memo(function ScopeFilter() {
   const { scope, setScope, addScopeArea, removeScopeArea, setScopeAreas, clearScopeAreas, openCompareModal, mapReady } = useAppStore(useShallow(s => ({
     scope: s.scope,
     setScope: s.setScope,
@@ -218,7 +224,7 @@ export function ScopeFilter() {
     if (tasks.length === 0) return
     Promise.all(tasks).then(() => {
       if (!cancelled) setGeoTick(g => g + 1)
-    })
+    }).catch(err => console.warn('[ScopeFilter] GeoJSON load error:', err))
     return () => { cancelled = true }
   }, [mapReady, pickerScope.province, pickerScope.district])
 
@@ -233,8 +239,9 @@ export function ScopeFilter() {
 
   // ── Province options (กรองตาม zone) ──
   const provinceOptions = useMemo(() => {
+    void mapReady
     const all = { value: 'all', label: language === 'th' ? '— ทั้งหมด —' : '— All —' }
-    let list: string[] = []
+    let list: string[]
     if (pickerScope.region === 'all') {
       list = HEALTH_ZONES.flatMap(z => z.provinces)
     } else {
@@ -257,6 +264,7 @@ export function ScopeFilter() {
 
   // ── District options (ดึง real-time จาก registry) ──
   const districtOptions = useMemo(() => {
+    void geoTick
     const all = { value: 'all', label: language === 'th' ? '— ทั้งหมด —' : '— All —' }
     if (pickerScope.province === 'all' || !mapReady) return [all]
     const districts = getDistrictsInProvince(pickerScope.province)
@@ -274,6 +282,7 @@ export function ScopeFilter() {
 
   // ── Subdistrict options (ดึง real-time จาก registry) ──
   const subdistrictOptions = useMemo(() => {
+    void geoTick
     const all = { value: 'all', label: language === 'th' ? '— ทั้งหมด —' : '— All —' }
     if (pickerScope.province === 'all' || pickerScope.district === 'all' || !mapReady) return [all]
     const subdistricts = getSubdistrictsInDistrict(pickerScope.province, pickerScope.district)
@@ -516,4 +525,4 @@ export function ScopeFilter() {
       )}
     </div>
   )
-}
+})

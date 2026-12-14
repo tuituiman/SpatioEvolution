@@ -137,6 +137,16 @@ function extractCoords(geometry: unknown): number[][][] {
   return []
 }
 
+function getFeatureBbox(f: any): Bounds | null {
+  if (!f) return null
+  const props = f.properties as any
+  if (props?._spatioBbox) return props._spatioBbox as Bounds
+  const coords = extractCoords(f.geometry)
+  const b = computeBoundsFromCoords(coords)
+  if (b && props) props._spatioBbox = b
+  return b
+}
+
 /** คำนวณ bounds ของจังหวัดจาก registry */
 export function computeProvinceBounds(provinceName: string): L.LatLngBoundsExpression | null {
   const name = cleanName(provinceName)
@@ -156,8 +166,7 @@ export function computeProvinceBounds(provinceName: string): L.LatLngBoundsExpre
   let minLng = Infinity, maxLng = -Infinity
 
   for (const f of filtered) {
-    const coords = extractCoords(f.geometry)
-    const b = computeBoundsFromCoords(coords)
+    const b = getFeatureBbox(f)
     if (!b) continue
     if (b[0][0] < minLat) minLat = b[0][0]
     if (b[1][0] > maxLat) maxLat = b[1][0]
@@ -174,19 +183,29 @@ export function computeDistrictBounds(provinceName: string, districtName: string
   const pName = cleanName(provinceName)
   const dName = expandMueang(cleanName(districtName), pName)
 
-  const features = registry.getFeatures('district')
-  const matching = features.filter(f => {
-    const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
-    const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
-    const a = expandMueang(aRaw, p)
-    return p === pName && a === dName
-  })
+  const indexed = registry.findByName(`${pName}|${dName}`, 'district')
+  const matching = indexed
+    ? [indexed]
+    : registry.getFeatures('district').filter(f => {
+        const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
+        const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
+        const a = expandMueang(aRaw, p)
+        return p === pName && a === dName
+      })
   if (matching.length === 0) return null
 
-  const coords = matching.flatMap(f => extractCoords(f.geometry))
-  const b = computeBoundsFromCoords(coords)
-  if (!b) return null
-  return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]
+  let minLat = Infinity, maxLat = -Infinity
+  let minLng = Infinity, maxLng = -Infinity
+  for (const f of matching) {
+    const b = getFeatureBbox(f)
+    if (!b) continue
+    if (b[0][0] < minLat) minLat = b[0][0]
+    if (b[1][0] > maxLat) maxLat = b[1][0]
+    if (b[0][1] < minLng) minLng = b[0][1]
+    if (b[1][1] > maxLng) maxLng = b[1][1]
+  }
+  if (!isFinite(minLat)) return null
+  return [[minLat, minLng], [maxLat, maxLng]]
 }
 
 /** ดึง list อำเภอทั้งหมดในจังหวัด จาก registry */
@@ -210,20 +229,30 @@ export function computeSubdistrictBounds(provinceName: string, districtName: str
   const dName = expandMueang(cleanName(districtName), pName)
   const tName = cleanName(subdistrictName)
 
-  const features = registry.getFeatures('subdistrict')
-  const matching = features.filter(f => {
-    const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
-    const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
-    const a = expandMueang(aRaw, p)
-    const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? ''))
-    return p === pName && a === dName && t === tName
-  })
+  const indexed = registry.findByName(`${pName}|${dName}|${tName}`, 'subdistrict')
+  const matching = indexed
+    ? [indexed]
+    : registry.getFeatures('subdistrict').filter(f => {
+        const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? ''))
+        const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? ''))
+        const a = expandMueang(aRaw, p)
+        const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? ''))
+        return p === pName && a === dName && t === tName
+      })
   if (matching.length === 0) return null
 
-  const coords = matching.flatMap(f => extractCoords(f.geometry))
-  const b = computeBoundsFromCoords(coords)
-  if (!b) return null
-  return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]
+  let minLat = Infinity, maxLat = -Infinity
+  let minLng = Infinity, maxLng = -Infinity
+  for (const f of matching) {
+    const b = getFeatureBbox(f)
+    if (!b) continue
+    if (b[0][0] < minLat) minLat = b[0][0]
+    if (b[1][0] > maxLat) maxLat = b[1][0]
+    if (b[0][1] < minLng) minLng = b[0][1]
+    if (b[1][1] > maxLng) maxLng = b[1][1]
+  }
+  if (!isFinite(minLat)) return null
+  return [[minLat, minLng], [maxLat, maxLng]]
 }
 
 /** คำนวณ bounds ของ 1 ScopeItem ตามระดับที่เจาะจง */
@@ -391,11 +420,24 @@ registry.onLoadCallbacks.push(() => {
   _provGrid.clear()
 })
 
+const _coordResolveCache = new Map<string, { pCode: string; aCode: string; tCode: string; pName: string; aName: string; tName: string } | null>()
+
 /** ค้นหาและแปลงพิกัดทางภูมิศาสตร์ Lat/Lng ให้เป็นรหัสจังหวัด อำเภอ และตำบลทางคณิตศาสตร์จาก GeoJSON boundaries */
 export function resolveLocationByCoordinates(
   lat: number,
   lng: number
 ): { pCode: string; aCode: string; tCode: string; pName: string; aName: string; tName: string } | null {
+  const cacheKey = `${lat.toFixed(6)},${lng.toFixed(6)}`
+  if (_coordResolveCache.has(cacheKey)) {
+    return _coordResolveCache.get(cacheKey)!
+  }
+
+  const cacheResult = (res: { pCode: string; aCode: string; tCode: string; pName: string; aName: string; tName: string } | null) => {
+    if (_coordResolveCache.size >= 20000) _coordResolveCache.clear()
+    _coordResolveCache.set(cacheKey, res)
+    return res
+  }
+
   // 1. ค้นหาในระดับตำบลก่อน (ละเอียดและแม่นยำที่สุด)
   // ใช้ SpatialGrid เพื่อลด candidates จาก O(n) → O(k)
   const subFeatures = registry.getFeatures('subdistrict')
@@ -415,7 +457,7 @@ export function resolveLocationByCoordinates(
       const t = cleanName(String(props.T_Name_T ?? props.TB_TN ?? props.tambon ?? props.TAMBON_NAME ?? ''))
       const tDigits = String(props.Admin_code ?? props.T_code ?? props.t_code_full ?? '').replace(/\D/g, '')
       const tCode = tDigits ? tDigits.padStart(6, '0') : ''
-      return { pCode: tCode.slice(0, 2), aCode: tCode.slice(0, 4), tCode, pName: p, aName: a, tName: t }
+      return cacheResult({ pCode: tCode.slice(0, 2), aCode: tCode.slice(0, 4), tCode, pName: p, aName: a, tName: t })
     }
   }
 
@@ -438,7 +480,7 @@ export function resolveLocationByCoordinates(
       const pCode = pDigits ? pDigits.padStart(2, '0') : ''
       const aCodeRaw = String(props.Admin_code ?? props.A_code_full ?? props.PA_Code ?? props.A_code ?? props.AM_CODE ?? props.AMPHOE_CODE ?? '').replace(/\D/g, '')
       const aCode = aCodeRaw.length === 4 ? aCodeRaw : (pCode && aCodeRaw ? pCode + aCodeRaw.padStart(2, '0').slice(-2) : '')
-      return { pCode, aCode, tCode: '', pName: p, aName: a, tName: '' }
+      return cacheResult({ pCode, aCode, tCode: '', pName: p, aName: a, tName: '' })
     }
   }
 
@@ -457,11 +499,11 @@ export function resolveLocationByCoordinates(
       const p = cleanName(String(props.P_Name_T ?? props.PV_TN ?? props.changwat ?? props.PROVINCE_NAME ?? ''))
       const pDigits = String(props.P_code ?? props.CHANGWAT_CODE ?? props.PV_CODE ?? '').replace(/\D/g, '')
       const pCode = pDigits ? pDigits.padStart(2, '0') : ''
-      return { pCode, aCode: '', tCode: '', pName: p, aName: '', tName: '' }
+      return cacheResult({ pCode, aCode: '', tCode: '', pName: p, aName: '', tName: '' })
     }
   }
 
-  return null
+  return cacheResult(null)
 }
 
 /**
@@ -470,9 +512,15 @@ export function resolveLocationByCoordinates(
  *    เช่น ตำบลเชียงใหม่ จะ overwrite จังหวัดเชียงใหม่ ใน index
  */
 const _provFeatureCache = new Map<string, any>()
+const _distFallbackCache = new Map<string, any>()
+const _subFallbackCache = new Map<string, any>()
+const _zoneProvFeatureCache = new Map<number, any[]>()
 
 export function clearProvinceFeatureCache(): void {
   _provFeatureCache.clear()
+  _distFallbackCache.clear()
+  _subFallbackCache.clear()
+  _zoneProvFeatureCache.clear()
 }
 
 // ── Centralized Scope Check Caching (O(1) lookups for timeline animations) ──
@@ -480,6 +528,7 @@ const _scopeCheckCache = new Map<string, boolean>()
 
 export function clearScopeCheckCache(): void {
   _scopeCheckCache.clear()
+  _coordResolveCache.clear()
 }
 
 // Register callbacks on registry onLoad to safely clear caches on data load
@@ -487,6 +536,14 @@ registry.onLoadCallbacks.push(() => {
   clearProvinceFeatureCache()
   clearScopeCheckCache()
 })
+
+function pointInFeatureWithBbox(lat: number, lng: number, feature: any): boolean {
+  const b = getFeatureBbox(feature)
+  if (b && (lat < b[0][0] || lat > b[1][0] || lng < b[0][1] || lng > b[1][1])) {
+    return false
+  }
+  return pointInPolygon(lat, lng, feature.geometry)
+}
 
 function findProvinceFeature(pName: string): any | null {
   const features = registry.getFeatures('province')
@@ -517,20 +574,24 @@ function checkPointInSingleScope(
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
     const tName = cleanName(scope.subdistrict)
+    const compoundKey = `${pName}|${dName}|${tName}`
 
-    const feature = registry.findByName(`${pName}|${dName}|${tName}`, 'subdistrict')
-    if (feature) {
-      return pointInPolygon(lat, lng, feature.geometry)
+    let feature = registry.findByName(compoundKey, 'subdistrict')
+    if (!feature) {
+      if (_subFallbackCache.has(compoundKey)) {
+        feature = _subFallbackCache.get(compoundKey)
+      } else {
+        feature = features.find(f => {
+          const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
+          const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
+          const a = expandMueang(aRaw, p)
+          const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? f.properties.tambon ?? f.properties.TAMBON_NAME ?? ''))
+          return p === pName && a === dName && t === tName
+        }) ?? undefined
+        _subFallbackCache.set(compoundKey, feature ?? null)
+      }
     }
-
-    const fallbackFeature = features.find(f => {
-      const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
-      const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
-      const a = expandMueang(aRaw, p)
-      const t = cleanName(String(f.properties.T_Name_T ?? f.properties.TB_TN ?? f.properties.tambon ?? f.properties.TAMBON_NAME ?? ''))
-      return p === pName && a === dName && t === tName
-    })
-    return fallbackFeature ? pointInPolygon(lat, lng, fallbackFeature.geometry) : false
+    return feature ? pointInFeatureWithBbox(lat, lng, feature) : false
   }
 
   // 1. กรองตามอำเภอ (District)
@@ -539,19 +600,23 @@ function checkPointInSingleScope(
     if (features.length === 0) return null
     const pName = cleanName(scope.province)
     const dName = expandMueang(scope.district, pName)
+    const compoundKey = `${pName}|${dName}`
 
-    const feature = registry.findByName(`${pName}|${dName}`, 'district')
-    if (feature) {
-      return pointInPolygon(lat, lng, feature.geometry)
+    let feature = registry.findByName(compoundKey, 'district')
+    if (!feature) {
+      if (_distFallbackCache.has(compoundKey)) {
+        feature = _distFallbackCache.get(compoundKey)
+      } else {
+        feature = features.find(f => {
+          const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
+          const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
+          const a = expandMueang(aRaw, p)
+          return p === pName && a === dName
+        }) ?? undefined
+        _distFallbackCache.set(compoundKey, feature ?? null)
+      }
     }
-
-    const fallbackFeature = features.find(f => {
-      const p = cleanName(String(f.properties.P_Name_T ?? f.properties.PV_TN ?? f.properties.changwat ?? f.properties.PROVINCE_NAME ?? ''))
-      const aRaw = cleanName(String(f.properties.A_Name_T ?? f.properties.AM_TN ?? f.properties.amphur ?? f.properties.AMPHOE_NAME ?? ''))
-      const a = expandMueang(aRaw, p)
-      return p === pName && a === dName
-    })
-    return fallbackFeature ? pointInPolygon(lat, lng, fallbackFeature.geometry) : false
+    return feature ? pointInFeatureWithBbox(lat, lng, feature) : false
   }
 
   // 2. กรองตามจังหวัด (Province) — ค้นหาจาก province features โดยตรงเท่านั้น!
@@ -559,18 +624,22 @@ function checkPointInSingleScope(
     if (registry.getFeatures('province').length === 0) return null
     const pName = cleanName(scope.province)
     const feature = findProvinceFeature(pName)
-    return feature ? pointInPolygon(lat, lng, feature.geometry) : false
+    return feature ? pointInFeatureWithBbox(lat, lng, feature) : false
   }
 
   // 3. กรองตามเขตสุขภาพ (Health Zone) — ค้นหาจาก province features โดยตรง!
   if (scope.region !== 'all' && scope.province === 'all') {
     if (registry.getFeatures('province').length === 0) return null
-    const provincesInZone = getProvincesInZone(Number(scope.region))
-    const cleanProvs = provincesInZone.map(p => cleanName(p))
-    const provFeatures = cleanProvs.map(pName => findProvinceFeature(pName)).filter(Boolean)
+    const zoneId = Number(scope.region)
+    let provFeatures = _zoneProvFeatureCache.get(zoneId)
+    if (!provFeatures) {
+      const provincesInZone = getProvincesInZone(zoneId)
+      provFeatures = provincesInZone.map(p => findProvinceFeature(cleanName(p))).filter(Boolean)
+      _zoneProvFeatureCache.set(zoneId, provFeatures)
+    }
     if (provFeatures.length === 0) return null
     for (const f of provFeatures) {
-      if (pointInPolygon(lat, lng, f.geometry)) return true
+      if (pointInFeatureWithBbox(lat, lng, f)) return true
     }
     return false
   }
@@ -604,6 +673,7 @@ export function isPointInScope(
   for (const item of activeItems) {
     const res = checkPointInSingleScope(lat, lng, item)
     if (res === true) {
+      if (_scopeCheckCache.size > 50000) _scopeCheckCache.clear()
       _scopeCheckCache.set(cacheKey, true)
       return true
     }
