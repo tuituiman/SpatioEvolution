@@ -79,8 +79,8 @@ export function quantizeTransparentGifFrame(
   }
 
   const opaqueLen = opaqueCount * 4
-  const opaqueBuf = scratchOpaque && scratchOpaque.length >= opaqueLen ? scratchOpaque : new Uint8Array(opaqueLen)
-  const opaqueRgba = opaqueBuf.length === opaqueLen ? opaqueBuf : opaqueBuf.subarray(0, opaqueLen)
+  const opaqueRgba =
+    scratchOpaque && scratchOpaque.length === opaqueLen ? scratchOpaque : new Uint8Array(opaqueLen)
   let oi = 0
   for (let p = 0; p < totalPixels; p++) {
     const src = p * 4

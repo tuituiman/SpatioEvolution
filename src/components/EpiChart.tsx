@@ -329,7 +329,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
 
       let periodKey = '__static__'
       if (hasDateCol) {
-        const parsedDate = parseDate(row[dataKeys.date] as string | number | Date | null | undefined)
+        const parsedDate = parseDate(row[dataKeys.date] as string | number | Date | null | undefined, groupingMode)
         if (!parsedDate || isNaN(parsedDate.getTime())) return null
         periodKey = toDateKey(parsedDate, groupingMode)
       }
@@ -549,10 +549,16 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     selectedPeriods,
   }
 
+  const resetClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (resetClickTimerRef.current) clearTimeout(resetClickTimerRef.current)
+    }
+  }, [])
+
   useEffect(() => {
     if (dragStart === null) return
     let latestX = dragStart
-    let resetClickTimer: ReturnType<typeof setTimeout> | null = null
     const onMove = (ev: MouseEvent) => {
       const svg = svgRef.current
       if (!svg) return
@@ -566,8 +572,10 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
       if (maxX - minX >= 5) {
         const meta = dragMetaRef.current
         justDragged.current = true
-        resetClickTimer = setTimeout(() => {
+        if (resetClickTimerRef.current) clearTimeout(resetClickTimerRef.current)
+        resetClickTimerRef.current = setTimeout(() => {
           justDragged.current = false
+          resetClickTimerRef.current = null
         }, 0)
         const newSelected = new Set<string>(meta.selectedPeriods)
         let addedAny = false
@@ -591,7 +599,6 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
     return () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
-      if (resetClickTimer) clearTimeout(resetClickTimer)
     }
   }, [dragStart, setSelectedPeriods])
 
@@ -1439,7 +1446,9 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
             )}
 
             {/* Bars or Markers */}
-            {chartData.values.map((v, i) => {
+            {(() => {
+              const firstMaxIdx = chartData.values.findIndex(val => val === chartData.maxVal && val > 0)
+              return chartData.values.map((v, i) => {
               const h = (v / chartData.maxVal) * chartH
               const x = paddingLeft + i * barSpace
               const y = height - paddingBottom - h
@@ -1447,7 +1456,7 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
               const key = chartData.keys[i]
               const isSelected = selectedPeriods.has(key)
               const isCurrent = key === periods[currentStep]?.key
-              const isMax = v === chartData.maxVal && v > 0
+              const isMax = i === firstMaxIdx
 
               const origIdx = periodIndexMap.get(key) ?? -1
               const isInRange = !isExportPreview && (timelineStartKey || timelineEndKey)
@@ -1514,34 +1523,45 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                   )}
 
                   {chartType === 'bar' ? (
-                    <rect
-                      x={x}
-                      y={y}
-                      width={barWidth}
-                      height={h}
-                      rx={2.5}
-                      fill={fill}
-                      opacity={opacity}
-                      stroke={stroke}
-                      strokeWidth={strokeWidth}
-                      className="transition-all duration-200 cursor-pointer hover:brightness-125"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (justDragged.current) {
-                          justDragged.current = false
-                          return
-                        }
-                        togglePeriodSelection(key, e.shiftKey)
-                      }}
-                      onMouseEnter={() => {
-                        setHoveredIdx(i)
-                        setTooltip({ label: chartData.labels[i], val: v, x: cx, y: y - 10 })
-                      }}
-                      onMouseLeave={() => {
-                        setTooltip(null)
-                        setHoveredIdx(null)
-                      }}
-                    />
+                    <>
+                      <rect
+                        x={x}
+                        y={y}
+                        width={barWidth}
+                        height={h}
+                        rx={2.5}
+                        fill={fill}
+                        opacity={opacity}
+                        stroke={stroke}
+                        strokeWidth={strokeWidth}
+                        pointerEvents="none"
+                        className="transition-all duration-200"
+                      />
+                      <rect
+                        x={x}
+                        y={paddingTop}
+                        width={Math.max(barSpace, 6)}
+                        height={chartH}
+                        fill="transparent"
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (justDragged.current) {
+                            justDragged.current = false
+                            return
+                          }
+                          togglePeriodSelection(key, e.shiftKey)
+                        }}
+                        onMouseEnter={() => {
+                          setHoveredIdx(i)
+                          setTooltip({ label: chartData.labels[i], val: v, x: cx, y: Math.max(paddingTop + 20, y - 10) })
+                        }}
+                        onMouseLeave={() => {
+                          setTooltip(null)
+                          setHoveredIdx(null)
+                        }}
+                      />
+                    </>
                   ) : (
                     <>
                       {(barSpace >= 14 || isCurrent || isSelected || (isMax && showMaxMarker) || isHovered) && (
@@ -1595,7 +1615,8 @@ export const EpiChart: React.FC<{ isExportPreview?: boolean; config?: ChartWidge
                   )}
                 </g>
               )
-            })}
+            })
+            })()}
               </>
             )}
 

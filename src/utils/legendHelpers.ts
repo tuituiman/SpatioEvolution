@@ -26,8 +26,11 @@ export interface ComputeLegendBandsParams {
   kdeScaleMode?: KdeScaleMode
   kdeWeighted?: boolean
   scope?: Scope
+  scaleScope?: Scope
   adminLevel?: AppState['adminLevel']
   language?: 'th' | 'en'
+  pointColor?: string
+  gridMaxDim?: number
   pointCategoryVisual: 'color' | 'shape' | 'both'
   pointCategoryStyles: Record<string, { color?: string; shape?: PointShape }>
   rawRows: Record<string, unknown>[]
@@ -53,8 +56,11 @@ export function computeActiveLegendBands(params: ComputeLegendBandsParams): Lege
     kdeScaleMode = 'global',
     kdeWeighted = true,
     scope,
+    scaleScope,
     adminLevel,
     language = 'th',
+    pointColor = '#3b82f6',
+    gridMaxDim = 160,
     pointCategoryVisual,
     pointCategoryStyles,
     rawRows,
@@ -79,6 +85,7 @@ export function computeActiveLegendBands(params: ComputeLegendBandsParams): Lege
       const sliceData = getActiveCoordinatesSlice(undefined, scope)
       const kdeOut = getCoordinateKdeSurface(sliceData, {
         scope,
+        scaleScope: scaleScope ?? scope,
         adminLevel,
         hasNumericVal,
         palette,
@@ -90,7 +97,8 @@ export function computeActiveLegendBands(params: ComputeLegendBandsParams): Lege
         kdeWeighted,
         kdeClipToScope: false,
         kdeOpacity: 0.75,
-        gridMaxDim: 72,
+        gridMaxDim,
+        skipRender: true,
       })
       if (kdeOut.scaleMax <= 0) return []
       const isTh = language === 'th'
@@ -115,7 +123,9 @@ export function computeActiveLegendBands(params: ComputeLegendBandsParams): Lege
 
     if (catEntries.length > 0) {
       const catBands: LegendBandItem[] = catEntries.map(e => ({
-        color: pointCategoryVisual === 'shape' ? (hasNumericVal ? '#94a3b8' : '#3b82f6') : e.color,
+        color: pointCategoryVisual === 'shape'
+          ? (hasNumericVal && pointColorStrategy === 'value' ? '#94a3b8' : (pointColor || '#3b82f6'))
+          : e.color,
         label: e.label,
         shape: pointCategoryVisual === 'color' ? 'circle' : e.shape,
       }))

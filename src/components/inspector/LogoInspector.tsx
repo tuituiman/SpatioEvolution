@@ -1,7 +1,7 @@
 import React, { useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store/useAppStore'
-import type { LogoWidgetConfig } from '../../store/useAppStore'
+import type { LogoWidgetConfig, TitleWidgetConfig } from '../../store/useAppStore'
 import { UploadCloud, Trash2 } from 'lucide-react'
 import { useTranslation } from '../../hooks/useTranslation'
 
@@ -40,7 +40,11 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
       if (ev.target?.result) {
         const dataUrl = ev.target.result as string
         setC({ imageUrl: dataUrl })
-        setLogoUrl(dataUrl)
+        const st = useAppStore.getState()
+        const logoWidgets = st.canvasWidgets.filter(w => w.type === 'logo')
+        if (logoWidgets.length <= 1) {
+          setLogoUrl(dataUrl)
+        }
         notify('success', isTh ? 'อัปโหลดโลโก้เสร็จ!' : 'Logo uploaded!')
       }
     }
@@ -71,10 +75,18 @@ export const LogoInspector: React.FC<Props> = ({ widgetId }) => {
               <button onClick={() => {
                 setC({ imageUrl: '' })
                 const st = useAppStore.getState()
-                const otherHasLogo = st.canvasWidgets.some(w =>
-                  w.type === 'logo' && w.id !== widgetId && Boolean((st.widgetConfigs[w.id] as LogoWidgetConfig | undefined)?.imageUrl)
-                )
-                if (!otherHasLogo) {
+                const otherUsesGlobalLogo = st.canvasWidgets.some(w => {
+                  if (w.type === 'logo' && w.id !== widgetId) {
+                    const cfg = st.widgetConfigs[w.id] as LogoWidgetConfig | undefined
+                    return cfg?.imageUrl === undefined
+                  }
+                  if (w.type === 'title') {
+                    const tCfg = st.widgetConfigs[w.id] as TitleWidgetConfig | undefined
+                    return Boolean(tCfg?.showLogo)
+                  }
+                  return false
+                })
+                if (!otherUsesGlobalLogo) {
                   setLogoUrl(null)
                 }
               }}

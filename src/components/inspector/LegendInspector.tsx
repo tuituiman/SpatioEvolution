@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import { ChevronRight, ChevronDown } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, MAX_EXPORT_LEGENDS } from '../../store/useAppStore'
@@ -6,6 +6,7 @@ import type { LegendWidgetConfig, MapWidgetConfig } from '../../store/useAppStor
 import { formatScopeItemLabel, getActiveScopeItems } from '../../utils/scopeHelpers'
 import { resolveLegendWidgetBreaks } from '../../utils/exportScaleEngine'
 import { computeActiveLegendBands } from '../../utils/legendHelpers'
+import { registry } from '../../data/registry'
 import { useTranslation } from '../../hooks/useTranslation'
 
 interface Props { widgetId: string }
@@ -64,6 +65,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
     customColors,
     geoMode,
     pointStyle,
+    pointColor,
     pointColorStrategy,
     kdeKernel,
     kdeBandwidthMode,
@@ -75,6 +77,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
     rawRows,
     dataKeys,
     periods,
+    currentStep,
     ingestionMode,
     canvasWidgets,
     canvasSettings,
@@ -102,6 +105,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
     customColors: s.customColors,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
     pointColorStrategy: s.pointColorStrategy,
     kdeKernel: s.kdeKernel,
     kdeBandwidthMode: s.kdeBandwidthMode,
@@ -113,6 +117,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
     rawRows: s.rawRows,
     dataKeys: s.dataKeys,
     periods: s.periods,
+    currentStep: s.currentStep,
     ingestionMode: s.ingestionMode,
     canvasWidgets: s.canvasWidgets,
     canvasSettings: s.canvasSettings,
@@ -135,6 +140,15 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
   const setC = (patch: Partial<LegendWidgetConfig>) => setWidgetConfig(widgetId, patch as any)
   const mapWidgets = canvasWidgets.filter(w => w.type === 'map')
   const colorScaleMode = canvasSettings.colorScaleMode ?? 'shared-canvas'
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(cb)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(cb)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
 
   const formatMapScopeLabel = (mapId: string, idx: number) => {
     const cfg = widgetConfigs[mapId] as MapWidgetConfig | undefined
@@ -148,8 +162,9 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
   }
 
   const legendInfo = useMemo(
-    () =>
-      resolveLegendWidgetBreaks(
+    () => {
+      void geoTick
+      return resolveLegendWidgetBreaks(
         {
           canvasSettings: { colorScaleMode },
           canvasWidgets,
@@ -172,18 +187,26 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
           isBreaksCustomized,
         },
         widgetId
-      ),
+      )
+    },
     [
       widgetId, colorScaleMode, canvasWidgets, widgetConfigs, scope, dictionary,
       rawRows, periods, adminLevel, geoMode, isCumulative, selectedPeriods,
       timelineStartKey, timelineEndKey, numClasses, scaleStatsToRange,
-      dataKeys, groupingMode, globalBreaks, isBreaksCustomized,
+      dataKeys, groupingMode, globalBreaks, isBreaksCustomized, geoTick,
     ]
   )
 
   const defaultBands = useMemo(
-    () =>
-      computeActiveLegendBands({
+    () => {
+      void currentStep
+      void isCumulative
+      void selectedPeriods
+      void timelineStartKey
+      void timelineEndKey
+      void groupingMode
+      void geoTick
+      return computeActiveLegendBands({
         globalBreaks: legendInfo.breaks,
         breaksStart,
         palette,
@@ -191,13 +214,15 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
         geoMode,
         colorMode,
         pointStyle,
+        pointColor,
         pointColorStrategy,
         kdeKernel,
         kdeBandwidthMode,
         kdeBandwidthKm,
         kdeScaleMode,
         kdeWeighted,
-        scope: legendInfo.scopes[0] ?? scope,
+        scope: legendInfo.effectiveScope,
+        scaleScope: legendInfo.effectiveScope,
         adminLevel,
         language,
         pointCategoryVisual,
@@ -206,13 +231,15 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
         dataKeys,
         periods,
         ingestionMode,
-      }),
+      })
+    },
     [
-      legendInfo.breaks, legendInfo.scopes, breaksStart, palette, customColors, geoMode, colorMode,
-      pointStyle, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
-      kdeScaleMode, kdeWeighted, scope, adminLevel, language,
+      legendInfo.breaks, legendInfo.effectiveScope, breaksStart, palette, customColors, geoMode, colorMode,
+      pointStyle, pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
+      kdeScaleMode, kdeWeighted, adminLevel, language,
       pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys,
-      periods, ingestionMode,
+      periods, currentStep, isCumulative, selectedPeriods, timelineStartKey,
+      timelineEndKey, groupingMode, geoTick, ingestionMode,
     ]
   )
 
@@ -540,7 +567,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <label className="text-[10px] font-semibold text-slate-400">
-                {defaultBands.length === 0 && colorMode === 'custom'
+                {defaultBands.length === 0 && colorMode === 'custom' && (geoMode !== 'coordinate' || (pointStyle !== 'heatmap' && Boolean(dataKeys.color)))
                   ? (isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors')
                   : (isTh ? 'ช่วงข้อมูลอัตโนมัติจากสถิติ' : 'Auto Statistical Ranges')}
               </label>
@@ -552,7 +579,7 @@ export const LegendInspector: React.FC<Props> = ({ widgetId }) => {
               </button>
             </div>
 
-            {defaultBands.length === 0 && colorMode === 'custom' ? (
+            {defaultBands.length === 0 && colorMode === 'custom' && (geoMode !== 'coordinate' || (pointStyle !== 'heatmap' && Boolean(dataKeys.color))) ? (
               <p className="text-[9px] text-slate-500 italic bg-slate-900/25 p-2 rounded border border-slate-800/40">
                 {isTh
                   ? 'ขณะนี้แผนที่แสดงสีกำหนดเองจากคอลัมน์ของตารางข้อมูล หากต้องการจัดทำคำอธิบายสีเองสำหรับออกรายงาน ให้กดปุ่มด้านบนได้เลยครับ'

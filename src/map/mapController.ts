@@ -428,14 +428,15 @@ export function buildLegendBands(
   paletteColors: string[]
 ): Array<{ color: string; label: string }> {
   if (breaks.length === 0 || paletteColors.length === 0) return []
-  const allValues: number[] = []
+  const maxDec = Math.max(getDecimalPlaces(breaksStart), ...breaks.map(getDecimalPlaces), 0)
+  const step = maxDec > 0 ? Math.pow(10, -maxDec) : 1
   const starts = breaks.map((b, i) => {
-    const rawStart = i === 0 ? Math.min(breaksStart, b) : getNextStartValue(breaks[i - 1])
-    const startVal = Math.min(rawStart, b)
-    allValues.push(startVal, b)
-    return startVal
+    const rawStart =
+      i === 0
+        ? Math.min(breaksStart, b)
+        : Number((breaks[i - 1] + step).toFixed(Math.min(20, maxDec)))
+    return Math.min(rawStart, b)
   })
-  const maxDec = allValues.length > 0 ? Math.max(...allValues.map(getDecimalPlaces), 0) : 0
   const fmt = (v: number) =>
     v.toLocaleString(undefined, { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })
 
@@ -459,7 +460,7 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
   const targetLen = numClasses - 1
   if (targetLen <= 0) return []
   if (values.length === 0) return defaultBreaks.slice(0, targetLen)
-  const sorted = [...values].filter(v => v > 0).sort((a, b) => a - b)
+  const sorted = [...values].filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b)
   if (sorted.length === 0) return defaultBreaks.slice(0, targetLen)
 
   const len = sorted.length
@@ -471,7 +472,7 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
     breaks.push(val)
   }
 
-  const unique = [...new Set(breaks)].filter(v => v > 0).sort((a, b) => a - b)
+  const unique = [...new Set(breaks)].filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b)
 
   // Calculate dynamic step size based on actual unique breaks sequence
   let step = 10
@@ -480,7 +481,7 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
   } else if (unique.length === 1) {
     step = unique[0] > 0 ? unique[0] : 10
   }
-  if (step <= 0) step = 10
+  if (!Number.isFinite(step) || step <= 0) step = 10
 
   // Handle float precision if unique breaks contain decimals (including scientific notation)
   let decimalPlaces = 0
@@ -491,7 +492,7 @@ export function calcBreaks(values: number[], numClasses: number = 5): number[] {
 
   while (unique.length < targetLen) {
     const lastVal = unique[unique.length - 1] ?? 0
-    const nextVal = parseFloat((lastVal + step).toFixed(decimalPlaces))
+    const nextVal = step >= 1e-15 ? parseFloat((lastVal + step).toFixed(decimalPlaces)) : lastVal + step
     unique.push(nextVal)
   }
   return unique

@@ -123,6 +123,7 @@ export function renderMapFrameToCanvas(
     transparent: boolean
     bgColor: string
     startIdx?: number
+    endIdx?: number
     mapInstance?: L.Map | null
     scopeOverride?: Scope
     widgetId?: string
@@ -363,8 +364,16 @@ export function renderMapFrameToCanvas(
     const basePointColor = pointColor || '#3b82f6'
 
     if (pointStyle === 'heatmap') {
+      const kdeOverridePeriodKeys = useSelection
+        ? periods.filter(p => selectedPeriods.has(p.key)).map(p => p.key)
+        : undefined
       const { surface } = getCoordinateKdeSurface(sliceData, {
         scope: activeScope,
+        scaleScope: activeScope,
+        isCumulative: useSelection ? true : isCumulative,
+        startIdx: useSelection ? 0 : safeStartIdx,
+        endIdx: useSelection ? undefined : options.endIdx,
+        overridePeriodKeys: kdeOverridePeriodKeys,
         adminLevel,
         hasNumericVal,
         palette,
@@ -388,6 +397,8 @@ export function renderMapFrameToCanvas(
         if (dw > 0 && dh > 0) {
           ctx.drawImage(surface.canvas, tl[0], tl[1], dw, dh)
         }
+        surface.canvas.width = 0
+        surface.canvas.height = 0
       }
       if (kdeShowPoints) {
         const dotR = Math.max(2.5, Math.min(8, pointSize * 0.55)) * scale

@@ -284,7 +284,7 @@ class LocationResolver {
       if (!aCode && /[a-z]/i.test(rawA)) {
         const cleanedEn = cleanEnglishName(rawA, 'A').toLowerCase()
         aCode = this._distEnByCompound.get(`${pCode}|${cleanedEn}`) || ''
-        if (!aCode && cleanedEn.startsWith('mueang')) {
+        if (!aCode && (cleanedEn === 'mueang' || cleanedEn === 'muang')) {
           const pInfo = this._codeToFull.get(pCode)
           const pEn = pInfo?.pNameEn ? cleanEnglishName(pInfo.pNameEn, 'P').toLowerCase() : ''
           if (pEn) aCode = this._distEnByCompound.get(`${pCode}|mueang ${pEn}`) || ''

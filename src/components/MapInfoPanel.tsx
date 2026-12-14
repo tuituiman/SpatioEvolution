@@ -2,11 +2,12 @@
  * MapInfoPanel.tsx — Legend + Stats panel (bottom-right)
  * แสดง: ตำนานสี (Legend) + สถิติ (Max, Min, Mean, Median, P25, P75)
  */
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { COLOR_PALETTES, buildLegendBands, fitToScope, fitToScopeObject } from '../map/mapController'
 import { getActiveCoordinatesSlice, getCoordinateKdeSurface, getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
+import { registry } from '../data/registry'
 import { formatKdeDensity } from '../map/kdeEngine'
 import { calculatePerAreaSummaries } from '../data/aggregator'
 import { getActiveScopeItems, formatScopeItemLabel, scopeItemToScope } from '../utils/scopeHelpers'
@@ -227,8 +228,11 @@ const StatsPanel = memo(function StatsPanel() {
 
       {areaSummaries.length > 1 && (
         <div className="pt-1.5 mt-1.5 border-t border-spatio-border">
-          <div className="text-[9px] text-spatio-muted uppercase tracking-wider font-semibold mb-1">
-            {language === 'th' ? `เทียบรายพื้นที่ (${areaSummaries.length})` : `Area Breakdown (${areaSummaries.length})`}
+          <div className="flex items-center justify-between gap-1 text-[9px] text-spatio-muted uppercase tracking-wider font-semibold mb-1">
+            <span>{language === 'th' ? `เทียบรายพื้นที่ (${areaSummaries.length})` : `Area Breakdown (${areaSummaries.length})`}</span>
+            <span className="text-[8px] font-medium normal-case tracking-normal opacity-80">
+              {language === 'th' ? 'รวม / สูงสุด' : 'Sum / Max'}
+            </span>
           </div>
           <div className="flex flex-col gap-1 max-h-28 overflow-y-auto pr-0.5">
             {areaSummaries.map(({ item, sum, max }) => (
@@ -236,7 +240,11 @@ const StatsPanel = memo(function StatsPanel() {
                 key={item.id}
                 onClick={() => fitToScopeObject(scopeItemToScope(item))}
                 className="flex items-center justify-between gap-1.5 text-left px-1 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                title={language === 'th' ? 'คลิกเพื่อซูมไปยังพื้นที่นี้' : 'Click to zoom'}
+                title={
+                  language === 'th'
+                    ? `รวม: ${fmt(sum)} / สูงสุด: ${fmt(max)} — คลิกเพื่อซูมไปยังพื้นที่นี้`
+                    : `Sum: ${fmt(sum)} / Max: ${fmt(max)} — Click to zoom`
+                }
               >
                 <span className="flex items-center gap-1 min-w-0">
                   <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
@@ -270,7 +278,9 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
     geoMode,
     adminLevel,
     pointStyle,
+    pointColor,
     pointColorStrategy,
+    groupingMode,
     kdeKernel,
     kdeBandwidthMode,
     kdeBandwidthKm,
@@ -281,6 +291,7 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
     currentStep,
     isCumulative,
     timelineStartKey,
+    timelineEndKey,
     selectedPeriods,
     dataKeys,
     rawRows,
@@ -297,7 +308,9 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
     geoMode: s.geoMode,
     adminLevel: s.adminLevel,
     pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
     pointColorStrategy: s.pointColorStrategy,
+    groupingMode: s.groupingMode,
     kdeKernel: s.kdeKernel,
     kdeBandwidthMode: s.kdeBandwidthMode,
     kdeBandwidthKm: s.kdeBandwidthKm,
@@ -308,6 +321,7 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
     currentStep: s.currentStep,
     isCumulative: s.isCumulative,
     timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
     selectedPeriods: s.selectedPeriods,
     dataKeys: s.dataKeys,
     rawRows: s.rawRows,
@@ -319,6 +333,15 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
   const { t, language } = useTranslation()
   const isTh = language === 'th'
   const breaks = globalBreaks
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(cb)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(cb)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
 
   const isCustomColor = colorMode === 'custom'
   const isAdminShowable = geoMode === 'admin' && (displayMode === 'choropleth' || displayMode === 'bubble')
@@ -349,7 +372,8 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
       kdeWeighted,
       kdeClipToScope: false,
       kdeOpacity,
-      gridMaxDim: 72,
+      gridMaxDim: 160,
+      skipRender: true,
     })
     if (out.scaleMax <= 0) return null
     const paletteColors =
@@ -367,7 +391,8 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
     isHeatmapMode, periodsReady, scope, adminLevel, hasNumericPointVal,
     palette, customColors, kdeKernel, kdeBandwidthMode, kdeBandwidthKm,
     kdeScaleMode, kdeWeighted, kdeOpacity, currentStep, isCumulative,
-    timelineStartKey, selectedPeriods, rawRows, dataKeys, periods, ingestionMode,
+    timelineStartKey, timelineEndKey, selectedPeriods, rawRows, dataKeys, periods, ingestionMode,
+    groupingMode, geoTick,
   ])
 
   const showCategoryLegend = isCoordShowable && !isHeatmapMode && categoryLegend.length > 0
@@ -427,7 +452,7 @@ export const MapInfoPanel = memo(function MapInfoPanel({ periodsReady, isColorOn
               <div key={item.label} className="flex items-center gap-1.5">
                 <PointShapeIcon
                   shape={pointCategoryVisual === 'color' ? 'circle' : item.shape}
-                  color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : item.color}
+                  color={pointCategoryVisual === 'shape' ? (hasNumericPointVal && pointColorStrategy === 'value' ? '#94a3b8' : pointColor) : item.color}
                   size={14}
                   className="shrink-0"
                 />

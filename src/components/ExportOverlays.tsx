@@ -2,8 +2,8 @@ import React, { useRef, useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import type { ChartWidgetConfig } from '../store/useAppStore'
-import { getPointCategoryEntries, hasNumericPointValues } from '../map/pointLayer'
 import { computeActiveLegendBands } from '../utils/legendHelpers'
+import { registry } from '../data/registry'
 import { PointShapeIcon } from './PointShapeIcon'
 import { clsx } from 'clsx'
 import { EpiChart } from './EpiChart'
@@ -25,6 +25,10 @@ export function ExportOverlays() {
     currentStep,
     adminLevel,
     isCumulative,
+    selectedPeriods,
+    timelineStartKey,
+    timelineEndKey,
+    groupingMode,
     palette,
     customColors,
     colorMode,
@@ -34,6 +38,7 @@ export function ExportOverlays() {
     widgetConfigs,
     geoMode,
     pointStyle,
+    pointColor,
     pointColorStrategy,
     kdeKernel,
     kdeBandwidthMode,
@@ -63,6 +68,10 @@ export function ExportOverlays() {
     currentStep: s.currentStep,
     adminLevel: s.adminLevel,
     isCumulative: s.isCumulative,
+    selectedPeriods: s.selectedPeriods,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    groupingMode: s.groupingMode,
     palette: s.palette,
     customColors: s.customColors,
     colorMode: s.colorMode,
@@ -72,6 +81,7 @@ export function ExportOverlays() {
     widgetConfigs: s.widgetConfigs,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
     pointColorStrategy: s.pointColorStrategy,
     kdeKernel: s.kdeKernel,
     kdeBandwidthMode: s.kdeBandwidthMode,
@@ -93,7 +103,16 @@ export function ExportOverlays() {
   const dragCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     return () => {
-      dragCleanupRef.current?.()
+      if (dragCleanupRef.current) dragCleanupRef.current()
+    }
+  }, [])
+  const [geoTick, setGeoTick] = React.useState(0)
+  useEffect(() => {
+    const cb = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(cb)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(cb)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
     }
   }, [])
 
@@ -201,30 +220,40 @@ export function ExportOverlays() {
   }
 
   // Pre-calculate colors and bands for Legend
-  const bands = useMemo(() => computeActiveLegendBands({
-    globalBreaks: breaks,
-    breaksStart,
-    palette,
-    customColors,
-    geoMode,
-    colorMode,
-    pointStyle,
-    pointColorStrategy,
-    kdeKernel,
-    kdeBandwidthMode,
-    kdeBandwidthKm,
-    kdeScaleMode,
-    kdeWeighted,
-    scope,
-    adminLevel,
-    language,
-    pointCategoryVisual,
-    pointCategoryStyles,
-    rawRows,
-    dataKeys,
-    periods,
-    ingestionMode,
-  }), [
+  const bands = useMemo(() => {
+    void currentStep
+    void isCumulative
+    void selectedPeriods
+    void timelineStartKey
+    void timelineEndKey
+    void groupingMode
+    void geoTick
+    return computeActiveLegendBands({
+      globalBreaks: breaks,
+      breaksStart,
+      palette,
+      customColors,
+      geoMode,
+      colorMode,
+      pointStyle,
+      pointColor,
+      pointColorStrategy,
+      kdeKernel,
+      kdeBandwidthMode,
+      kdeBandwidthKm,
+      kdeScaleMode,
+      kdeWeighted,
+      scope,
+      adminLevel,
+      language,
+      pointCategoryVisual,
+      pointCategoryStyles,
+      rawRows,
+      dataKeys,
+      periods,
+      ingestionMode,
+    })
+  }, [
     breaks,
     breaksStart,
     palette,
@@ -232,6 +261,7 @@ export function ExportOverlays() {
     geoMode,
     colorMode,
     pointStyle,
+    pointColor,
     pointColorStrategy,
     kdeKernel,
     kdeBandwidthMode,
@@ -247,6 +277,13 @@ export function ExportOverlays() {
     dataKeys,
     periods,
     ingestionMode,
+    currentStep,
+    isCumulative,
+    selectedPeriods,
+    timelineStartKey,
+    timelineEndKey,
+    groupingMode,
+    geoTick,
   ])
 
   return (
@@ -297,42 +334,27 @@ export function ExportOverlays() {
       {/* 3. Custom Color Legend Box */}
       {(() => {
         const isCoord = geoMode === 'coordinate'
-        const catEntries = isCoord && dataKeys.color ? getPointCategoryEntries(rawRows, dataKeys, pointCategoryStyles) : []
-        const hasNumericVal = isCoord && hasNumericPointValues({ rawRows, dataKeys, periods, ingestionMode })
-        const showNumeric = breaks.length > 0 && (!isCustomColor || (isCoord && pointCategoryVisual === 'shape' && hasNumericVal && pointStyle !== 'heatmap'))
-        const showCustom = isCustomColor && catEntries.length === 0
-        if (!showNumeric && !showCustom && catEntries.length === 0) return null
+        const showCustom = isCustomColor && bands.length === 0 && (!isCoord || (pointStyle !== 'heatmap' && Boolean(dataKeys.color)))
+        if (bands.length === 0 && !showCustom) return null
         return (
           <div className={clsx('absolute spatio-glass p-3 min-w-[170px] pointer-events-auto border border-spatio-border shadow-xl z-[10] transition-all duration-300', getPositionClasses(legendPosition, includeEpiCurve))}>
             <span className="block text-[9px] font-bold text-spatio-muted uppercase tracking-wider mb-1.5 border-b border-spatio-border pb-1">
               {isTh ? 'คำอธิบายสีสัญลักษณ์' : 'Legend'}
             </span>
-            {catEntries.length > 0 && (
-              <div className="flex flex-col gap-1 mb-1.5">
-                {catEntries.map(entry => (
-                  <div key={entry.label} className="flex items-center gap-2">
-                    <PointShapeIcon
-                      shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
-                      color={pointCategoryVisual === 'shape' ? (hasNumericVal ? '#94a3b8' : '#3b82f6') : entry.color}
-                      size={13}
-                      className="shrink-0"
-                    />
-                    <span className="text-[10px] text-spatio-text font-medium truncate">{entry.label}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {showCustom && (
+            {showCustom ? (
               <div className="flex items-center gap-2 py-0.5">
                 <div className="w-4 h-3 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-spatio-border" />
                 <span className="text-[10px] text-spatio-text">{isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}</span>
               </div>
-            )}
-            {showNumeric && (
+            ) : (
               <>
                 {bands.map((b, i) => (
                   <div key={i} className="flex items-center gap-2 mb-0.5 last:mb-0">
-                    <div className="w-4 h-2.5 rounded-sm shrink-0 border border-slate-950/20" style={{ background: b.color }} />
+                    {b.shape ? (
+                      <PointShapeIcon shape={b.shape} color={b.color} size={13} className="shrink-0" />
+                    ) : (
+                      <div className="w-4 h-2.5 rounded-sm shrink-0 border border-slate-950/20" style={{ background: b.color }} />
+                    )}
                     <span className="text-[10px] text-spatio-text font-medium">{b.label}</span>
                   </div>
                 ))}

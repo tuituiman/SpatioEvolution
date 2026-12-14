@@ -11,8 +11,8 @@ import { useAppStore } from '../../store/useAppStore'
 import type { ColorPalette } from '../../store/useAppStore'
 import { useTranslation } from '../../hooks/useTranslation'
 import { COLOR_PALETTES, getNextStartValue } from '../../map/mapController'
-import { getActiveCoordinatesSlice, getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
-import { computeSilvermanBandwidthKm } from '../../map/kdeEngine'
+import { getActiveCoordinatesSlice, getCoordinateKdeSurface, getPointCategoryEntries, hasNumericPointValues } from '../../map/pointLayer'
+import { registry } from '../../data/registry'
 import { POINT_SHAPES, POINT_SHAPE_LABELS, type PointShape } from '../../map/pointShapes'
 import { PointShapeIcon } from '../PointShapeIcon'
 
@@ -67,7 +67,9 @@ interface SidebarProps {
 
 export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed, onToggle }: SidebarProps) {
   const {
-    datasets, activeDatasetId, rawRows, dataKeys, periods, ingestionMode, isZenMode,
+    datasets, activeDatasetId, rawRows, dataKeys, periods,
+    currentStep, isCumulative, selectedPeriods, timelineStartKey, timelineEndKey, groupingMode, adminLevel,
+    ingestionMode, isZenMode,
     palette, setPalette, globalBreaks, setGlobalBreaks, numClasses, setNumClasses,
     customColors, setCustomColors, isBreaksCustomized, resetBreaks, breaksStart, setBreaksStart,
     showLegendZeroRow, setShowLegendZeroRow, colorMode, displayMode, scope,
@@ -92,6 +94,13 @@ export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed
     rawRows: s.rawRows,
     dataKeys: s.dataKeys,
     periods: s.periods,
+    currentStep: s.currentStep,
+    isCumulative: s.isCumulative,
+    selectedPeriods: s.selectedPeriods,
+    timelineStartKey: s.timelineStartKey,
+    timelineEndKey: s.timelineEndKey,
+    groupingMode: s.groupingMode,
+    adminLevel: s.adminLevel,
     ingestionMode: s.ingestionMode,
     isZenMode: s.isZenMode,
     palette: s.palette,
@@ -162,19 +171,73 @@ export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed
   const hasColorDrivenByColumn = categoryEntries.length > 0
     ? pointCategoryVisual !== 'shape'
     : (Boolean(dataKeys.color) && colorMode === 'custom')
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(cb)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(cb)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
   const usesPointValueColor = geoMode === 'coordinate'
     && hasNumericPointVal
     && pointStyle !== 'heatmap'
     && pointColorStrategy === 'value'
     && !hasColorDrivenByColumn
   const autoKdeBandwidthKm = useMemo(() => {
+    void currentStep
+    void isCumulative
+    void selectedPeriods
+    void timelineStartKey
+    void timelineEndKey
+    void groupingMode
+    void dataKeys
+    void periods
+    void ingestionMode
+    void geoTick
     if (!isHeatmapMode || rawRows.length === 0) return kdeBandwidthKm
     const slice = getActiveCoordinatesSlice(undefined, scope)
-    const pts = slice
-      .filter(pt => !hasNumericPointVal || pt.value > 0)
-      .map(pt => ({ lat: pt.lat, lng: pt.lng, weight: hasNumericPointVal && kdeWeighted ? pt.value : 1 }))
-    return pts.length > 0 ? computeSilvermanBandwidthKm(pts) : kdeBandwidthKm
-  }, [isHeatmapMode, rawRows.length, scope, hasNumericPointVal, kdeWeighted, kdeBandwidthKm])
+    const out = getCoordinateKdeSurface(slice, {
+      scope,
+      adminLevel,
+      hasNumericVal: hasNumericPointVal,
+      palette,
+      customColors,
+      kdeKernel,
+      kdeBandwidthMode: 'auto',
+      kdeBandwidthKm,
+      kdeScaleMode,
+      kdeWeighted,
+      kdeClipToScope: false,
+      kdeOpacity,
+      skipRender: true,
+    })
+    return out.bandwidthKm || kdeBandwidthKm
+  }, [
+    isHeatmapMode,
+    rawRows,
+    dataKeys,
+    periods,
+    currentStep,
+    isCumulative,
+    selectedPeriods,
+    timelineStartKey,
+    timelineEndKey,
+    groupingMode,
+    adminLevel,
+    ingestionMode,
+    scope,
+    hasNumericPointVal,
+    palette,
+    customColors,
+    kdeKernel,
+    kdeWeighted,
+    kdeBandwidthKm,
+    kdeScaleMode,
+    kdeOpacity,
+    geoTick,
+  ])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(true)
   const paletteContainerRef = useRef<HTMLDivElement>(null)
@@ -461,6 +524,30 @@ export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed
                     onChange={(e) => setBubbleScale(parseFloat(e.target.value))}
                     className="w-full flex-1 min-w-0 h-1 accent-indigo-500 cursor-pointer appearance-none bg-slate-300 dark:bg-slate-700 rounded-full [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:shadow"
                   />
+                </div>
+              </div>
+            )}
+
+            {isHeatmapMode && palette === 'Custom' && (
+              <div className="flex flex-col gap-1 mt-1 p-1.5 rounded bg-slate-500/5 border border-spatio-border/20">
+                <span className="text-[9px] font-bold text-slate-700 dark:text-slate-200">
+                  {isTh ? 'เฉดสี Heatmap (กำหนดเอง)' : 'Custom Heatmap Stops'}
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(customColors.length > 0 ? customColors : COLOR_PALETTES.YlOrRd).map((c, idx, arr) => (
+                    <input
+                      key={idx}
+                      type="color"
+                      value={c}
+                      onChange={(e) => {
+                        const base = [...arr]
+                        base[idx] = e.target.value
+                        setCustomColors(base)
+                      }}
+                      title={`Stop ${idx + 1}`}
+                      className="w-5 h-5 p-0 border-0 rounded cursor-pointer shrink-0 bg-transparent"
+                    />
+                  ))}
                 </div>
               </div>
             )}
@@ -1009,7 +1096,7 @@ export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed
                   ))}
                 </div>
 
-                {hasNumericPointVal && pointCategoryVisual === 'shape' && (
+                {usesPointValueColor && pointCategoryVisual === 'shape' && (
                   <p className="text-[9px] text-indigo-600 dark:text-indigo-400 leading-snug">
                     {isTh ? 'รูปร่างตามหมวดหมู่ + สีไล่ระดับตามค่าตัวเลข' : 'Shape by category + color by numeric value'}
                   </p>
@@ -1021,7 +1108,7 @@ export const Sidebar = memo(function Sidebar({ activePage, onNavigate, collapsed
                     <div key={entry.label} className="flex items-center gap-1.5 bg-white/60 dark:bg-slate-900/60 border border-slate-300/40 dark:border-slate-800 rounded px-1.5 py-1">
                       <PointShapeIcon
                         shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
-                        color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : entry.color}
+                        color={pointCategoryVisual === 'shape' ? (usesPointValueColor ? '#94a3b8' : pointColor) : entry.color}
                         size={14}
                         className="shrink-0"
                       />

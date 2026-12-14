@@ -506,7 +506,7 @@ export function ExportStudio() {
                     <span className="text-[11px] font-bold text-slate-400">
                       {isTh ? 'รูปแบบไฟล์แอนิเมชัน' : 'Animation Format'}
                     </span>
-                    {videoMapOnly && (!showBaseMap || videoTransparent) && (
+                    {videoMapOnly && (!(primaryMapShowBaseMap ?? showBaseMap) || (videoFormat !== 'mp4' && videoTransparent)) && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[9px] font-bold">
                         ⚡ Fast Vector Render
                       </span>

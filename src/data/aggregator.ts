@@ -142,7 +142,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
     const dateVal = row[keys.date]
     if (dateVal === undefined || dateVal === null || dateVal === '') return
 
-    const d = parseDate(dateVal)
+    const d = parseDate(dateVal, mode)
     if (!d) return
 
     const key = toDateKey(d, mode)
@@ -162,7 +162,7 @@ export async function buildDictionary(rows: any[], keys: any, mode: DateMode) {
       const rawVal = row[keys.value]
       if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
         const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
-        val = isNaN(parsed) ? 0 : parsed
+        val = Number.isFinite(parsed) ? parsed : 0
       } else {
         val = 0
       }
@@ -249,9 +249,10 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
   // Parse time headers strictly — คอลัมน์แปลกปลอมที่ไม่ใช่วันที่/สัปดาห์จะถูกตัดทิ้งอัตโนมัติ
   const yearFormat = useAppStore.getState().yearFormat || 'ce'
   const language = useAppStore.getState().language || 'th'
+  const groupingMode = useAppStore.getState().groupingMode
   const validTimeCols: string[] = []
   timeCols.forEach(col => {
-    const parsed = parseWideTimeHeader(col)
+    const parsed = parseWideTimeHeader(col, groupingMode)
     if (!parsed) return
     validTimeCols.push(col)
     const label = parsed.labelMode !== 'raw'
@@ -271,9 +272,9 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
     let tKey = ''
 
     if (keys.lat && keys.lng) {
-      const lat = parseFloat(String(row[keys.lat] || '').trim())
-      const lng = parseFloat(String(row[keys.lng] || '').trim())
-      if (!isNaN(lat) && !isNaN(lng)) {
+      const lat = parseFloat(String(row[keys.lat] ?? '').trim())
+      const lng = parseFloat(String(row[keys.lng] ?? '').trim())
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
         const resolvedCoord = resolveLocationByCoordinates(lat, lng)
         if (resolvedCoord && resolvedCoord.pCode) {
           pKey = resolvedCoord.pCode
@@ -305,7 +306,7 @@ export async function buildWideDictionary(rows: any[], keys: any, timeCols: stri
       let val = 0
       if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
         const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
-        val = isNaN(parsed) ? 0 : parsed
+        val = Number.isFinite(parsed) ? parsed : 0
       }
 
       if (val <= 0 && !hasExplicitColor) return
@@ -368,7 +369,7 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
       const rawVal = row[keys.value]
       if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
         const parsed = parseFloat(String(rawVal).replace(/,/g, '').trim())
-        val = isNaN(parsed) ? 0 : parsed
+        val = Number.isFinite(parsed) ? parsed : 0
       } else {
         val = 0
       }
@@ -380,9 +381,9 @@ export async function buildStaticDictionary(rows: any[], keys: any) {
     let tKey = ''
 
     if (keys.lat && keys.lng) {
-      const lat = parseFloat(String(row[keys.lat] || '').trim())
-      const lng = parseFloat(String(row[keys.lng] || '').trim())
-      if (!isNaN(lat) && !isNaN(lng)) {
+      const lat = parseFloat(String(row[keys.lat] ?? '').trim())
+      const lng = parseFloat(String(row[keys.lng] ?? '').trim())
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
         const resolvedCoord = resolveLocationByCoordinates(lat, lng)
         if (resolvedCoord && resolvedCoord.pCode) {
           pKey = resolvedCoord.pCode
@@ -764,7 +765,7 @@ export function calculateGlobalStats(
           let sum = 0
           matchedCols.forEach(({ col }) => {
             const parsed = parseFloat(String(row[col] ?? '').replace(/,/g, '').trim())
-            if (!isNaN(parsed) && parsed > 0) sum += parsed
+            if (Number.isFinite(parsed) && parsed > 0) sum += parsed
           })
           if (sum > 0) {
             const prev = stationCumMap.get(stationKey)
@@ -779,7 +780,7 @@ export function calculateGlobalStats(
           }
           matchedCols.forEach(({ col, label }) => {
             const parsed = parseFloat(String(row[col] ?? '').replace(/,/g, '').trim())
-            if (!isNaN(parsed) && parsed > 0) {
+            if (Number.isFinite(parsed) && parsed > 0) {
               const prev = entry!.cols.get(col)
               if (prev) prev.val += parsed
               else entry!.cols.set(col, { val: parsed, label })
@@ -808,7 +809,7 @@ export function calculateGlobalStats(
         let val = 1
         if (hasValCol) {
           const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
-          val = isNaN(parsed) ? 0 : parsed
+          val = Number.isFinite(parsed) ? parsed : 0
         }
         if (val <= 0) return
 
@@ -831,7 +832,7 @@ export function calculateGlobalStats(
         const lng = parseFloat(String(row[dataKeys.lng] ?? '').trim())
         if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isPointInScope(lat, lng, scope)) return
 
-        const d = parseDate(row[dataKeys.date])
+        const d = parseDate(row[dataKeys.date], modeToUse)
         if (!d || isNaN(d.getTime())) return
         const pKey = toDateKey(d, modeToUse)
         const periodMatch = periodByKey.get(pKey)
@@ -840,7 +841,7 @@ export function calculateGlobalStats(
         let val = 1
         if (hasValCol) {
           const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
-          val = isNaN(parsed) ? 0 : parsed
+          val = Number.isFinite(parsed) ? parsed : 0
         }
         if (val <= 0) return
 
@@ -1156,7 +1157,7 @@ export function calculatePerAreaSummaries(
           let rowSum = 0
           for (const { col } of matchedCols) {
             const parsed = parseFloat(String(row[col] ?? '').replace(/,/g, '').trim())
-            if (!isNaN(parsed) && parsed > 0) {
+            if (Number.isFinite(parsed) && parsed > 0) {
               colVals.set(col, parsed)
               rowSum += parsed
             }
@@ -1215,7 +1216,7 @@ export function calculatePerAreaSummaries(
         let pKey = STATIC_KEY
         let dateLabel = lastPeriodLabel
         if (!isStatic && hasDateCol) {
-          const d = parseDate(row[dataKeys.date])
+          const d = parseDate(row[dataKeys.date], modeToUse)
           if (!d || isNaN(d.getTime())) return null
           pKey = toDateKey(d, modeToUse)
           const periodMatch = periodByKey.get(pKey)
@@ -1225,7 +1226,7 @@ export function calculatePerAreaSummaries(
         let val = 1
         if (hasValCol) {
           const parsed = parseFloat(String(row[dataKeys.value] ?? '').replace(/,/g, '').trim())
-          val = isNaN(parsed) ? 0 : parsed
+          val = Number.isFinite(parsed) ? parsed : 0
         }
         if (val <= 0) return null
         const rawColor = dataKeys.color ? String(row[dataKeys.color] ?? '').trim() : ''

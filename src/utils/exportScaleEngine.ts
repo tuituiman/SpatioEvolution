@@ -221,6 +221,7 @@ export interface ResolvedLegendBreaksInfo {
   mode: 'shared-canvas' | 'per-map'
   linkedMapId: string | null
   scopes: Scope[]
+  effectiveScope: Scope
 }
 
 /** Resolve breaks & bound map/scopes metadata for a specific Legend widget */
@@ -240,15 +241,16 @@ export function resolveLegendWidgetBreaks(
     const mapCfg = linkedMapId ? (state.widgetConfigs[linkedMapId] as MapWidgetConfig | undefined) : undefined
     const targetScope = mapCfg?.customScope ?? state.scope
     const breaks = resolveExportMapBreaks(state, linkedMapId, true)
-    return { breaks, mode, linkedMapId, scopes: [targetScope] }
+    return { breaks, mode, linkedMapId, scopes: [targetScope], effectiveScope: targetScope }
   }
 
   const scopes =
     mapWidgets.length > 0
       ? mapWidgets.map(w => (state.widgetConfigs[w.id] as MapWidgetConfig | undefined)?.customScope ?? state.scope)
       : [state.scope]
+  const effectiveScope = getExportUnionScope(state.canvasWidgets, state.widgetConfigs, state.scope)
   const breaks = resolveExportMapBreaks(state, null, true)
-  return { breaks, mode, linkedMapId: null, scopes }
+  return { breaks, mode, linkedMapId: null, scopes, effectiveScope }
 }
 
 export type LegendBandsInput = ExportMapBreaksInput &
@@ -266,6 +268,7 @@ export type LegendBandsInput = ExportMapBreaksInput &
   Partial<
     Pick<
       AppState,
+      | 'pointColor'
       | 'pointColorStrategy'
       | 'kdeKernel'
       | 'kdeBandwidthMode'
@@ -281,7 +284,7 @@ export function resolveLegendWidgetBands(
   state: LegendBandsInput,
   legendWidgetId: string
 ): LegendBandItem[] {
-  const { breaks, scopes } = resolveLegendWidgetBreaks(state, legendWidgetId)
+  const { breaks, effectiveScope } = resolveLegendWidgetBreaks(state, legendWidgetId)
   return computeActiveLegendBands({
     globalBreaks: breaks,
     breaksStart: state.breaksStart,
@@ -290,13 +293,15 @@ export function resolveLegendWidgetBands(
     geoMode: state.geoMode,
     colorMode: state.colorMode,
     pointStyle: state.pointStyle,
+    pointColor: state.pointColor,
     pointColorStrategy: state.pointColorStrategy,
     kdeKernel: state.kdeKernel,
     kdeBandwidthMode: state.kdeBandwidthMode,
     kdeBandwidthKm: state.kdeBandwidthKm,
     kdeScaleMode: state.kdeScaleMode,
     kdeWeighted: state.kdeWeighted,
-    scope: scopes[0] ?? state.scope,
+    scope: effectiveScope,
+    scaleScope: effectiveScope,
     adminLevel: state.adminLevel,
     language: state.language,
     pointCategoryVisual: state.pointCategoryVisual,

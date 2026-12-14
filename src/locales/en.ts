@@ -12,7 +12,7 @@ export const en: Record<TranslationKey, string> = {
   compact_rows: '• Data count: {count} rows',
   compact_periods: '• Time scale: {count} periods',
   compact_no_data: 'No active dataset loaded',
-  sidebar_import_prompt: 'Please import Excel/CSV files via the top-right button',
+  sidebar_import_prompt: 'Please import Excel/CSV files via the top-left button',
   assistant_title: 'Epidemiologist Assistant',
   gis_tips_title: 'GIS Assistant Tips',
   tip1_title: 'Timeline Hotkeys',

@@ -38,7 +38,7 @@ export function createDateCE(y: number, m: number, d: number): Date {
 // ──────────────────────────────────────────
 
 /** แปลงทุก format → Date object (null ถ้าไม่ได้) */
-export function parseDate(value: unknown): Date | null {
+export function parseDate(value: unknown, mode?: DateMode): Date | null {
   if (!value && value !== 0) return null;
   if (value instanceof Date) {
     const cloned = new Date(value.getTime());
@@ -59,7 +59,7 @@ export function parseDate(value: unknown): Date | null {
     _tryCompact(s) ??  // YYYYMMDD (no separator, CE or BE)
     _tryMonthStr(s) ?? // YYYY-MM
     _tryThai(s) ??     // DD/MM/YYYY or DD-MM-YYYY (BE or CE)
-    _tryWeekStr(s) ??  // YYYY-W01 or BE-W01
+    _tryWeekStr(s, mode) ??  // YYYY-W01 or BE-W01
     _tryNative(s)
   );
 }
@@ -94,7 +94,7 @@ export function toDateKey(date: Date, mode: DateMode): string {
 
 /** แปลง raw value → date key ในครั้งเดียว */
 export function parseToKey(value: unknown, mode: DateMode): string {
-  const d = parseDate(value);
+  const d = parseDate(value, mode);
   return d ? toDateKey(d, mode) : 'unknown';
 }
 
@@ -417,7 +417,7 @@ function _tryMonthStr(s: string): Date | null {
   return _validateDate(createDateCE(y, mo - 1, 1));
 }
 
-function _tryWeekStr(s: string): Date | null {
+function _tryWeekStr(s: string, mode?: DateMode): Date | null {
   const m = s.match(/^(\d{4})[-_]W(\d{1,2})$/i) || s.match(/^W(\d{1,2})$/i);
   if (!m) return null;
   let y = getFullYearCE(new Date());
@@ -430,6 +430,11 @@ function _tryWeekStr(s: string): Date | null {
   }
   if (isNaN(w) || w < 1 || w > 53) return null;
   if (y > 2400) y -= 543;
+  if (mode === 'weekly_epi') {
+    const jan1 = createDateCE(y, 0, 1);
+    const d = createDateCE(y, 0, 1 - jan1.getDay() + (w - 1) * 7);
+    return _validateDate(d);
+  }
   const d = createDateCE(y, 0, 4 + (w - 1) * 7);
   return _validateDate(d);
 }
@@ -447,7 +452,7 @@ export interface WideTimeHeaderInfo {
  * ตรวจจับและแปลงชื่อคอลัมน์เวลาสำหรับ Wide Matrix อย่างเข้มงวด
  * ป้องกันไม่ให้คอลัมน์ข้อความทั่วไป (เช่น "หมายเหตุ", "Station 1") ถูกตีความเป็นวันที่
  */
-export function parseWideTimeHeader(col: string): WideTimeHeaderInfo | null {
+export function parseWideTimeHeader(col: string, mode?: DateMode): WideTimeHeaderInfo | null {
   const s = String(col || '').trim();
   if (!s) return null;
 
@@ -475,7 +480,7 @@ export function parseWideTimeHeader(col: string): WideTimeHeaderInfo | null {
     return { date: yearDate, labelMode: 'yearly' };
   }
 
-  const weekDate = _tryWeekStr(s) ?? (parenMatch ? _tryWeekStr(candidate) : null);
+  const weekDate = _tryWeekStr(s, mode) ?? (parenMatch ? _tryWeekStr(candidate, mode) : null);
   if (weekDate) {
     return { date: weekDate, labelMode: 'raw' };
   }

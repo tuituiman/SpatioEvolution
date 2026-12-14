@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning 
 
 ---
 
+## [2.1.0] — 2026-12-15
+
+### ✨ Added
+- **2D Kernel Density Estimation (KDE) Heatmap** — Replaced fixed-circle heatmaps with Mercator-aligned 2D KDE (`Quartic Biweight` / `Gaussian`), Silverman's automatic bandwidth + `0.5–50 km` manual slider, `Global Max` (default) vs `Per-frame` scaling, weighted (`cases/km²`) vs unweighted (`pts/km²`) density, optional boundary clipping, opacity slider, and continuous KDE legends across Explorer, Compare Modal, and Export Studio
+- **Coordinate Point Customization & 10 km Buffer** — Added `By Value` vs `Single Color` strategy across `Points` / `Scaled` modes, heatmap `Overlay Points` color/visibility controls, and expanded boundary radius buffer presets up to `10,000 m`
+- **Multi-Area & Multi-Map Export Studio** — Added multiple independent map widgets with `shared-canvas` / `per-map` color scales, multi-level non-overlapping map callouts, line-chart default for multi-area Epi Curve comparison, and transparent background GIF / WebM streaming export
+
+### 🐛 Fixed
+- **Thailand DDC 7-Day Epi Week** — Aligned `weekly_epi` week numbering (including `_tryWeekStr` week-string imports) with Thailand Department of Disease Control's week numbers (`Week 1` = Sunday of Jan 1 week) while keeping full 7-day Sunday–Saturday windows
+- **Comprehensive System Bug Audit** — Fixed 34 verified issues spanning KDE grid undersampling & cumulative deduplication, `L.imageOverlay` z-order, transparent GIF RGB565 quantization buffer slicing, coordinate/KDE persistence & dataset switching guards, comparison/export legend synchronization, `Infinity` & `calcBreaks` edge cases, and restored map callouts default rendering (`263` passing unit/regression tests)
+
+---
+
 ## [2.0.0] — 2026-06-27
 
 ### ✨ Added

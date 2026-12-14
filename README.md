@@ -1,73 +1,96 @@
-# React + TypeScript + Vite
+# SpatioEvolution v2.1
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+> แพลตฟอร์มวิเคราะห์และนำเสนอข้อมูลเชิงพื้นที่และเวลาทางระบาดวิทยา (Spatial & Spatiotemporal Epidemiology Platform) — **ประมวลผลในเบราว์เซอร์ 100% (Offline-capable, Zero Server Upload)**
 
-Currently, two official plugins are available:
+- **Live Web App**: https://tuituiman.github.io/SpatioEvolution/
+- **Repository**: https://github.com/tuituiman/SpatioEvolution
+- **Changelog**: [CHANGELOG.md](./CHANGELOG.md)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+---
 
-## React Compiler
+## จุดเด่นและหลักการทำงาน (Overview)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **ความเป็นส่วนตัว 100%**: ไฟล์ Excel/CSV, GeoJSON และฐานข้อมูลเบราว์เซอร์ (`IndexedDB`) ประมวลผลบนเครื่องผู้ใช้ทั้งหมด ไม่มีการอัปโหลดข้อมูลผู้ป่วยหรือพิกัดออกไปยังเซิร์ฟเวอร์ใด
+- **รองรับหลายระดับการปกครองของไทย**: จังหวัด (`77`), อำเภอ/เขต (`928`), ตำบล/แขวง (`7,255`) และตัวกรอง `12` เขตสุขภาพ รวมถึงการเทียบหลายพื้นที่พร้อมกัน (Multi-Area Union Scope)
+- **สถิติเชิงพื้นที่และเวลาครบวงจร**: Choropleth, Proportional Bubble, Coordinate Points, **2D Kernel Density Estimation (KDE)**, **Thailand DDC Epi Week**, Epidemic Curve และ Side-by-Side Comparison
+- **Export Studio ระดับสิ่งพิมพ์/วิดีโอ**: จัดบอร์ดอิสระหลายกล่องแผนที่ Export PNG, MP4, **GIF/WebM พื้นหลังโปร่งใส** พร้อม Fast Vector Render
 
-## Expanding the ESLint configuration
+---
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## คู่มือการใช้งาน 4 ขั้นตอน (Quick Start Workflow)
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+### 1. นำเข้าข้อมูล (`Import Data` — ปุ่มซ้ายบน หรือลากไฟล์วางบนแผนที่)
+รองรับ `.xlsx`, `.xls`, `.csv` (แก้ภาษาไทยเพี้ยน/Mojibake และเลือกชีตได้อัตโนมัติ):
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+| รูปแบบตาราง | ลักษณะคอลัมน์ | ตัวอย่างการใช้งาน |
+| :--- | :--- | :--- |
+| **Line Listing** | 1 แถว = 1 ราย (มีคอลัมน์วันที่ + พื้นที่หรือพิกัด) | นับจำนวนผู้ป่วยรายวัน/สัปดาห์/เดือนอัตโนมัติ |
+| **Dynamic Long** | มีคอลัมน์วันที่ + พื้นที่/พิกัด + คอลัมน์ตัวเลขค่า (`Value`) | ข้อมูลสรุปยอดรายช่วงเวลา |
+| **Wide Matrix** | หัวคอลัมน์เป็นวันที่/สัปดาห์แนวนอน (เช่น `2026-01-01`, `W01`) | ตารางสรุปรายสัปดาห์แยกคอลัมน์ |
+| **Static Snapshot** | ไม่มีคอลัมน์วันที่ (มีเฉพาะพื้นที่/พิกัด + ค่าหรือสี) | อัตราป่วยรวม, สถานที่เสี่ยง, ข้อมูลจุดตรวจ |
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+- **ชื่อพื้นที่**: จับคู่ได้ทั้งภาษาไทย (มี/ไม่มีคำนำหน้า `จ.`, `อ.`, `ต.`, `เขต`, `แขวง`) และภาษาอังกฤษ รวมถึงคำว่า `เมือง` / `Mueang`
+- **วันที่**: รองรับ ISO (`YYYY-MM-DD`), ไทย (`DD/MM/YYYY` ทั้ง พ.ศ. และ ค.ศ.), เลขวันที่ของ Excel, รูปแบบย่อ `YYYYMMDD`, และรหัสสัปดาห์ (`YYYY-Wnn`)
+- **สี/หมวดหมู่กำหนดเอง (`Color` column)**: ใส่โค้ดสี CSS/Hex (เช่น `#ef4444`) หรือชื่อหมวดหมู่ข้อความ (ระบบแบ่งสีและรูปทรงหมุด 6 แบบให้อัตโนมัติ)
+
+---
+
+### 2. สำรวจบนแผนที่และควบคุมเวลา (`Map Explorer`)
+- **มุมมองพื้นที่ (`Admin`)**:
+  - เลือกระดับ `จังหวัด / อำเภอ / ตำบล` และโหมดแสดงผล **Choropleth** (ระบายสีพื้นที่) หรือ **Bubble** (วงกลมขนาดตามค่า)
+- **มุมมองพิกัด (`Coordinates` — เมื่อมีคอลัมน์ Lat / Lng)**:
+  - **Points**: หมุดพิกัด พร้อมปรับสีเดียว (`Single Color`) หรือแบ่งสีตามอัตรภาคชั้น (`By Value`), ปรับรูปทรงตามหมวดหมู่ และสร้าง **รัศมีขอบเขต (Buffer Radius)** ได้ `0 – 10,000 m` (`Off`, `500m`, `1km`, `2km`, `5km`, `10km`)
+  - **Scaled**: วงกลมขนาดแปรผันตามค่าตัวเลข (เลือกสีตามค่า หรือสีเดียวคงขนาดตามค่าได้)
+  - **Heatmap (2D KDE)**: คำนวณความหนาแน่นเชิงพื้นที่บน Web Mercator (หน่วย `ราย/ตร.กม.` หรือ `จุด/ตร.กม.`)
+    - เลือก Kernel: **Quartic (Biweight)** (ค่าเริ่มต้น) หรือ **Gaussian**
+    - เลือก Bandwidth ($h$): **Auto (Silverman's rule)** หรือ **Manual (`0.5–50 km`)**
+    - เลือก Color Scale: **Global Max** (เทียบความหนาแน่นข้ามช่วงเวลาด้วยสเกลเดียวกัน, ค่าเริ่มต้น) หรือ **Per-frame**
+    - ตั้งค่า **Weight by Numeric Value**, **Opacity (`20–100%`)**, **Clip to Boundary** (ปิดเป็นค่าเริ่มต้นเพื่อให้ความหนาแน่นกระจายข้ามเขตปกครองได้ตามจริง), และแสดง/เปลี่ยนสีจุดพิกัดซ้อนทับ (`Overlay Points`)
+- **การแบ่งช่วงเวลา (`Time Grouping`)**:
+  - รองรับ `รายวัน`, `รายสัปดาห์ (ISO)`, `รายสัปดาห์ (EPI)`, `รายเดือน`, `รายไตรมาส`, `รายไตรมาส (ปีงบฯ)`, `รายปี`, `รายปีงบประมาณ`
+  - **`รายสัปดาห์ (EPI)`**: นับตามเกณฑ์สัปดาห์ระบาดวิทยา กรมควบคุมโรค (สัปดาห์ที่ 1 เริ่มวันอาทิตย์ของสัปดาห์ที่มีวันที่ `1 ม.ค.` และคงครบ 7 วัน อาทิตย์–เสาร์)
+- **คีย์ลัดควบคุมไทม์ไลน์**:
+  - `Spacebar`: เล่น / หยุด Animation
+  - `←` / `→`: เลื่อนทีละช่วงเวลา
+  - คลิก/ลากบนกราฟ **Epi Curve**: คลิกแท่งเพื่อเลือก/ยกเลิกช่วง, กด `Shift` เพื่อเลือกเพิ่ม, หรือลากคลุมหลายช่วงเวลา (รองรับทั้งกราฟเส้น **Line** และกราฟแท่ง **Bar** และเทียบหลายพื้นที่ **Compare Areas**)
+
+---
+
+### 3. วิเคราะห์และเปรียบเทียบ (`Compare` & `Analytics`)
+- **Compare Modal (`เปรียบเทียบแผนที่`)**:
+  - **Compare Time**: เทียบ `2–4` ช่วงเวลาพร้อมกันบนหน้าจอเดียว
+  - **Compare Areas**: เทียบ `2–4` พื้นที่พร้อม Timeline Player ร่วมกัน เลือกสเกลสีได้ `Global` / `Shared` / `Per-Area` และสรุปยอด `Sum / Max / Points` รายจอ
+- **Spatial Statistics**: ตรวจสอบสหสัมพันธ์เชิงพื้นที่ (**Moran's I**), การกระจุกตัว (**DBSCAN**) และสรุปค่าสถิติ `Sum`, `Max`, `Min`, `Mean`, `Median`, `P25`, `P75`, Peak Location, และตาราง `เทียบรายพื้นที่ (รวม / สูงสุด)`
+
+---
+
+### 4. จัดหน้าและส่งออกผลลัพธ์ (`Export Studio`)
+- เพิ่มและจัดวาง **Map Widget** (ได้สูงสุดหลายกล่องพร้อม custom scope แยกแต่ละกล่อง), **Chart**, **Legend**, **Title**, **Logo**, **Text Annotation**, **Arrow**
+- เลือกป้ายกำกับบนแผนที่ได้หลายระดับพร้อมกัน (`เขตสุขภาพ`, `จังหวัด`, `อำเภอ`, `ตำบล`), กรอง Top-N / Threshold, กันป้ายซ้อน (Collision Avoidance) และลากปรับตำแหน่งป้ายได้
+- ส่งออกเป็น **PNG**, **MP4**, **GIF (รองรับพื้นหลังโปร่งใส)** และ **WebM (Alpha)** ทั้งแบบทั้งบอร์ด (`Full Board`) หรือเฉพาะแผนที่ (`Map Only`)
+
+---
+
+## การรันแบบ Offline / Local Development
+
+```bash
+# 1. ติดตั้ง dependencies
+npm install
+
+# 2. เปิดใช้งานแบบ offline ในเครื่อง (ใช้ --base=/ เพื่อโหลด assets/GeoJSON จากเครื่อง)
+npm run dev -- --base=/
+
+# 3. ตรวจสอบโค้ดและชุดทดสอบ (ESLint + TypeScript + Vitest 263 tests)
+npm run lint
+npx tsc -b --noEmit
+npm test
+
+# 4. Build ไฟล์ production
+VITE_BASE_PATH=/ npm run build
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+---
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+## License & Security
+- Static client-side application — no backend telemetry, no external data persistence.
+- ข้อมูลทั้งหมดถูกเก็บบนเบราว์เซอร์ของผู้ใช้เท่านั้น (`IndexedDB` พร้อมตัวตั้งค่าวันหมดอายุในหน้า Settings)

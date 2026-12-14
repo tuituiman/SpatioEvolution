@@ -154,7 +154,7 @@ function beginCaptureSession(
       const primaryShow = primaryId
         ? ((s.widgetConfigs[primaryId] as MapWidgetConfig | undefined)?.showBaseMap ?? s.showBaseMap)
         : s.showBaseMap
-      const isExportCanvasActive = Boolean(document.getElementById('spatio-capture-area'))
+      const isExportCanvasActive = Boolean(document.getElementById('spatio-map-export-wrapper'))
       const restoreVisible = isExportCanvasActive
         ? (!s.canvasSettings.transparentBg && primaryShow)
         : s.showBaseMap
@@ -497,6 +497,7 @@ export async function exportTimelineAsVideo(options: ExportVideoOptions): Promis
             transparent: effectiveTransparent,
             bgColor,
             startIdx,
+            endIdx,
             mapInstance: activeMapTarget?.mapInstance,
             scopeOverride: activeMapTarget?.scopeOverride,
             widgetId: activeMapTarget?.widgetId,

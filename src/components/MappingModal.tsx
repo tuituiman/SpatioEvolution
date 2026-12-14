@@ -176,7 +176,7 @@ export const MappingModal: React.FC = () => {
           if (pendingImport.fileBytes) {
             const bytesToRead = pendingImport.fileBytes
             loadXlsx().then(XLSX => {
-              if (cancelled) return
+              if (fileBytesRef.current !== bytesToRead) return
               try {
                 workbookRef.current = XLSX.read(bytesToRead, { type: 'array', cellDates: true })
               } catch (e) {
@@ -192,7 +192,7 @@ export const MappingModal: React.FC = () => {
 
         setMappingModalTab('mapping')
         setPendingImport(null)
-        return () => { cancelled = true }
+        return
       }
 
       if (consumedPendingRef.current) return
@@ -529,7 +529,6 @@ export const MappingModal: React.FC = () => {
         selectedLabelId: null,
         adminLevel: nextAdminLevel,
       })
-      setGeoMode(localGeoMode)
 
       setDataKeys(mergedKeys)
       setRawRows(localRows, {
@@ -544,6 +543,7 @@ export const MappingModal: React.FC = () => {
         sheetNames: sheetNames.length > 0 ? sheetNames : undefined,
         selectedSheet: selectedSheet || undefined,
       })
+      setGeoMode(localGeoMode)
 
       // Set colorMode & pointCategoryVisual before setPeriods (which calls syncStats)
       if (localGeoMode === 'coordinate') {

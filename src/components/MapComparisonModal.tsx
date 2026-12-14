@@ -881,6 +881,17 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     scopeBoundsRef.current = tempGeo.getBounds().isValid() ? tempGeo.getBounds() : null
   }, [isOpen, mode, adminLevel, scope, geoTick])
 
+  const unionCompareScope = useMemo<Scope>(
+    () => ({
+      region: 'all',
+      province: 'all',
+      district: 'all',
+      subdistrict: 'all',
+      areas: screenScopes.slice(0, Number(count)),
+    }),
+    [screenScopes, count]
+  )
+
   const renderPointLayerForMap = (
     idx: number,
     map: L.Map,
@@ -944,6 +955,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     }
 
     if (pointStyle === 'proportional') {
+      const markers: L.Layer[] = []
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0 && !pt.color) return
         const color = resolvePtColor(pt, basePointColor)
@@ -979,12 +991,31 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
             interactive: false,
           }))
         }
-        pointGroup.addLayer(marker)
+        markers.push(marker)
       })
+      markers.forEach(m => pointGroup.addLayer(m))
     } else if (pointStyle === 'heatmap') {
+      const kdeScaleScope: Scope =
+        mode === 'time'
+          ? scope
+          : areaScaleMode === 'global'
+            ? scope
+            : areaScaleMode === 'shared'
+              ? unionCompareScope
+              : targetScope
+      const kdeOverridePeriodKeys =
+        mode === 'time'
+          ? (useCumulative
+              ? periods.map(p => p.key)
+              : selectedPeriods.slice(0, Number(count)).filter(Boolean))
+          : (useCumulative ? periods.map(p => p.key) : (activeAreaPeriodKey ? [activeAreaPeriodKey] : undefined))
       mountKdeLayerOnGroup(pointGroup, sliceData, {
         paneName: 'bubblePane',
         scope: targetScope,
+        scaleScope: kdeScaleScope,
+        isCumulative: useCumulative,
+        startIdx: mode === 'time' && useCumulative ? clampedStart : 0,
+        overridePeriodKeys: kdeOverridePeriodKeys,
         adminLevel,
         hasNumericVal,
         palette,
@@ -1002,6 +1033,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         buildTooltip: pt => buildCompareTooltip(pt, textPatientLocation),
       })
     } else {
+      const markers: L.Layer[] = []
       sliceData.forEach(pt => {
         if (hasNumericVal && pt.value <= 0 && !pt.color) return
         const fillColor = resolvePtColor(pt, basePointColor)
@@ -1033,8 +1065,9 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
             interactive: false,
           }))
         }
-        pointGroup.addLayer(marker)
+        markers.push(marker)
       })
+      markers.forEach(m => pointGroup.addLayer(m))
     }
 
     pointGroup.addTo(map)
@@ -1103,8 +1136,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         if (adminLevel === 'subdistrict') title = `${t}, ${a}, ${p}`
       } else {
         const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-        const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-        const ct = t.replace(/^(ตำบล|ต\.)/, '').trim()
+        const ca = a.replace(/^(อำเภอ|เขต|อ\.)/, '').trim()
+        const ct = t.replace(/^(ตำบล|แขวง|ต\.)/, '').trim()
         title = `จ.${cp}`
         if (adminLevel === 'district') title = `อ.${ca}, ${title}`
         if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
@@ -1190,8 +1223,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
         if (adminLevel === 'subdistrict') title = `${tName}, ${a}, ${p}`
       } else {
         const cp = p.replace(/^(จังหวัด|จ\.)/, '').trim()
-        const ca = a.replace(/^(อำเภอ|อ\.)/, '').trim()
-        const ct = tName.replace(/^(ตำบล|ต\.)/, '').trim()
+        const ca = a.replace(/^(อำเภอ|เขต|อ\.)/, '').trim()
+        const ct = tName.replace(/^(ตำบล|แขวง|ต\.)/, '').trim()
         title = `จ.${cp}`
         if (adminLevel === 'district') title = `อ.${ca}, ${title}`
         if (adminLevel === 'subdistrict') title = `ต.${ct}, อ.${ca}, ${title}`
@@ -1389,6 +1422,9 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
     isCumulative,
     geoTick,
     dataKeys,
+    rawRows,
+    ingestionMode,
+    pointRadiusBuffer,
   ])
 
   const periodOptions = useMemo(() => {
@@ -1455,12 +1491,32 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
 
     if (isCoord) {
       if (pointStyle === 'heatmap') {
+        const useCumulative = mode === 'areas' ? compareCumulative : isCumulative
         const activePeriodKey = mode === 'areas' ? activeAreaPeriodKey : (selectedPeriods[0] || periods[currentStep]?.key || '')
-        const sliceData = activePeriodKey
-          ? getActiveCoordinatesSlice([activePeriodKey], mode === 'areas' ? scopeItemToScope(screenScopes[0] ?? { id: 'all', region: 'all', province: 'all', district: 'all', subdistrict: 'all', color: '#3b82f6' }) : scope)
+        const stepIdx = periods.findIndex(p => p.key === activePeriodKey)
+        const sliceStart = mode === 'areas' ? 0 : (stepIdx !== -1 ? Math.min(clampedStart, stepIdx) : 0)
+        const keysToUse = useCumulative && stepIdx !== -1
+          ? periods.slice(sliceStart, stepIdx + 1).map(p => p.key)
+          : (activePeriodKey ? [activePeriodKey] : [])
+        const legendScope: Scope =
+          mode === 'time'
+            ? scope
+            : areaScaleMode === 'global'
+              ? scope
+              : unionCompareScope
+        const sliceData = keysToUse.length > 0
+          ? getActiveCoordinatesSlice(keysToUse, legendScope)
           : []
+        const overridePeriodKeys =
+          mode === 'time'
+            ? (useCumulative ? periods.map(p => p.key) : selectedPeriods.slice(0, Number(count)).filter(Boolean))
+            : (useCumulative ? periods.map(p => p.key) : (activeAreaPeriodKey ? [activeAreaPeriodKey] : undefined))
         const kdeOut = getCoordinateKdeSurface(sliceData, {
-          scope: mode === 'time' ? scope : undefined,
+          scope: legendScope,
+          scaleScope: legendScope,
+          isCumulative: useCumulative,
+          startIdx: mode === 'time' && useCumulative ? clampedStart : 0,
+          overridePeriodKeys,
           adminLevel,
           hasNumericVal: hasNumericPointVal,
           palette,
@@ -1472,7 +1528,8 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
           kdeWeighted,
           kdeClipToScope: false,
           kdeOpacity,
-          gridMaxDim: 72,
+          gridMaxDim: 160,
+          skipRender: true,
         })
         const unit = kdeOut.weighted
           ? (isTh ? 'ราย/ตร.กม.' : 'cases/km²')
@@ -1516,7 +1573,7 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
             <div key={`cat-${idx}`} className="flex items-center gap-1">
               <PointShapeIcon
                 shape={pointCategoryVisual === 'color' ? 'circle' : entry.shape}
-                color={pointCategoryVisual === 'shape' ? (hasNumericPointVal ? '#94a3b8' : '#3b82f6') : entry.color}
+                color={pointCategoryVisual === 'shape' ? (hasNumericPointVal && pointColorStrategy === 'value' ? '#94a3b8' : (pointColor || '#3b82f6')) : entry.color}
                 size={12}
                 className="shrink-0"
               />
@@ -1888,16 +1945,70 @@ export const MapComparisonModal: React.FC<MapComparisonModalProps> = ({ isOpen, 
                     </div>
 
                     {/* Bottom-Right Mini Legend when Per-Area Scale is active */}
-                    {areaScaleMode === 'perArea' && perBands.length > 0 && (
-                      <div className="absolute bottom-2 right-2 z-[1000] px-1.5 py-1 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-md flex flex-col gap-0.5 max-w-[150px]">
-                        {perBands.map((b, bIdx) => (
-                          <div key={bIdx} className="flex items-center gap-1 text-[8px] text-spatio-text leading-tight">
-                            <span className="w-2.5 h-2 rounded-sm shrink-0" style={{ backgroundColor: b.color }} />
-                            <span className="font-mono tabular-nums truncate">{b.label}</span>
+                    {areaScaleMode === 'perArea' && (() => {
+                      if (geoMode === 'coordinate' && pointStyle === 'heatmap') {
+                        const sIdx = periods.findIndex(p => p.key === activeAreaPeriodKey)
+                        const areaKeys = compareCumulative && sIdx !== -1
+                          ? periods.slice(0, sIdx + 1).map(p => p.key)
+                          : (activeAreaPeriodKey ? [activeAreaPeriodKey] : [])
+                        const tScope = scopeItemToScope(screenItem)
+                        const areaSlice = areaKeys.length > 0 ? getActiveCoordinatesSlice(areaKeys, tScope) : []
+                        const kdeMini = getCoordinateKdeSurface(areaSlice, {
+                          scope: tScope,
+                          scaleScope: tScope,
+                          isCumulative: compareCumulative,
+                          startIdx: 0,
+                          overridePeriodKeys: compareCumulative ? periods.map(p => p.key) : (activeAreaPeriodKey ? [activeAreaPeriodKey] : undefined),
+                          adminLevel,
+                          hasNumericVal: hasNumericPointVal,
+                          palette,
+                          customColors,
+                          kdeKernel,
+                          kdeBandwidthMode,
+                          kdeBandwidthKm,
+                          kdeScaleMode,
+                          kdeWeighted,
+                          kdeClipToScope: false,
+                          kdeOpacity,
+                          gridMaxDim: 160,
+                          skipRender: true,
+                        })
+                        if (kdeMini.scaleMax <= 0) return null
+                        const unit = kdeMini.weighted ? (isTh ? 'ราย/ตร.กม.' : 'cases/km²') : (isTh ? 'จุด/ตร.กม.' : 'pts/km²')
+                        return (
+                          <div className="absolute bottom-2 right-2 z-[1000] px-1.5 py-1 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-md flex flex-col gap-0.5 max-w-[150px]">
+                            <div
+                              className="w-20 h-2 rounded-sm border border-spatio-border/50"
+                              style={{ background: `linear-gradient(to right, ${paletteColors.join(', ')})` }}
+                            />
+                            <div className="flex justify-between text-[7.5px] font-mono tabular-nums text-spatio-text">
+                              <span>0</span>
+                              <span className="font-bold">{formatKdeDensity(kdeMini.scaleMax)} {unit}</span>
+                            </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        )
+                      }
+                      const showMiniNumeric = geoMode === 'coordinate'
+                        ? (
+                            pointStyle !== 'heatmap' &&
+                            hasNumericPointVal &&
+                            pointColorStrategy === 'value' &&
+                            (pointCategoryEntries.length === 0 || pointCategoryVisual === 'shape') &&
+                            !(dataKeys.color && pointCategoryEntries.length === 0 && colorMode === 'custom')
+                          )
+                        : (showBoundaries && colorMode !== 'custom' && (displayMode === 'choropleth' || displayMode === 'bubble'))
+                      if (!showMiniNumeric || perBands.length === 0) return null
+                      return (
+                        <div className="absolute bottom-2 right-2 z-[1000] px-1.5 py-1 rounded-lg bg-spatio-surface/90 border border-spatio-border backdrop-blur-md shadow-md flex flex-col gap-0.5 max-w-[150px]">
+                          {perBands.map((b, bIdx) => (
+                            <div key={bIdx} className="flex items-center gap-1 text-[8px] text-spatio-text leading-tight">
+                              <span className="w-2.5 h-2 rounded-sm shrink-0" style={{ backgroundColor: b.color }} />
+                              <span className="font-mono tabular-nums truncate">{b.label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </>
                 )}
               </div>

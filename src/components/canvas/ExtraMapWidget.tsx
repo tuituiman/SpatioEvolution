@@ -27,7 +27,7 @@ import {
 } from '../../map/pointLayer'
 import { createPointMarker, type PointShape } from '../../map/pointShapes'
 import { getActiveScopeItems } from '../../utils/scopeHelpers'
-import { resolveExportMapBreaks } from '../../utils/exportScaleEngine'
+import { getExportUnionScope, resolveExportMapBreaks } from '../../utils/exportScaleEngine'
 import { MapCallouts } from '../MapCallouts'
 
 interface ExtraMapWidgetProps {
@@ -86,6 +86,7 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
     groupingMode,
     exportScaleSig,
     colorScaleMode,
+    canvasTheme,
     colorMode,
     geoMode,
     pointStyle,
@@ -140,6 +141,7 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
         })
         .join(';'),
       colorScaleMode: s.canvasSettings.colorScaleMode ?? 'shared-canvas',
+      canvasTheme: s.canvasSettings.theme,
       palette: s.palette,
       customColors: s.customColors,
       colorMode: s.colorMode,
@@ -211,7 +213,7 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
     widget.id, colorScaleMode, exportScaleSig, globalBreaks,
     isBreaksCustomized, scope, dictionary, rawRows, periods, adminLevel,
     geoMode, isCumulative, selectedPeriods, timelineStartKey, timelineEndKey,
-    numClasses, scaleStatsToRange, dataKeys, groupingMode,
+    numClasses, scaleStatsToRange, dataKeys, groupingMode, geoTick,
   ])
   const effectiveShowBaseMap = !isTransparentPreview && (mapConfig?.showBaseMap ?? showBaseMap)
   const effectiveShowBaseMapRef = useRef(effectiveShowBaseMap)
@@ -413,7 +415,10 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
 
     const filters = getScopeFilters(effectiveScope)
     const borderGroup = L.layerGroup([], { pane: PANES.BORDER.name })
-    const isWhiteBg = (showBoundaries && showZeroAreas) || (effectiveShowBaseMap && baseMapStyle === 'street')
+    const isWhiteBg =
+      (showBoundaries && showZeroAreas) ||
+      (effectiveShowBaseMap && baseMapStyle === 'street') ||
+      (!isTransparentPreview && !effectiveShowBaseMap && canvasTheme === 'light')
 
     const addBorderLevel = (lvl: 'province' | 'district' | 'subdistrict', color: string, weight: number, opacity: number) => {
       const lvlFeatures = registry.getFeatures(lvl)
@@ -453,6 +458,8 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
     showBoundaries,
     showZeroAreas,
     showBorders,
+    canvasTheme,
+    isTransparentPreview,
     mapVersion,
   ])
 
@@ -654,9 +661,15 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
         }
 
         if (pointStyle === 'heatmap') {
+          const { canvasWidgets: cWidgets, widgetConfigs: wConfigs } = useAppStore.getState()
+          const kdeScaleScope =
+            colorScaleMode === 'shared-canvas'
+              ? getExportUnionScope(cWidgets, wConfigs, scope)
+              : effectiveScope
           mountKdeLayerOnGroup(group, sliceData, {
             paneName: PANES.BUBBLE.name,
             scope: effectiveScope,
+            scaleScope: kdeScaleScope,
             adminLevel,
             hasNumericVal,
             palette,
@@ -674,6 +687,7 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
             buildTooltip: buildTip,
           })
         } else {
+          const markers: L.Layer[] = []
           sliceData.forEach(pt => {
             if (hasNumericVal && pt.value <= 0 && !pt.color) return
             const fillColor = resolveColor(pt, basePointColor)
@@ -705,8 +719,9 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
                 interactive: false,
               }))
             }
-            group.addLayer(marker)
+            markers.push(marker)
           })
+          markers.forEach(m => group.addLayer(m))
         }
 
         group.addTo(map)
@@ -795,12 +810,20 @@ export const ExtraMapWidget: React.FC<ExtraMapWidgetProps> = React.memo(({
     pointRadiusBuffer,
     bubbleScale,
     effectiveBreaks,
+    exportScaleSig,
     showBoundaries,
     showZeroAreas,
     hasNumericPointVal,
     pointCatMap,
+    rawRows,
+    groupingMode,
+    ingestionMode,
+    timelineEndKey,
+    dataKeys,
     dataKeys.color,
     dataKeys.value,
+    colorScaleMode,
+    scope,
     language,
     mapVersion,
   ])

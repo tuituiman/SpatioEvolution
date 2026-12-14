@@ -134,7 +134,8 @@ export function resolveChartAreas(opts: {
   }
 
   if (mode === 'linked-map') {
-    const linked = opts.canvasWidgets.find(w => w.type === 'map' && w.id === opts.linkedMapId)
+    const mapWidgets = opts.canvasWidgets.filter(w => w.type === 'map')
+    const linked = mapWidgets.find(w => w.id === opts.linkedMapId) ?? mapWidgets[0]
     if (linked) {
       const cfg = opts.widgetConfigs[linked.id] as { customScope?: Scope | null } | undefined
       const mapScope = cfg?.customScope ?? opts.globalScope

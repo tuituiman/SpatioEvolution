@@ -111,7 +111,16 @@ export function updateBorderVisibility(level: AppState['adminLevel'], effectiveS
   // "มีพื้นหลังขาว" ถ้า:
   // 1. เปิดระเบิดสีระบายขอบเขต (showBoundaries) และ เปิดระบายพื้นที่ว่างเป็นสีขาวทึบ (showZeroAreas)
   // 2. หรือเปิดแผนที่ฐานแบบสว่างปกติ (showBaseMap และ baseMapStyle เป็น street)
-  const isWhiteBg = (showBoundaries && showZeroAreas) || (showBaseMap && baseMapStyle === 'street')
+  const isExportLightBg =
+    !showBaseMap &&
+    !store.canvasSettings.transparentBg &&
+    store.canvasSettings.theme === 'light' &&
+    typeof document !== 'undefined' &&
+    Boolean(document.getElementById('spatio-map-export-wrapper'))
+  const isWhiteBg =
+    (showBoundaries && showZeroAreas) ||
+    (showBaseMap && baseMapStyle === 'street') ||
+    isExportLightBg
 
   const applyStyle = (layer: L.GeoJSON | null, style: { opacity: number; weight: number; color: string }, layerLevel: AppState['adminLevel']) => {
     if (!layer) return

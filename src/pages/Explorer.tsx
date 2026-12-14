@@ -10,7 +10,7 @@ import { useTranslation } from '../hooks/useTranslation'
 import { initMap, destroyMap, loadGeoDataFromJSON, ensureGeoLevelLoaded, getMap, setPanePriority, switchBaseMap, updateBaseMapVisibility, fitToScopeObject } from '../map/mapController'
 import { getScopeFilters } from '../map/layerUtils'
 import { getActiveScopeItems } from '../utils/scopeHelpers'
-import { resolveExportMapBreaks } from '../utils/exportScaleEngine'
+import { getExportUnionScope, resolveExportMapBreaks } from '../utils/exportScaleEngine'
 import { mountChoropleth, updateChoropleth, clearChoroplethColors, maskChoropleth, destroyChoropleth, forceRedrawChoropleth } from '../map/choroplethLayer'
 import { mountBubbles, destroyBubbles } from '../map/bubbleLayer'
 import { mountBorders, applyBorderScope, destroyBorders } from '../map/borderLayer'
@@ -202,6 +202,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     primaryMapCustomScope,
     primaryMapShowBaseMap,
     transparentBg,
+    canvasTheme,
     colorScaleMode,
     exportScaleSig,
     isBreaksCustomized,
@@ -302,6 +303,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       primaryMapCustomScope: primaryCfg?.customScope ?? null,
       primaryMapShowBaseMap: primaryCfg?.showBaseMap,
       transparentBg: Boolean(s.canvasSettings.transparentBg),
+      canvasTheme: s.canvasSettings.theme,
       colorScaleMode: s.canvasSettings.colorScaleMode ?? 'shared-canvas',
       exportScaleSig: scaleSig,
       isBreaksCustomized: s.isBreaksCustomized,
@@ -468,7 +470,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
     } else {
       destroyBorders()
     }
-  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, effectiveScope, baseMapStyle, effectiveShowBaseMap, showBoundaries, showZeroAreas, mapVersion])
+  }, [mapReady, geoLoaded, geoTick, showBorders, adminLevel, effectiveScope, baseMapStyle, effectiveShowBaseMap, showBoundaries, showZeroAreas, canvasTheme, transparentBg, mapVersion])
 
   // ── 2. Unified Map Data Update (The Source of Truth) ──
   useEffect(() => {
@@ -487,7 +489,12 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
       } else {
         destroyChoropleth()
       }
-      mountPointLayer(effectiveScope, effectiveBreaks)
+      let primaryKdeScaleScope = effectiveScope
+      if (isExportMode && colorScaleMode === 'shared-canvas') {
+        const { canvasWidgets: cw, widgetConfigs: wc } = useAppStore.getState()
+        primaryKdeScaleScope = getExportUnionScope(cw, wc, scope)
+      }
+      mountPointLayer(effectiveScope, effectiveBreaks, primaryKdeScaleScope)
     } else {
       destroyPointLayer()
 
@@ -532,7 +539,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
         destroyBubbles()
       }
     }
-  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, effectiveScope, dictionary, periods, currentStep, isCumulative, timelineStartKey, globalBreaks, effectiveBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode, kdeWeighted, kdeClipToScope, kdeOpacity, kdeShowPoints, kdePointColor, pointCategoryVisual, pointCategoryStyles, pointSize, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer])
+  }, [mapReady, geoLoaded, geoTick, adminLevel, displayMode, scope, effectiveScope, dictionary, periods, currentStep, isCumulative, timelineStartKey, timelineEndKey, globalBreaks, effectiveBreaks, palette, customColors, selectedPeriods, colorMode, geoMode, pointStyle, pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode, kdeWeighted, kdeClipToScope, kdeOpacity, kdeShowPoints, kdePointColor, pointCategoryVisual, pointCategoryStyles, pointSize, baseMapStyle, showBoundaries, showZeroAreas, layoutTrigger, mapVersion, bubbleScale, pointRadiusBuffer, isExportMode, colorScaleMode, exportScaleSig])
   // ── 2.5 Auto-sync Single Period Selection to Map Timeline ──
   useEffect(() => {
     if (selectedPeriods.size === 1) {
@@ -648,6 +655,7 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
               timelineStartKey: null,
               timelineEndKey: null,
               isPlaying: false,
+              isCumulative: false,
               labelCallouts: {},
               selectedLabelId: null,
               globalStats: null,
@@ -657,17 +665,6 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
               const v = String(r[freshKeys.color] ?? '').trim()
               return !!v && !isExplicitCssColor(v)
             })
-            if (isCoord && !!freshKeys.value && hasNonHexCat) {
-              useAppStore.getState().setPointCategoryVisual('shape')
-              setColorMode('value')
-            } else if (isCoord && !!freshKeys.color) {
-              useAppStore.getState().setPointCategoryVisual('both')
-              setColorMode('custom')
-            } else if (!hasDate && !!freshKeys.color) {
-              setColorMode('custom')
-            } else {
-              setColorMode('value')
-            }
             setDataKeys(freshKeys)
             setRawRows(rows, {
               fileName: file.name,
@@ -679,6 +676,17 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
               fileBytes: new Uint8Array(buf),
             })
             setGeoMode(isCoord ? 'coordinate' : 'admin')
+            if (isCoord && !!freshKeys.value && hasNonHexCat) {
+              useAppStore.getState().setPointCategoryVisual('shape')
+              setColorMode('value')
+            } else if (isCoord && !!freshKeys.color) {
+              useAppStore.getState().setPointCategoryVisual('both')
+              setColorMode('custom')
+            } else if (!hasDate && !!freshKeys.color) {
+              setColorMode('custom')
+            } else {
+              setColorMode('value')
+            }
             if (!isCoord) {
               const nextAdminLevel = freshKeys.subdistrict ? 'subdistrict' : freshKeys.district ? 'district' : 'province'
               setAdminLevel(nextAdminLevel)
@@ -1041,9 +1049,12 @@ export function Explorer({ isExportMode = false }: { isExportMode?: boolean }) {
 
       {/* Map Info Panel - shifted slightly inwards to avoid overlapping zoom control */}
       <div
-        style={{ bottom: `${effectiveBottomOffset}px` }}
+        style={{
+          bottom: `${effectiveBottomOffset}px`,
+          maxHeight: `calc(100% - ${effectiveBottomOffset + 16}px)`,
+        }}
         className={clsx(
-          'absolute right-12 z-[1000] transition-all duration-300 ease-out origin-bottom-right',
+          'absolute right-12 z-[1000] overflow-y-auto transition-all duration-300 ease-out origin-bottom-right',
           (isZenMode || isExportMode) ? 'opacity-0 translate-x-12 scale-95 pointer-events-none' : 'opacity-100 translate-x-0 scale-100'
         )}
       >

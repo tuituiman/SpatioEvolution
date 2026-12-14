@@ -41,6 +41,11 @@ export const CanvasWidgetItem: React.FC<Props> = React.memo(({ widget, isSelecte
     exportSubtitle,
     logoUrl,
     colorMode,
+    geoMode,
+    hasColorCol,
+    pointStyle,
+    pointColor,
+    pointColorStrategy,
     setIsWidgetInspectorOpen,
   } = useAppStore(useShallow(s => ({
     widgetConfig: s.widgetConfigs[widget.id],
@@ -50,6 +55,11 @@ export const CanvasWidgetItem: React.FC<Props> = React.memo(({ widget, isSelecte
     exportSubtitle: s.exportSubtitle,
     logoUrl: s.logoUrl,
     colorMode: s.colorMode,
+    geoMode: s.geoMode,
+    hasColorCol: Boolean(s.dataKeys.color),
+    pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
+    pointColorStrategy: s.pointColorStrategy,
     setIsWidgetInspectorOpen: s.setIsWidgetInspectorOpen,
   })))
 
@@ -477,7 +487,7 @@ export const CanvasWidgetItem: React.FC<Props> = React.memo(({ widget, isSelecte
                   </div>
                 ))}
               </div>
-            ) : (bands.length === 0 && colorMode === 'custom') ? (
+            ) : (bands.length === 0 && colorMode === 'custom' && (geoMode !== 'coordinate' || (pointStyle !== 'heatmap' && hasColorCol))) ? (
               <div className="flex items-center gap-1.5 py-0.5">
                 <div className="w-3.5 h-2.5 rounded bg-gradient-to-r from-red-500 via-emerald-400 to-blue-500 shrink-0 border border-slate-700/40" />
                 <span
@@ -489,6 +499,20 @@ export const CanvasWidgetItem: React.FC<Props> = React.memo(({ widget, isSelecte
                   className="font-medium font-sans"
                 >
                   {isTh ? 'สีกำหนดเองตามคอลัมน์สี' : 'Custom column colors'}
+                </span>
+              </div>
+            ) : (bands.length === 0 && geoMode === 'coordinate' && pointStyle !== 'heatmap' && pointColorStrategy === 'single') ? (
+              <div className="flex items-center gap-1.5 py-0.5 font-sans">
+                {renderSwatch(pointColor || '#3b82f6', config.swatch)}
+                <span
+                  style={{
+                    fontSize: `${config.labelFontSize ?? 10}px`,
+                    color: config.labelColor || (canvasTheme === 'dark' ? '#cbd5e1' : '#1e293b'),
+                    fontFamily: "'Inter', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif",
+                  }}
+                  className="font-medium whitespace-nowrap"
+                >
+                  {config.customLabels?.[0] || (isTh ? 'จุดพิกัด (สีเดียว)' : 'Coordinate Points')}
                 </span>
               </div>
             ) : (

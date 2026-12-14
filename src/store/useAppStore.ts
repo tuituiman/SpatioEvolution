@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { getPeriodLabel, isValidWideTimeHeader, type DateMode } from '../data/dateParser'
 import { isExplicitCssColor, type PointShape } from '../map/pointShapes'
 import { calculateGlobalStats, buildDictionary, buildStaticDictionary, buildWideDictionary, clearCumulativeCache } from '../data/aggregator'
-import { calcBreaks } from '../map/mapController'
+import { calcBreaks, getDecimalPlaces } from '../map/mapController'
 import { clearScopeCheckCache } from '../data/healthZones'
 import { clearKdeCache } from '../map/kdeEngine'
 import {
@@ -993,9 +993,13 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       })
   },
 
-  setDataKeys: (keys) => set(s => ({ dataKeys: { ...s.dataKeys, ...keys } })),
+  setDataKeys: (keys) => {
+    clearKdeCache()
+    set(s => ({ dataKeys: { ...s.dataKeys, ...keys } }))
+  },
   setDictionary: (dict) => set({ dictionary: dict }),
   setPeriods: (p) => {
+    clearKdeCache()
     set({
       periods: p,
       currentStep: 0,
@@ -1039,17 +1043,13 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
 
         let decimalPlaces = 0
         oldBreaks.forEach(v => {
-          const str = v.toString()
-          const dotIdx = str.indexOf('.')
-          if (dotIdx !== -1) {
-            const dec = str.length - dotIdx - 1
-            if (dec > decimalPlaces) decimalPlaces = dec
-          }
+          const dec = Math.min(15, getDecimalPlaces(v))
+          if (dec > decimalPlaces) decimalPlaces = dec
         })
 
         while (nextBreaks.length < targetLength) {
           lastVal = lastVal + step
-          const rounded = parseFloat(lastVal.toFixed(decimalPlaces))
+          const rounded = step >= 1e-15 ? parseFloat(lastVal.toFixed(decimalPlaces)) : lastVal
           nextBreaks.push(rounded)
         }
       }
@@ -1303,7 +1303,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
     set({ cropChartToRange: v })
     saveUIState('cropChartToRange', v).catch(() => { })
   },
-  setIngestionMode: (m) => set({ ingestionMode: m }),
+  setIngestionMode: (m) => { clearKdeCache(); set({ ingestionMode: m }) },
   setIsMappingOpen: (v) => set({ isMappingOpen: v }),
   setMapReady: (v) => set({ mapReady: v }),
   setColorMode: (m) => set({ colorMode: m }),
@@ -1325,25 +1325,34 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
         patch.pointCategoryVisual = 'both'
         patch.colorMode = 'custom'
       } else if (dataKeys.color) {
-        patch.colorMode = 'value'
+        patch.pointCategoryVisual = 'both'
+        patch.colorMode = 'custom'
       }
     }
     set(patch)
     saveUIState('geoMode', mode).catch(() => { })
     get().syncStats()
   },
-  setPointStyle: (style) => set({ pointStyle: style }),
-  setPointColor: (pointColor) => set({ pointColor }),
-  setPointColorStrategy: (pointColorStrategy) => set({ pointColorStrategy }),
-  setKdeKernel: (kdeKernel) => set({ kdeKernel }),
-  setKdeBandwidthMode: (kdeBandwidthMode) => set({ kdeBandwidthMode }),
-  setKdeBandwidthKm: (km) => set({ kdeBandwidthKm: Math.max(0.5, Math.min(50, Number.isFinite(km) ? km : 5)) }),
-  setKdeScaleMode: (kdeScaleMode) => set({ kdeScaleMode }),
-  setKdeWeighted: (kdeWeighted) => set({ kdeWeighted }),
-  setKdeClipToScope: (kdeClipToScope) => set({ kdeClipToScope }),
-  setKdeOpacity: (opacity) => set({ kdeOpacity: Math.max(0.2, Math.min(1, Number.isFinite(opacity) ? opacity : 0.75)) }),
-  setKdeShowPoints: (kdeShowPoints) => set({ kdeShowPoints }),
-  setKdePointColor: (kdePointColor) => set({ kdePointColor }),
+  setPointStyle: (style) => { set({ pointStyle: style }); saveUIState('pointStyle', style).catch(() => { }) },
+  setPointColor: (pointColor) => { set({ pointColor }); saveUIState('pointColor', pointColor).catch(() => { }) },
+  setPointColorStrategy: (pointColorStrategy) => { set({ pointColorStrategy }); saveUIState('pointColorStrategy', pointColorStrategy).catch(() => { }) },
+  setKdeKernel: (kdeKernel) => { set({ kdeKernel }); saveUIState('kdeKernel', kdeKernel).catch(() => { }) },
+  setKdeBandwidthMode: (kdeBandwidthMode) => { set({ kdeBandwidthMode }); saveUIState('kdeBandwidthMode', kdeBandwidthMode).catch(() => { }) },
+  setKdeBandwidthKm: (km) => {
+    const val = Math.max(0.5, Math.min(50, Number.isFinite(km) ? km : 5))
+    set({ kdeBandwidthKm: val })
+    saveUIState('kdeBandwidthKm', val).catch(() => { })
+  },
+  setKdeScaleMode: (kdeScaleMode) => { set({ kdeScaleMode }); saveUIState('kdeScaleMode', kdeScaleMode).catch(() => { }) },
+  setKdeWeighted: (kdeWeighted) => { set({ kdeWeighted }); saveUIState('kdeWeighted', kdeWeighted).catch(() => { }) },
+  setKdeClipToScope: (kdeClipToScope) => { set({ kdeClipToScope }); saveUIState('kdeClipToScope', kdeClipToScope).catch(() => { }) },
+  setKdeOpacity: (opacity) => {
+    const val = Math.max(0.2, Math.min(1, Number.isFinite(opacity) ? opacity : 0.75))
+    set({ kdeOpacity: val })
+    saveUIState('kdeOpacity', val).catch(() => { })
+  },
+  setKdeShowPoints: (kdeShowPoints) => { set({ kdeShowPoints }); saveUIState('kdeShowPoints', kdeShowPoints).catch(() => { }) },
+  setKdePointColor: (kdePointColor) => { set({ kdePointColor }); saveUIState('kdePointColor', kdePointColor).catch(() => { }) },
   setPointCategoryVisual: (mode) => set({ pointCategoryVisual: mode }),
   setPointCategoryStyle: (category, patch) => set(s => ({
     pointCategoryStyles: {
@@ -1357,7 +1366,11 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   resetPointCategoryStyles: () => set({ pointCategoryStyles: {} }),
   setPointSize: (size) => set({ pointSize: size }),
   setBubbleScale: (scale) => set({ bubbleScale: scale }),
-  setPointRadiusBuffer: (radius) => set({ pointRadiusBuffer: radius }),
+  setPointRadiusBuffer: (radius) => {
+    const val = Math.max(0, Math.min(10000, Number.isFinite(radius) ? radius : 0))
+    set({ pointRadiusBuffer: val })
+    saveUIState('pointRadiusBuffer', val).catch(() => { })
+  },
   setBaseMapStyle: (style) => set({ baseMapStyle: style }),
   setShowBoundaries: (show) => set({ showBoundaries: show }),
   setShowBaseMap: (show) => set({ showBaseMap: show }),
@@ -1497,6 +1510,29 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       if (ui.retentionDays !== undefined) patch.retentionDays = ui.retentionDays as number | null
       if (typeof ui.mapLabelTopPerArea === 'boolean') patch.mapLabelTopPerArea = ui.mapLabelTopPerArea
       if (typeof ui.mapLabelAvoidOverlap === 'boolean') patch.mapLabelAvoidOverlap = ui.mapLabelAvoidOverlap
+      if (ui.pointStyle === 'cluster' || ui.pointStyle === 'proportional' || ui.pointStyle === 'heatmap') {
+        patch.pointStyle = ui.pointStyle
+      }
+      if (typeof ui.pointColor === 'string' && ui.pointColor.trim()) patch.pointColor = ui.pointColor
+      if (ui.pointColorStrategy === 'value' || ui.pointColorStrategy === 'single') {
+        patch.pointColorStrategy = ui.pointColorStrategy
+      }
+      if (ui.kdeKernel === 'quartic' || ui.kdeKernel === 'gaussian') patch.kdeKernel = ui.kdeKernel
+      if (ui.kdeBandwidthMode === 'auto' || ui.kdeBandwidthMode === 'manual') patch.kdeBandwidthMode = ui.kdeBandwidthMode
+      if (typeof ui.kdeBandwidthKm === 'number' && Number.isFinite(ui.kdeBandwidthKm)) {
+        patch.kdeBandwidthKm = Math.max(0.5, Math.min(50, ui.kdeBandwidthKm))
+      }
+      if (ui.kdeScaleMode === 'global' || ui.kdeScaleMode === 'per-frame') patch.kdeScaleMode = ui.kdeScaleMode
+      if (typeof ui.kdeWeighted === 'boolean') patch.kdeWeighted = ui.kdeWeighted
+      if (typeof ui.kdeClipToScope === 'boolean') patch.kdeClipToScope = ui.kdeClipToScope
+      if (typeof ui.kdeOpacity === 'number' && Number.isFinite(ui.kdeOpacity)) {
+        patch.kdeOpacity = Math.max(0.2, Math.min(1, ui.kdeOpacity))
+      }
+      if (typeof ui.kdeShowPoints === 'boolean') patch.kdeShowPoints = ui.kdeShowPoints
+      if (typeof ui.kdePointColor === 'string' && ui.kdePointColor.trim()) patch.kdePointColor = ui.kdePointColor
+      if (typeof ui.pointRadiusBuffer === 'number' && Number.isFinite(ui.pointRadiusBuffer)) {
+        patch.pointRadiusBuffer = Math.max(0, Math.min(10000, ui.pointRadiusBuffer))
+      }
 
       if (Object.keys(patch).length > 0) set(patch)
 
@@ -1652,6 +1688,21 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
       arrows: [],
       storageUsageBytes: 0,
       pointCategoryStyles: {},
+      geoMode: 'admin',
+      colorMode: 'value',
+      pointStyle: 'cluster',
+      pointColor: '#3b82f6',
+      pointColorStrategy: 'value',
+      kdeKernel: 'quartic',
+      kdeBandwidthMode: 'auto',
+      kdeBandwidthKm: 5,
+      kdeScaleMode: 'global',
+      kdeWeighted: true,
+      kdeClipToScope: false,
+      kdeOpacity: 0.75,
+      kdeShowPoints: true,
+      kdePointColor: '#ffffff',
+      pointRadiusBuffer: 0,
       labelCallouts: {},
       selectedLabelId: null,
       selectedPeriods: new Set<string>(),
@@ -2134,9 +2185,21 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   deleteCanvasWidget: (id) => set(state => {
     debouncedSaveCanvasWidgets.cancel()
     debouncedSaveWidgetConfigs.cancel()
+    const deletedWidget = state.canvasWidgets.find(w => w.id === id)
     const filtered = state.canvasWidgets.filter(w => w.id !== id)
     const newConfigs = { ...state.widgetConfigs }
     delete newConfigs[id]
+    if (deletedWidget?.type === 'map') {
+      const fallbackMapId = filtered.find(w => w.type === 'map')?.id
+      for (const [wid, cfg] of Object.entries(newConfigs)) {
+        if (cfg && 'linkedMapId' in cfg && cfg.linkedMapId === id) {
+          const updated = { ...cfg }
+          if (fallbackMapId) updated.linkedMapId = fallbackMapId
+          else delete updated.linkedMapId
+          newConfigs[wid] = updated
+        }
+      }
+    }
     saveUIState('canvasWidgets', filtered).catch(() => { })
     saveUIState('widgetConfigs', newConfigs).catch(() => { })
     return {

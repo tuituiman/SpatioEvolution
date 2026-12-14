@@ -8,6 +8,7 @@ export interface KdePoint {
   lat: number
   lng: number
   weight: number
+  key?: string
 }
 
 export interface KdeComputeParams {
@@ -105,43 +106,43 @@ export function formatKdeDensity(val: number): string {
   return Math.round(val).toLocaleString()
 }
 
+function isValidLatLng(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
+}
+
 /**
  * Silverman's rule of thumb in 2D metric km (outlier-robust with median distance)
  */
 export function computeSilvermanBandwidthKm(points: KdePoint[]): number {
-  if (points.length <= 1) return 5
-
   let sumW = 0
   let sumLatW = 0
   let sumLngW = 0
+  const validPts: Array<{ lat: number; lng: number; w: number }> = []
   for (let i = 0; i < points.length; i++) {
     const pt = points[i]
-    const w = pt.weight > 0 && Number.isFinite(pt.weight) ? pt.weight : 1
-    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) continue
-    sumW += w
-    sumLatW += pt.lat * w
-    sumLngW += pt.lng * w
+    if (!isValidLatLng(pt.lat, pt.lng)) continue
+    if (!Number.isFinite(pt.weight) || pt.weight <= 0) continue
+    validPts.push({ lat: pt.lat, lng: pt.lng, w: pt.weight })
+    sumW += pt.weight
+    sumLatW += pt.lat * pt.weight
+    sumLngW += pt.lng * pt.weight
   }
-  if (sumW <= 0) return 5
+  if (validPts.length <= 1 || sumW <= 0) return 5
 
   const refLat = sumLatW / sumW
   const refLng = sumLngW / sumW
   const kmPerDegLng = KM_PER_DEG_LAT * Math.max(0.1, Math.cos((refLat * Math.PI) / 180))
 
-  const xs: number[] = []
-  const ys: number[] = []
-  const ws: number[] = []
-  for (let i = 0; i < points.length; i++) {
-    const pt = points[i]
-    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) continue
-    const w = pt.weight > 0 && Number.isFinite(pt.weight) ? pt.weight : 1
-    xs.push((pt.lng - refLng) * kmPerDegLng)
-    ys.push((pt.lat - refLat) * KM_PER_DEG_LAT)
-    ws.push(w)
+  const n = validPts.length
+  const xs: number[] = new Array(n)
+  const ys: number[] = new Array(n)
+  const ws: number[] = new Array(n)
+  for (let i = 0; i < n; i++) {
+    const pt = validPts[i]
+    xs[i] = (pt.lng - refLng) * kmPerDegLng
+    ys[i] = (pt.lat - refLat) * KM_PER_DEG_LAT
+    ws[i] = pt.w
   }
-
-  const n = xs.length
-  if (n <= 1) return 5
 
   let meanDistSq = 0
   for (let i = 0; i < n; i++) {
@@ -182,7 +183,7 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
 
   for (let i = 0; i < params.points.length; i++) {
     const pt = params.points[i]
-    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) continue
+    if (!isValidLatLng(pt.lat, pt.lng)) continue
     const w = params.weighted ? pt.weight : 1
     if (!Number.isFinite(w) || w <= 0) continue
     valid.push({ lat: pt.lat, lng: pt.lng, weight: w })
@@ -201,16 +202,31 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
         ? clampBandwidthKm(params.bandwidthKm)
         : computeSilvermanBandwidthKm(valid)
 
-  const supportKm = params.kernel === 'quartic' ? h : 3 * h
+  const rawLatSpan = Math.max(0.001, maxLat - minLat)
+  const rawLngSpan = Math.max(0.001, maxLng - minLng)
+  const avgLat = (minLat + maxLat) * 0.5
+  const cosAvg = Math.max(0.1, Math.cos((avgLat * Math.PI) / 180))
+  const maxDim = Math.max(24, Math.min(320, params.gridMaxDim ?? 160))
+  const rawMercSpan = Math.max(
+    1e-7,
+    latToMercY(Math.min(MAX_MERC_LAT, maxLat)) - latToMercY(Math.max(-MAX_MERC_LAT, minLat))
+  )
+  const rawLngRad = (rawLngSpan * Math.PI) / 180
+  const estWidth = rawLngRad >= rawMercSpan ? maxDim : Math.max(24, Math.round(maxDim * (rawLngRad / rawMercSpan)))
+  const estHeight = rawMercSpan >= rawLngRad ? maxDim : Math.max(24, Math.round(maxDim * (rawMercSpan / rawLngRad)))
+  const estCellDiagKm = Math.hypot((rawLngSpan * KM_PER_DEG_LAT * cosAvg) / estWidth, (rawLatSpan * KM_PER_DEG_LAT) / estHeight)
+  const isQuartic = params.kernel === 'quartic'
+  const estSplatH = valid.length <= 1 ? h : Math.max(h, estCellDiagKm * 0.75)
+
+  const supportKm = isQuartic ? estSplatH : 3 * estSplatH
   const padKm = supportKm * 1.05
   const padLat = padKm / KM_PER_DEG_LAT
-  const avgLat = (minLat + maxLat) * 0.5
-  const padLng = padKm / (KM_PER_DEG_LAT * Math.max(0.1, Math.cos((avgLat * Math.PI) / 180)))
+  const padLng = padKm / (KM_PER_DEG_LAT * cosAvg)
 
-  const south = Math.max(-MAX_MERC_LAT, minLat - padLat)
-  const north = Math.min(MAX_MERC_LAT, maxLat + padLat)
-  const west = Math.max(-180, minLng - padLng)
-  const east = Math.min(180, maxLng + padLng)
+  const south = Math.min(MAX_MERC_LAT - 0.001, Math.max(-MAX_MERC_LAT, minLat - padLat))
+  const north = Math.max(south + 0.001, Math.min(MAX_MERC_LAT, maxLat + padLat))
+  const west = Math.min(180 - 0.001, Math.max(-180, minLng - padLng))
+  const east = Math.max(west + 0.001, Math.min(180, maxLng + padLng))
 
   const mercTop = latToMercY(north)
   const mercBottom = latToMercY(south)
@@ -218,7 +234,6 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
   const lngSpanDeg = Math.max(1e-5, east - west)
   const lngSpanRad = (lngSpanDeg * Math.PI) / 180
 
-  const maxDim = Math.max(24, Math.min(320, params.gridMaxDim ?? 160))
   const width =
     lngSpanRad >= mercSpanY
       ? maxDim
@@ -243,11 +258,16 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
     colLng[c] = west + ((c + 0.5) / width) * lngSpanDeg
   }
 
-  const hSq = h * h
-  const invHSq = 1 / hSq
-  const supportLatDeg = supportKm / KM_PER_DEG_LAT
-  const isQuartic = params.kernel === 'quartic'
-  const normFactor = isQuartic ? 3 / (Math.PI * hSq) : 1 / (2 * Math.PI * hSq)
+  const cellKmY = ((north - south) * KM_PER_DEG_LAT) / height
+  const cellKmX = ((east - west) * KM_PER_DEG_LAT * cosAvg) / width
+  const cellDiagKm = Math.hypot(cellKmX, cellKmY)
+  // Prevent sub-pixel point drop-out when nationwide span makes grid cells wider than bandwidth h
+  const splatH = Math.max(h, cellDiagKm * 0.75)
+  const splatHSq = splatH * splatH
+  const invSplatHSq = 1 / splatHSq
+  const splatSupportKm = isQuartic ? splatH : 3 * splatH
+  const supportLatDeg = splatSupportKm / KM_PER_DEG_LAT
+  const normFactor = isQuartic ? 3 / (Math.PI * splatHSq) : 1 / (2 * Math.PI * splatHSq)
 
   let maxDensity = 0
   for (let i = 0; i < valid.length; i++) {
@@ -255,7 +275,7 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
     const w = pt.weight
     const ptKmY = pt.lat * KM_PER_DEG_LAT
     const cosAtPt = Math.max(0.1, Math.cos((pt.lat * Math.PI) / 180))
-    const ptSupportLngDeg = supportKm / (KM_PER_DEG_LAT * cosAtPt)
+    const ptSupportLngDeg = splatSupportKm / (KM_PER_DEG_LAT * cosAtPt)
 
     const mTop = latToMercY(Math.min(north, pt.lat + supportLatDeg))
     const mBot = latToMercY(Math.max(south, pt.lat - supportLatDeg))
@@ -272,7 +292,7 @@ export function computeKdeGrid(params: KdeComputeParams): KdeGridResult | null {
 
       for (let c = cMin; c <= cMax; c++) {
         const dx = (colLng[c] - pt.lng) * kmLng
-        const uSq = (dx * dx + dySq) * invHSq
+        const uSq = (dx * dx + dySq) * invSplatHSq
         let val: number
         if (isQuartic) {
           if (uSq >= 1) continue
@@ -421,33 +441,37 @@ export function renderKdeSurface(
   rawCtx.putImageData(imgData, 0, 0)
 
   let outCanvas = rawCanvas
-  if (opts.clipFeatures && opts.clipFeatures.length > 0) {
+  if (opts.clipFeatures !== undefined) {
     const clippedCanvas = document.createElement('canvas')
     clippedCanvas.width = width
     clippedCanvas.height = height
-    const clipCtx = clippedCanvas.getContext('2d')
-    if (clipCtx) {
-      const south = bounds[0][0]
-      const west = bounds[0][1]
-      const north = bounds[1][0]
-      const east = bounds[1][1]
-      const mercTop = latToMercY(north)
-      const mercBottom = latToMercY(south)
-      clipCtx.save()
-      traceFeatureClipPath(
-        clipCtx,
-        opts.clipFeatures,
-        west,
-        Math.max(1e-5, east - west),
-        mercTop,
-        Math.max(1e-7, mercTop - mercBottom),
-        width,
-        height
-      )
-      clipCtx.clip()
-      clipCtx.drawImage(rawCanvas, 0, 0)
-      clipCtx.restore()
+    if (opts.clipFeatures.length === 0) {
       outCanvas = clippedCanvas
+    } else {
+      const clipCtx = clippedCanvas.getContext('2d')
+      if (clipCtx) {
+        const south = bounds[0][0]
+        const west = bounds[0][1]
+        const north = bounds[1][0]
+        const east = bounds[1][1]
+        const mercTop = latToMercY(north)
+        const mercBottom = latToMercY(south)
+        clipCtx.save()
+        traceFeatureClipPath(
+          clipCtx,
+          opts.clipFeatures,
+          west,
+          Math.max(1e-5, east - west),
+          mercTop,
+          Math.max(1e-7, mercTop - mercBottom),
+          width,
+          height
+        )
+        clipCtx.clip()
+        clipCtx.drawImage(rawCanvas, 0, 0)
+        clipCtx.restore()
+        outCanvas = clippedCanvas
+      }
     }
   }
 
@@ -475,41 +499,81 @@ export function clearKdeCache(): void {
 
 export function computeKdeGlobalStats(params: {
   cacheKey: string
-  periodSlices: KdePoint[][]
+  periodSlices: KdePoint[][] | (() => KdePoint[][])
+  periodCount?: number
   kernel: KdeKernel
   bandwidthMode: KdeBandwidthMode
   bandwidthKm: number
   weighted: boolean
   isCumulative: boolean
   startIdx: number
+  gridMaxDim?: number
 }): KdeGlobalStats {
-  const fullKey = `${params.cacheKey}|${params.kernel}|${params.bandwidthMode}|${params.bandwidthKm}|${params.weighted ? 1 : 0}|${params.isCumulative ? 1 : 0}|${params.startIdx}|${params.periodSlices.length}`
+  const gridMaxDim = Math.max(24, Math.min(320, params.gridMaxDim ?? 160))
+  const expectedCount =
+    params.periodCount ?? (Array.isArray(params.periodSlices) ? params.periodSlices.length : 0)
+  const fullKey = `${params.cacheKey}|${params.kernel}|${params.bandwidthMode}|${params.bandwidthKm}|${params.weighted ? 1 : 0}|${params.isCumulative ? 1 : 0}|${params.startIdx}|${expectedCount}|${gridMaxDim}`
   const hit = _kdeGlobalCache.get(fullKey)
   if (hit) return hit
 
+  const slices = typeof params.periodSlices === 'function' ? params.periodSlices() : params.periodSlices
+  const clampedStart = Math.max(0, Math.min(params.startIdx, Math.max(0, slices.length - 1)))
+
+  const mergedByCoord = new Map<string, KdePoint>()
   const allPoints: KdePoint[] = []
-  const clampedStart = Math.max(0, Math.min(params.startIdx, Math.max(0, params.periodSlices.length - 1)))
-  for (let i = clampedStart; i < params.periodSlices.length; i++) {
-    const slice = params.periodSlices[i]
+  for (let i = clampedStart; i < slices.length; i++) {
+    const slice = slices[i]
     for (let j = 0; j < slice.length; j++) {
       const pt = slice[j]
-      if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) continue
+      if (!isValidLatLng(pt.lat, pt.lng)) continue
       const w = params.weighted ? pt.weight : 1
-      if (w > 0) allPoints.push({ lat: pt.lat, lng: pt.lng, weight: w })
+      if (!Number.isFinite(w) || w <= 0) continue
+
+      const key = pt.key ?? `${pt.lat.toFixed(6)},${pt.lng.toFixed(6)}`
+      const existing = mergedByCoord.get(key)
+      if (existing) {
+        if (params.weighted) existing.weight += w
+      } else {
+        const entry = { lat: pt.lat, lng: pt.lng, weight: w, key }
+        mergedByCoord.set(key, entry)
+        allPoints.push(entry)
+      }
     }
   }
 
   if (allPoints.length === 0) {
-    return { globalBandwidthKm: clampBandwidthKm(params.bandwidthKm), globalMaxDensity: 0 }
+    const emptyOut = { globalBandwidthKm: clampBandwidthKm(params.bandwidthKm), globalMaxDensity: 0 }
+    if (_kdeGlobalCache.size >= MAX_KDE_GLOBAL_CACHE) {
+      const firstKey = _kdeGlobalCache.keys().next().value
+      if (firstKey !== undefined) _kdeGlobalCache.delete(firstKey)
+    }
+    _kdeGlobalCache.set(fullKey, emptyOut)
+    return emptyOut
   }
 
+  const singleSlice = slices.length <= 1 ? (slices[clampedStart] ?? []) : null
+  const bwInput = singleSlice && singleSlice.length > 0 ? singleSlice : allPoints
   const globalBandwidthKm =
     params.bandwidthMode === 'manual'
       ? clampBandwidthKm(params.bandwidthKm)
-      : computeSilvermanBandwidthKm(allPoints)
+      : computeSilvermanBandwidthKm(bwInput)
 
   let globalMaxDensity = 0
-  if (params.isCumulative || params.periodSlices.length <= 1) {
+  if (slices.length <= 1) {
+    const targetSlice = singleSlice ?? []
+    if (targetSlice.length > 0) {
+      const res = computeKdeGrid({
+        points: targetSlice,
+        kernel: params.kernel,
+        bandwidthMode: 'manual',
+        bandwidthKm: globalBandwidthKm,
+        fixedBandwidthKm: globalBandwidthKm,
+        weighted: params.weighted,
+        gridMaxDim,
+      })
+      globalMaxDensity = res?.maxDensity ?? 0
+    }
+  } else if (params.isCumulative) {
     const res = computeKdeGrid({
       points: allPoints,
       kernel: params.kernel,
@@ -517,12 +581,12 @@ export function computeKdeGlobalStats(params: {
       bandwidthKm: globalBandwidthKm,
       fixedBandwidthKm: globalBandwidthKm,
       weighted: true,
-      gridMaxDim: 72,
+      gridMaxDim,
     })
     globalMaxDensity = res?.maxDensity ?? 0
   } else {
-    for (let i = clampedStart; i < params.periodSlices.length; i++) {
-      const slice = params.periodSlices[i]
+    for (let i = clampedStart; i < slices.length; i++) {
+      const slice = slices[i]
       if (slice.length === 0) continue
       const res = computeKdeGrid({
         points: slice,
@@ -531,7 +595,7 @@ export function computeKdeGlobalStats(params: {
         bandwidthKm: globalBandwidthKm,
         fixedBandwidthKm: globalBandwidthKm,
         weighted: params.weighted,
-        gridMaxDim: 72,
+        gridMaxDim,
       })
       if (res && res.maxDensity > globalMaxDensity) {
         globalMaxDensity = res.maxDensity

@@ -231,8 +231,10 @@ export const MapInspector: React.FC<Props> = ({ widgetId }) => {
                 onChange={e => {
                   const next = e.target.checked
                   setC({ showBaseMap: next })
-                  if (mapIndex === 0 || mapWidgets.length <= 1) {
+                  if (mapWidgets.length <= 1) {
                     setShowBaseMap(next)
+                    updateBaseMapVisibility(next)
+                  } else if (mapIndex === 0) {
                     updateBaseMapVisibility(next)
                   }
                   if (next && isTransparentBg) {

@@ -5,6 +5,7 @@ import { useAppStore, type LegendWidgetConfig, type MapWidgetConfig } from '../.
 import { getMap } from '../../map/mapController'
 import { computeActiveLegendBands } from '../../utils/legendHelpers'
 import { resolveLegendWidgetBands } from '../../utils/exportScaleEngine'
+import { registry } from '../../data/registry'
 import { MapCallouts } from '../MapCallouts'
 import { CanvasWidgetItem } from './CanvasWidgetItem'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -50,6 +51,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     mapVersion,
     geoMode,
     pointStyle,
+    pointColor,
     pointColorStrategy,
     kdeKernel,
     kdeBandwidthMode,
@@ -61,6 +63,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     rawRows,
     dataKeys,
     periods,
+    currentStep,
     ingestionMode,
     colorMode,
     scope,
@@ -96,6 +99,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     mapVersion: s.mapVersion,
     geoMode: s.geoMode,
     pointStyle: s.pointStyle,
+    pointColor: s.pointColor,
     pointColorStrategy: s.pointColorStrategy,
     kdeKernel: s.kdeKernel,
     kdeBandwidthMode: s.kdeBandwidthMode,
@@ -107,6 +111,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     rawRows: s.rawRows,
     dataKeys: s.dataKeys,
     periods: s.periods,
+    currentStep: s.currentStep,
     ingestionMode: s.ingestionMode,
     colorMode: s.colorMode,
     scope: s.scope,
@@ -126,6 +131,15 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number } | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => () => { dragCleanupRef.current?.() }, [])
+  const [geoTick, setGeoTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setGeoTick(v => v + 1)
+    registry.onLoadCallbacks.push(cb)
+    return () => {
+      const idx = registry.onLoadCallbacks.indexOf(cb)
+      if (idx !== -1) registry.onLoadCallbacks.splice(idx, 1)
+    }
+  }, [])
 
   const mapWidgets = useMemo(() => canvasWidgets.filter(w => w.type === 'map'), [canvasWidgets])
   const mapWidget = mapWidgets[0]
@@ -201,8 +215,13 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
 
   // Pre-calculate colors and bands for Legend widget
   const bands = useMemo(
-    () =>
-      computeActiveLegendBands({
+    () => {
+      void currentStep
+      void isCumulative
+      void selectedPeriods
+      void timelineStartKey
+      void geoTick
+      return computeActiveLegendBands({
         globalBreaks,
         breaksStart,
         palette,
@@ -210,6 +229,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
         geoMode,
         colorMode,
         pointStyle,
+        pointColor,
         pointColorStrategy,
         kdeKernel,
         kdeBandwidthMode,
@@ -225,8 +245,16 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
         dataKeys,
         periods,
         ingestionMode,
-      }),
-    [globalBreaks, breaksStart, palette, customColors, geoMode, colorMode, pointStyle, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode, kdeWeighted, scope, adminLevel, language, pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods, ingestionMode]
+      })
+    },
+    [
+      globalBreaks, breaksStart, palette, customColors, geoMode, colorMode,
+      pointStyle, pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode,
+      kdeBandwidthKm, kdeScaleMode, kdeWeighted, scope, adminLevel, language,
+      pointCategoryVisual, pointCategoryStyles, rawRows, dataKeys, periods,
+      ingestionMode, currentStep, isCumulative, selectedPeriods, timelineStartKey,
+      geoTick,
+    ]
   )
 
   const colorScaleMode = canvasSettings.colorScaleMode ?? 'shared-canvas'
@@ -248,6 +276,8 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     return `${mapSig}|${legSig}`
   }, [canvasWidgets, widgetConfigs])
   const legendBandsById = useMemo(() => {
+    void currentStep
+    void geoTick
     const latest = useAppStore.getState()
     const stateSnap = {
       canvasSettings: { colorScaleMode },
@@ -274,6 +304,7 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
       customColors,
       colorMode,
       pointStyle,
+      pointColor,
       pointColorStrategy,
       kdeKernel,
       kdeBandwidthMode,
@@ -295,11 +326,11 @@ export const CanvasBoard: React.FC<Props> = React.memo(({ mapRef }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     legendScaleSig, colorScaleMode, scope, dictionary, rawRows,
-    periods, adminLevel, geoMode, isCumulative, selectedPeriods, timelineStartKey,
+    periods, currentStep, adminLevel, geoMode, isCumulative, selectedPeriods, timelineStartKey,
     timelineEndKey, numClasses, scaleStatsToRange, dataKeys, groupingMode,
     globalBreaks, breaksStart, palette, customColors, colorMode, pointStyle,
-    pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode,
-    kdeWeighted, language,
+    pointColor, pointColorStrategy, kdeKernel, kdeBandwidthMode, kdeBandwidthKm, kdeScaleMode,
+    kdeWeighted, language, geoTick,
     pointCategoryVisual, pointCategoryStyles, ingestionMode, isBreaksCustomized,
   ])
 

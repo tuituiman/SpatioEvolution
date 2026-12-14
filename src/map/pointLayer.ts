@@ -342,7 +342,7 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[], overrid
         const lng = parseFloat(String(row[dataKeys.lng] ?? '').trim())
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
 
-        const parsedDate = parseDate(row[dataKeys.date])
+        const parsedDate = parseDate(row[dataKeys.date], groupingMode)
         if (!parsedDate || isNaN(parsedDate.getTime())) continue
         const periodKey = toDateKey(parsedDate, groupingMode)
 
@@ -405,7 +405,11 @@ export function getActiveCoordinatesSlice(overridePeriodKeys?: string[], overrid
 /** 
  * เรนเดอร์จุดพิกัดจริงลงบน Leaflet Map ตาม pointStyle
  */
-export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreaks?: number[]): void {
+export function mountPointLayer(
+  overrideScope?: AppState['scope'],
+  overrideBreaks?: number[],
+  overrideScaleScope?: AppState['scope']
+): void {
   const map = getMap()
   if (!map) return
 
@@ -489,6 +493,7 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
 
   if (pointStyle === 'proportional') {
     // ── 1. Proportional Markers (ขนาดแปรผันตามค่าสถิติ + รูปร่างตามหมวดหมู่) ──
+    const markers: L.Layer[] = []
     sliceData.forEach(pt => {
       if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
@@ -514,7 +519,7 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
         className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2 shadow-2xl backdrop-blur-sm'
       })
 
-      // ── Draw Faded Community Radius Circle (in meters) ──
+      // ── Draw Faded Community Radius Circle (in meters) beneath all markers ──
       if (pointRadiusBuffer > 0) {
         const bufferCircle = L.circle([pt.lat, pt.lng], {
           pane: PANES.BUBBLE.name,
@@ -530,13 +535,15 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
         _pointLayerGroup!.addLayer(bufferCircle)
       }
 
-      _pointLayerGroup!.addLayer(marker)
+      markers.push(marker)
     })
+    markers.forEach(m => _pointLayerGroup!.addLayer(m))
   } else if (pointStyle === 'heatmap') {
     // ── 2. 2D KDE Density Surface Layer ──
     mountKdeLayerOnGroup(_pointLayerGroup!, sliceData, {
       paneName: PANES.BUBBLE.name,
       scope: overrideScope ?? store.scope,
+      scaleScope: overrideScaleScope ?? overrideScope ?? store.scope,
       adminLevel: store.adminLevel,
       hasNumericVal,
       palette,
@@ -555,6 +562,7 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
     })
   } else {
     // ── 3. Point Markers (รองรับสีและรูปร่างตามหมวดหมู่ / Hex / ค่าสถิติ / สีเดียวกำหนดเอง) ──
+    const markers: L.Layer[] = []
     sliceData.forEach(pt => {
       if (hasNumericVal && pt.value <= 0 && !pt.color) return
 
@@ -577,7 +585,7 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
         className: 'spatio-tooltip-leaflet border border-spatio-border bg-spatio-surface/90 rounded-lg p-2'
       })
 
-      // ── Draw Faded Community Radius Circle (in meters) ──
+      // ── Draw Faded Community Radius Circle (in meters) beneath all markers ──
       if (pointRadiusBuffer > 0) {
         const bufferCircle = L.circle([pt.lat, pt.lng], {
           pane: PANES.BUBBLE.name,
@@ -593,8 +601,9 @@ export function mountPointLayer(overrideScope?: AppState['scope'], overrideBreak
         _pointLayerGroup!.addLayer(bufferCircle)
       }
 
-      _pointLayerGroup!.addLayer(marker)
+      markers.push(marker)
     })
+    markers.forEach(m => _pointLayerGroup!.addLayer(m))
   }
 
   // ── 4. Spatiotemporal Drift Trajectory Overlay (เส้นทางการเคลื่อนตัวของโรค) ──
@@ -656,7 +665,7 @@ export interface ResolvePointColorOptions {
 
 /** Shared coordinate point color resolution across Leaflet, Comparison Modal, and Export Renderer */
 export function resolveCoordinatePointColor(pt: PointRecord, opts: ResolvePointColorOptions): string {
-  if (pt.color && isExplicitCssColor(pt.color)) {
+  if (opts.colorMode === 'custom' && pt.color && isExplicitCssColor(pt.color)) {
     return pt.color
   }
   if (pt.category && (opts.pointCategoryVisual === 'color' || opts.pointCategoryVisual === 'both')) {
@@ -675,6 +684,7 @@ export function resolveCoordinatePointColor(pt: PointRecord, opts: ResolvePointC
 
 export interface KdeLayerBuildOptions {
   scope?: AppState['scope']
+  scaleScope?: AppState['scope']
   adminLevel?: AppState['adminLevel']
   hasNumericVal: boolean
   palette: string
@@ -688,6 +698,10 @@ export interface KdeLayerBuildOptions {
   kdeOpacity: number
   gridMaxDim?: number
   overridePeriodKeys?: string[]
+  isCumulative?: boolean
+  startIdx?: number
+  endIdx?: number
+  skipRender?: boolean
 }
 
 export interface CoordinateKdeOutput {
@@ -699,14 +713,24 @@ export interface CoordinateKdeOutput {
 
 function getClipFeatures(scope: AppState['scope'] | undefined, adminLevel: AppState['adminLevel'] = 'province') {
   const active = scope ?? useAppStore.getState().scope
-  let features = registry.getFeatures(adminLevel)
+  const filters = getScopeFilters(active)
   let effLevel: AppState['adminLevel'] = adminLevel
-  if (features.length === 0 && adminLevel !== 'province') {
+  if (filters.rules && filters.rules.length > 0) {
+    const hasSub = filters.rules.some(r => Boolean(r.tCode))
+    const hasDist = filters.rules.some(r => Boolean(r.aCode))
+    if (hasSub) effLevel = 'subdistrict'
+    else if (hasDist) effLevel = 'district'
+  }
+  let features = registry.getFeatures(effLevel)
+  if (features.length === 0 && effLevel === 'subdistrict') {
+    features = registry.getFeatures('district')
+    effLevel = 'district'
+  }
+  if (features.length === 0 && effLevel !== 'province') {
     features = registry.getFeatures('province')
     effLevel = 'province'
   }
   if (features.length === 0) return undefined
-  const filters = getScopeFilters(active)
   if (!filters.rules) return features
   return features.filter(f => {
     const { pCode, aCode, tCode } = getLocKeys(f.properties, effLevel)
@@ -730,31 +754,74 @@ export function getCoordinateKdeSurface(
 
   let fixedBandwidthKm: number | undefined
   let scaleMaxOverride: number | undefined
+  const gridMaxDim = opts.gridMaxDim ?? 160
 
   if (opts.kdeScaleMode === 'global' && store.periods.length > 0) {
-    const activeScope = opts.scope ?? store.scope
-    const periodKeys = opts.overridePeriodKeys ?? store.periods.map(p => p.key)
-    const periodSlices: KdePoint[][] = periodKeys.map(pk => {
-      const s = getActiveCoordinatesSlice([pk], activeScope)
-      const out: KdePoint[] = []
-      for (let i = 0; i < s.length; i++) {
-        const pt = s[i]
-        if (opts.hasNumericVal && pt.value <= 0) continue
-        out.push({ lat: pt.lat, lng: pt.lng, weight: weighted ? pt.value : 1 })
-      }
-      return out
-    })
-    const startIdx = store.timelineStartKey ? Math.max(0, store.periods.findIndex(p => p.key === store.timelineStartKey)) : 0
-    const cacheKey = `${store.rawRows.length}|${store.periods.length}|${store.groupingMode}|${store.dataKeys.lat}|${store.dataKeys.lng}|${store.dataKeys.value}|${store.dataKeys.date}|${JSON.stringify(activeScope)}`
+    const activeScaleScope = opts.scaleScope ?? opts.scope ?? store.scope
+    let periodKeys: string[]
+    let startIdx: number
+    let effectiveCumulative: boolean
+
+    if (opts.overridePeriodKeys) {
+      periodKeys = opts.overridePeriodKeys
+      startIdx =
+        opts.startIdx !== undefined
+          ? Math.max(0, Math.min(opts.startIdx, Math.max(0, periodKeys.length - 1)))
+          : 0
+      effectiveCumulative = opts.isCumulative ?? false
+    } else if (store.selectedPeriods.size > 1) {
+      periodKeys = store.periods.filter(p => store.selectedPeriods.has(p.key)).map(p => p.key)
+      startIdx = 0
+      effectiveCumulative = true
+    } else {
+      const fullKeys = store.periods.map(p => p.key)
+      const rawStartIdx =
+        opts.startIdx !== undefined
+          ? opts.startIdx
+          : store.timelineStartKey
+            ? Math.max(0, fullKeys.indexOf(store.timelineStartKey))
+            : 0
+      startIdx = Math.max(0, Math.min(rawStartIdx, Math.max(0, fullKeys.length - 1)))
+      const rawEndIdx =
+        opts.endIdx !== undefined
+          ? opts.endIdx
+          : store.timelineEndKey
+            ? fullKeys.indexOf(store.timelineEndKey)
+            : -1
+      periodKeys =
+        rawEndIdx >= startIdx && rawEndIdx < fullKeys.length - 1
+          ? fullKeys.slice(0, rawEndIdx + 1)
+          : fullKeys
+      effectiveCumulative = opts.isCumulative ?? store.isCumulative
+    }
+
+    const cacheKey = `${store.activeDatasetId ?? ''}|${store.ingestionMode}|${store.rawRows.length}|${store.groupingMode}|${store.dataKeys.lat}|${store.dataKeys.lng}|${store.dataKeys.value}|${store.dataKeys.date}|${store.dataKeys.color ?? ''}|${opts.hasNumericVal ? 1 : 0}|${periodKeys.join(',')}|${JSON.stringify(activeScaleScope)}`
     const gStats = computeKdeGlobalStats({
       cacheKey,
-      periodSlices,
+      periodCount: periodKeys.length,
+      periodSlices: () =>
+        periodKeys.map(pk => {
+          const s = getActiveCoordinatesSlice([pk], activeScaleScope)
+          const out: KdePoint[] = []
+          for (let i = 0; i < s.length; i++) {
+            const pt = s[i]
+            if (opts.hasNumericVal && pt.value <= 0) continue
+            out.push({
+              lat: pt.lat,
+              lng: pt.lng,
+              weight: weighted ? pt.value : 1,
+              key: `${pt.lat.toFixed(5)},${pt.lng.toFixed(5)}|${pt.color || ''}`,
+            })
+          }
+          return out
+        }),
       kernel: opts.kdeKernel,
       bandwidthMode: opts.kdeBandwidthMode,
       bandwidthKm: opts.kdeBandwidthKm,
       weighted,
-      isCumulative: store.isCumulative && !opts.overridePeriodKeys,
-      startIdx: opts.overridePeriodKeys ? 0 : startIdx,
+      isCumulative: effectiveCumulative,
+      startIdx,
+      gridMaxDim,
     })
     if (gStats.globalBandwidthKm > 0) fixedBandwidthKm = gStats.globalBandwidthKm
     if (gStats.globalMaxDensity > 0) scaleMaxOverride = gStats.globalMaxDensity
@@ -769,6 +836,15 @@ export function getCoordinateKdeSurface(
     }
   }
 
+  if (opts.skipRender && fixedBandwidthKm !== undefined && scaleMaxOverride !== undefined) {
+    return {
+      surface: null,
+      bandwidthKm: fixedBandwidthKm,
+      scaleMax: scaleMaxOverride,
+      weighted,
+    }
+  }
+
   const gridRes = computeKdeGrid({
     points: kdePoints,
     kernel: opts.kdeKernel,
@@ -776,13 +852,22 @@ export function getCoordinateKdeSurface(
     bandwidthKm: opts.kdeBandwidthKm,
     fixedBandwidthKm,
     weighted,
-    gridMaxDim: opts.gridMaxDim ?? 160,
+    gridMaxDim,
   })
   if (!gridRes) {
     return {
       surface: null,
       bandwidthKm: fixedBandwidthKm ?? opts.kdeBandwidthKm,
       scaleMax: scaleMaxOverride ?? 0,
+      weighted,
+    }
+  }
+
+  if (opts.skipRender) {
+    return {
+      surface: null,
+      bandwidthKm: gridRes.bandwidthKm,
+      scaleMax: scaleMaxOverride ?? gridRes.maxDensity,
       weighted,
     }
   }
@@ -827,13 +912,15 @@ export function mountKdeLayerOnGroup(
 ): void {
   const { surface } = getCoordinateKdeSurface(sliceData, opts)
   if (surface && surface.dataUrl) {
-    group.addLayer(
-      L.imageOverlay(surface.dataUrl, surface.bounds, {
-        pane: opts.paneName,
-        interactive: false,
-        opacity: 1,
-      })
-    )
+    const overlay = L.imageOverlay(surface.dataUrl, surface.bounds, {
+      pane: opts.paneName,
+      interactive: false,
+      opacity: 1,
+    })
+    overlay.on('add', () => {
+      overlay.bringToBack()
+    })
+    group.addLayer(overlay)
   }
 
   const dotRadius = Math.max(2.5, Math.min(8, opts.pointSize * 0.55))

@@ -141,18 +141,23 @@ export const MapCallouts: React.FC<MapCalloutsProps> = memo(({
   )
   const isMultiLevel = geoMode !== 'coordinate' && effectiveLevels.length > 1
 
+  const hasLabelCallouts = Boolean(labelCallouts)
+
   // Ensure GeoJSON needed by active multi-level labels is loaded
   useEffect(() => {
-    if (!labelCallouts || mapLabelSource === 'none' || geoMode === 'coordinate') return
+    if (!hasLabelCallouts || mapLabelSource === 'none' || geoMode === 'coordinate') return
     let cancelled = false
     const tasks: Promise<void>[] = []
-    if (effectiveLevels.includes('province') || effectiveLevels.includes('region')) {
+    if (
+      (effectiveLevels.includes('province') || effectiveLevels.includes('region')) &&
+      registry.getFeatures('province').length === 0
+    ) {
       tasks.push(ensureGeoLevelLoaded('province'))
     }
-    if (effectiveLevels.includes('district')) {
+    if (effectiveLevels.includes('district') && registry.getFeatures('district').length === 0) {
       tasks.push(ensureGeoLevelLoaded('district'))
     }
-    if (effectiveLevels.includes('subdistrict')) {
+    if (effectiveLevels.includes('subdistrict') && registry.getFeatures('subdistrict').length === 0) {
       tasks.push(ensureGeoLevelLoaded('subdistrict'))
     }
     if (tasks.length === 0) return
@@ -160,7 +165,7 @@ export const MapCallouts: React.FC<MapCalloutsProps> = memo(({
       if (!cancelled) setGeoTick(v => v + 1)
     }).catch(err => console.warn('[MapCallouts] GeoJSON lazy-load error:', err))
     return () => { cancelled = true }
-  }, [effectiveLevels, labelCallouts, mapLabelSource, geoMode])
+  }, [effectiveLevels, hasLabelCallouts, mapLabelSource, geoMode])
 
   useEffect(() => {
     if (!map) return
@@ -209,7 +214,6 @@ export const MapCallouts: React.FC<MapCalloutsProps> = memo(({
 
   // ─── 1) คำนวณค่าสูงสุดของแต่ละพื้นที่ข้ามทุก period (สำหรับ top-N / threshold ที่คงที่) ───
   // ─── 2) Layout คงที่: ตำแหน่ง + ชื่อ + พื้นที่ที่จะแสดง (ไม่ขึ้นกับเฟรมปัจจุบัน) ───
-  const hasLabelCallouts = Boolean(labelCallouts)
   const stableLayout = useMemo(() => {
     void geoTick
     if (!hasLabelCallouts || !map || mapLabelSource === 'none') return []
