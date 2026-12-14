@@ -11,6 +11,7 @@ import {
   calcISOWeek,
   generatePeriods,
   getPeriodLabel,
+  getWeekRange,
 } from '../dateParser'
 
 // ──────────────────────────────────────────
@@ -210,6 +211,35 @@ describe('calcThaiEpiWeek()', () => {
     const result = calcThaiEpiWeek(new Date(2024, 11, 31))
     expect(result.weekNum).toBeGreaterThanOrEqual(1)
   })
+
+  it('matches Thailand DDC Epi Week schedule for 2569 (2026) with full 7-day Sun-Sat weeks', () => {
+    // Jan 1, 2026 is Thursday → Week 1 starts Sunday Dec 28, 2025 (2569-W01)
+    expect(calcThaiEpiWeek(d(2025, 12, 28)).label).toBe('2569-W01')
+    expect(calcThaiEpiWeek(d(2026, 1, 1)).label).toBe('2569-W01')
+    expect(calcThaiEpiWeek(d(2026, 1, 3)).label).toBe('2569-W01')
+    expect(getWeekRange(d(2026, 1, 1), 'epi', 'th')).toBe('28 ธ.ค. - 3 ม.ค.')
+
+    expect(calcThaiEpiWeek(d(2026, 1, 4)).label).toBe('2569-W02')
+    expect(calcThaiEpiWeek(d(2026, 1, 10)).label).toBe('2569-W02')
+
+    expect(calcThaiEpiWeek(d(2026, 6, 28)).label).toBe('2569-W27')
+    expect(calcThaiEpiWeek(d(2026, 7, 4)).label).toBe('2569-W27')
+
+    expect(calcThaiEpiWeek(d(2026, 11, 22)).label).toBe('2569-W48')
+    expect(calcThaiEpiWeek(d(2026, 11, 28)).label).toBe('2569-W48')
+
+    expect(calcThaiEpiWeek(d(2026, 12, 20)).label).toBe('2569-W52')
+    expect(calcThaiEpiWeek(d(2026, 12, 26)).label).toBe('2569-W52')
+
+    // Dec 27, 2026 is Sunday of the week containing Jan 1, 2027 → rolls into 2570-W01 (7 full days)
+    expect(calcThaiEpiWeek(d(2026, 12, 27)).label).toBe('2570-W01')
+  })
+
+  it('handles 53-week year (2565 / 2022 where Jan 1 is Saturday and next Jan 1 is Sunday)', () => {
+    expect(calcThaiEpiWeek(d(2022, 12, 25)).label).toBe('2565-W53')
+    expect(calcThaiEpiWeek(d(2022, 12, 31)).label).toBe('2565-W53')
+    expect(calcThaiEpiWeek(d(2023, 1, 1)).label).toBe('2566-W01')
+  })
 })
 
 // ──────────────────────────────────────────
@@ -352,6 +382,18 @@ describe('generatePeriods()', () => {
     const periods = generatePeriods(start, end, 'weekly_epi')
     const keys = periods.map(p => p.key)
     expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it('generates continuous 2569 DDC weekly_epi periods across year boundaries (54 weeks: 2568-W52..2570-W01)', () => {
+    const periods = generatePeriods(d(2025, 12, 21), d(2027, 1, 2), 'weekly_epi')
+    expect(periods).toHaveLength(54)
+    expect(periods[0].key).toBe('2568-W52')
+    expect(periods[1].key).toBe('2569-W01')
+    expect(periods[2].key).toBe('2569-W02')
+    expect(periods[27].key).toBe('2569-W27')
+    expect(periods[52].key).toBe('2569-W52')
+    expect(periods[53].key).toBe('2570-W01')
+    expect(new Set(periods.map(p => p.key)).size).toBe(54)
   })
 
   it('each period has key, label, and date', () => {

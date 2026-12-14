@@ -111,11 +111,11 @@ export interface ThaiEpiWeekInfo {
 export function calcThaiEpiWeek(date: Date, yearFormat: 'be' | 'ce' = 'be'): ThaiEpiWeekInfo {
   const d = new Date(date); d.setHours(0, 0, 0, 0);
 
+  // Thailand DDC Epi Week (7-day full Sun–Sat): Week 1 starts on the Sunday containing Jan 1
   const _start = (y: number) => {
     const jan1 = createDateCE(y, 0, 1);
-    const firstWednesday = createDateCE(y, 0, 1 + ((3 - jan1.getDay() + 7) % 7));
-    const s = new Date(firstWednesday);
-    s.setDate(s.getDate() - 3); // Sunday of the week containing the first Wednesday
+    const s = new Date(jan1);
+    s.setDate(s.getDate() - jan1.getDay()); // Sunday on or before Jan 1
     return s;
   };
 
